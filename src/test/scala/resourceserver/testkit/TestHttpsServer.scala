@@ -1,0 +1,120 @@
+package resourceserver.testkit
+
+import java.net.{InetAddress, InetSocketAddress}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+import java.security.KeyStore
+import java.util.concurrent.Executors
+
+import zio.{RIO, Scope, Task, ZIO}
+import zio.http.ClientSSLConfig
+
+import com.sun.net.httpserver.{HttpsConfigurator, HttpsServer}
+import javax.net.ssl.{KeyManagerFactory, SSLContext}
+
+/**
+  * An HTTPS server on this computer, with a certificate that no authority has signed.
+  *
+  * @param trust
+  *   for a client that should trust the certificate
+  */
+final case class TestHttpsServer(port: Int, trust: ClientSSLConfig) {
+  def url(path: String): String = s"https://localhost:$port$path"
+}
+
+object TestHttpsServer {
+
+  final case class Received(method: String, path: String, contentType: String, body: String)
+
+  final case class Answer(status: Int, body: String, headers: Map[String, String] = Map.empty)
+
+  private val Password = "changeit"
+
+  /**
+    * Stops with the scope.
+    *
+    * @param name
+    *   the host name in the certificate
+    * @param answer
+    *   None closes the connection without an answer
+    */
+  def start(name: String = "localhost")(
+      answer: Received => Option[Answer]
+  ): RIO[Scope, TestHttpsServer] =
+    for {
+      directory <- ZIO.acquireRelease(
+                     ZIO.attemptBlocking(Files.createTempDirectory("test-https-server"))
+                   )(delete(_).orDie)
+      keys    <- createKeys(directory.resolve("keys.p12"), name)
+      context <- ZIO.attemptBlocking(sslContext(keys))
+      threads <- ZIO.acquireRelease(ZIO.succeed(Executors.newVirtualThreadPerTaskExecutor()))(all =>
+                   ZIO.succeed(all.shutdownNow()).unit
+                 )
+      server <- ZIO.acquireRelease(ZIO.attemptBlocking {
+                  val server =
+                    HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
+                  server.setExecutor(threads)
+                  server.setHttpsConfigurator(HttpsConfigurator(context))
+                  val _ = server.createContext("/", exchange => handle(exchange, answer))
+                  server.start()
+                  server
+                })(server => ZIO.succeedBlocking(server.stop(0)))
+      pem  = java.util.Base64.getMimeEncoder.encodeToString(keys.getCertificate("server").getEncoded)
+      file = directory.resolve("certificate.pem")
+      _   <- ZIO.attemptBlocking(
+             Files.writeString(
+               file,
+               s"-----BEGIN CERTIFICATE-----\n$pem\n-----END CERTIFICATE-----\n"
+             )
+           )
+    } yield TestHttpsServer(server.getAddress.getPort, ClientSSLConfig.FromCertFile(file.toString))
+
+  private def handle(
+      exchange: com.sun.net.httpserver.HttpExchange,
+      answer: Received => Option[Answer]
+  ): Unit = {
+    val received = Received(
+      exchange.getRequestMethod,
+      exchange.getRequestURI.getPath,
+      Option(exchange.getRequestHeaders.getFirst("Content-Type")).getOrElse(""),
+      String(exchange.getRequestBody.readAllBytes(), UTF_8)
+    )
+    try
+      answer(received).foreach { found =>
+        found.headers.foreach((name, value) => exchange.getResponseHeaders.set(name, value))
+        val bytes = found.body.getBytes(UTF_8)
+        exchange.sendResponseHeaders(found.status, if (bytes.isEmpty) -1L else bytes.length.toLong)
+        exchange.getResponseBody.write(bytes)
+      }
+    finally exchange.close()
+  }
+
+  private def delete(directory: Path): Task[Unit] = ZIO.attemptBlocking {
+    directory.toFile.listFiles.foreach(file => Files.delete(file.toPath))
+    Files.delete(directory)
+  }
+
+  /**
+    * The JDK has no public API that makes a certificate, but it comes with `keytool`.
+    */
+  private def createKeys(file: Path, name: String): Task[KeyStore] = ZIO.attemptBlocking {
+    val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString
+    val process = ProcessBuilder(
+      List(keytool, "-genkeypair", "-alias", "server", "-keyalg", "EC", "-dname", s"CN=$name") ++
+        List("-ext", s"san=dns:$name", "-validity", "1", "-storetype", "PKCS12") ++
+        List("-keystore", file.toString, "-storepass", Password)*
+    ).redirectErrorStream(true).start()
+    val output = String(process.getInputStream.readAllBytes(), UTF_8)
+    if (process.waitFor() == 0) KeyStore.getInstance(file.toFile, Password.toCharArray)
+    else throw IllegalStateException(s"keytool: $output")
+  }
+
+  private def sslContext(keys: KeyStore): SSLContext = {
+    val managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm)
+    managers.init(keys, Password.toCharArray)
+    val context = SSLContext.getInstance("TLS")
+    context.init(managers.getKeyManagers, null, null)
+    context
+  }
+
+}

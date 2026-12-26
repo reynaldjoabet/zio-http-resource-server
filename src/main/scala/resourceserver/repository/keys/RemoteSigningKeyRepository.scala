@@ -1,0 +1,120 @@
+package resourceserver.repository.keys
+
+import java.time.Instant
+
+import zio.*
+
+import resourceserver.client.keys.SigningKeyClient
+import resourceserver.config.keys.SigningKeyConfig
+import resourceserver.infra.{CommonRetry, LogContext}
+import resourceserver.model.error.AuthError
+import com.nimbusds.jose.jwk.JWK
+
+/**
+  * Keeps the keys of the authorization server in memory and loads them again regularly, and once
+  * more for a `kid` that it does not know, because the server may just have changed its key.
+  */
+final class RemoteSigningKeyRepository private (
+    load: IO[SigningKeyClient.Failure, List[JWK]],
+    config: SigningKeyConfig,
+    loadedKeys: Ref[RemoteSigningKeyRepository.Loaded],
+    lastReload: Ref[RemoteSigningKeyRepository.Reload],
+    reloadLock: Semaphore,
+    scope: Scope
+) extends SigningKeyRepository {
+
+  import RemoteSigningKeyRepository.*
+
+  def find(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
+    findLoaded(keyId).flatMap {
+      case Nil =>
+        // In a fiber of its own, so that a client that hangs up does not stop it for the others
+        reload(keyId).forkIn(scope).flatMap(_.join)
+      case found => ZIO.succeed(found)
+    }
+
+  private def findLoaded(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
+    for {
+      now    <- Clock.instant
+      loaded <- loadedKeys.get
+      _      <- ZIO.fail(Unavailable).when(now.isAfter(loaded.at.plusNanos(config.maxAge.toNanos)))
+    } yield loaded.keys.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id)))
+
+  private def reload(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
+    reloadLock.withPermit {
+      // Another request may have loaded them while this one waited
+      findLoaded(keyId).flatMap {
+        case Nil =>
+          for {
+            now  <- Clock.instant
+            last <- lastReload.get
+            isDue = !now.isBefore(last.at.plusNanos(config.reloadPause.toNanos))
+            // Written before the call, so that a call that dies counts as well
+            _         <- lastReload.set(Reload(now, succeeded = false)).when(isDue)
+            _         <- refresh.tap(ok => lastReload.set(Reload(now, ok))).when(isDue)
+            succeeded <- lastReload.get.map(_.succeeded)
+            // The key may be new, so it must not be called unknown when we could not look
+            _     <- ZIO.fail(Unavailable).unless(succeeded)
+            found <- findLoaded(keyId)
+          } yield found
+        case found => ZIO.succeed(found)
+      }
+    }
+
+  /**
+    * Loads the keys. When that fails, the old ones stay, and the answer is false.
+    */
+  private val refresh: UIO[Boolean] =
+    load
+      .flatMap(keys => Clock.instant.flatMap(now => loadedKeys.set(Loaded(keys, now))))
+      .as(true)
+      .catchAllCause(cause =>
+        ZIO.logErrorCause("Signing keys not refreshed, the old ones stay in use", cause).as(false)
+      )
+
+}
+
+object RemoteSigningKeyRepository {
+
+  val layer: ZLayer[
+    SigningKeyClient & SigningKeyConfig,
+    SigningKeyClient.Failure,
+    SigningKeyRepository
+  ] =
+    ZLayer.scoped {
+      for {
+        client     <- ZIO.service[SigningKeyClient]
+        config     <- ZIO.service[SigningKeyConfig]
+        repository <- scoped(client.load, config)
+      } yield repository
+    }
+
+  private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("signing keys")
+
+  private final case class Loaded(keys: List[JWK], at: Instant)
+
+  private final case class Reload(at: Instant, succeeded: Boolean)
+
+  /**
+    * Fails when the keys cannot be loaded, so that no server starts without them.
+    */
+  def scoped(
+      load: IO[SigningKeyClient.Failure, List[JWK]],
+      config: SigningKeyConfig
+  ): ZIO[Scope, SigningKeyClient.Failure, SigningKeyRepository] =
+    for {
+      scope      <- ZIO.scope
+      keys       <- load.retry(CommonRetry.untilUp.whileInput(_.isTemporary))
+      now        <- Clock.instant
+      loadedKeys <- Ref.make(Loaded(keys, now))
+      lastReload <- Ref.make(Reload(Instant.EPOCH, succeeded = true))
+      reloadLock <- Semaphore.make(1)
+      repository  =
+        new RemoteSigningKeyRepository(load, config, loadedKeys, lastReload, reloadLock, scope)
+      _ <- repository.refresh
+             .schedule(Schedule.spaced(Duration.fromScala(config.refreshEvery)).jittered)
+             .forkScoped
+      _ <- ZIO.logInfo("Signing keys loaded") @@ LogContext.kv("count" -> keys.size)
+    } yield repository
+
+}

@@ -1,0 +1,146 @@
+package resourceserver.http.middleware
+
+import zio.*
+import zio.http.{Handler, HandlerAspect, Header, Request, Response}
+
+import resourceserver.http.error.ApiError
+import resourceserver.infra.LogContext
+import resourceserver.model.{HttpsUrl, PublicUrl, Scope as OAuthScope, VerifiedRequest}
+import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, TargetRequest}
+import resourceserver.model.error.AuthError
+import resourceserver.model.token.AccessTokenClaims
+import resourceserver.service.RequestVerifier
+
+/**
+  * Lets only requests through that have an access token and a DPoP proof. The routes behind it get
+  * the claims of the token.
+  *
+  * @param publicUrl
+  *   the address in the proofs. The `Host` header is not used, because the sender chooses it
+  * @param metadataUrl
+  *   where clients can read which authorization server gives out the tokens
+  */
+final class AuthMiddleware(
+    requestVerifier: RequestVerifier,
+    publicUrl: PublicUrl,
+    metadataUrl: HttpsUrl
+) {
+
+  /**
+    * `Routes(...) @@ authMiddleware.requires(Scope(ScopeToken("accounts:read")))`
+    */
+  def requires(scope: OAuthScope): HandlerAspect[Any, AccessTokenClaims] =
+    HandlerAspect.interceptHandlerStateful(
+      Handler.fromFunctionZIO[Request](request =>
+        verify(request, scope).foldZIO(
+          error => refuse(request, error),
+          verified => ZIO.succeed((verified.nextNonce, (request, verified.claims)))
+        )
+      )
+    )(
+      Handler.fromFunction[(Option[DpopNonce], Response)]((nonce, response) =>
+        withNonce(
+          // What an answer says is for the owner of the token
+          if (response.hasHeader(Header.CacheControl)) response
+          else response.addHeader(Header.CacheControl.NoStore),
+          nonce
+        )
+      )
+    )
+
+  private def verify(request: Request, scope: OAuthScope): IO[AuthError, VerifiedRequest] =
+    for {
+      target <- ZIO.fromEither(targetOf(request)).orElseFail(AuthError.InvalidRequest)
+      found  <- requestVerifier.verify(
+                 headerValues(request, "Authorization"),
+                 headerValues(request, "DPoP"),
+                 target,
+                 Some(scope)
+               )
+    } yield found
+
+  /**
+    * The value of every header with this name.
+    */
+  private def headerValues(request: Request, name: String): List[String] =
+    request.headers.rawHeaders(name).toList
+
+  private def targetOf(request: Request): Either[String, TargetRequest] =
+    for {
+      method <- HttpMethod.either(request.method.name)
+      uri    <- HttpTargetUri.either(s"$publicUrl${AuthMiddleware.path(request)}")
+    } yield TargetRequest(method, uri)
+
+  private def refuse(request: Request, error: AuthError): IO[Response, Nothing] = {
+    val nonce = error match {
+      case AuthError.NonceNeeded(fresh) => Some(fresh)
+      case _                            => None
+    }
+    val response = ApiError.Refused(error).response
+    val answer   = ApiError
+      .challenge(error)
+      .fold(response)(challenge =>
+        response.addHeader(
+          "WWW-Authenticate",
+          challenge.copy(resourceMetadata = Some(metadataUrl)).render
+        )
+      )
+    log(request, error) *> ZIO.fail(withNonce(answer, nonce))
+  }
+
+  private def withNonce(response: Response, nonce: Option[DpopNonce]): Response =
+    nonce.fold(response)(value => response.addHeader("DPoP-Nonce", value: String))
+
+  /**
+    * The problem goes to the logs only. It names claims, but never a value of the token or proof.
+    */
+  private def log(request: Request, error: AuthError): UIO[Unit] = {
+    val message = error match {
+      // Part of the normal start of a client
+      case AuthError.NonceNeeded(_)        => ZIO.logDebug("Nonce sent")
+      case AuthError.InvalidToken(problem) =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> problem)
+      case AuthError.InvalidProof(problem) =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> problem)
+      case AuthError.NoCredentials =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "NoCredentials")
+      case AuthError.InvalidRequest =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "InvalidRequest")
+      case AuthError.InsufficientScope(_) =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "InsufficientScope")
+      case AuthError.Unavailable(dependency) =>
+        ZIO.logError("Request not decided") @@ LogContext.kv("dependency" -> dependency)
+    }
+    message @@ LogContext.kv(
+      "method" -> request.method.name,
+      "status" -> ApiError.Refused(error).status.code
+    )
+  }
+
+}
+
+object AuthMiddleware {
+
+  /**
+    * The path that the routes see, as text. zio-http decodes it, and removes `.`, `..` and empty
+    * segments. So a proof counts for the resource that is really used. Characters that RFC 3986
+    * (section 3.3) allows in a path are not encoded.
+    */
+  private[resourceserver] def path(request: Request): String = {
+    val path = request.url.path
+    val end  = if (path.hasTrailingSlash && path.segments.nonEmpty) "/" else ""
+    path.segments.map(encode).mkString("/", "/", end)
+  }
+
+  private def encode(segment: String): String =
+    segment
+      .getBytes("UTF-8")
+      .map { byte =>
+        val char    = (byte & 0xff).toChar
+        val allowed = (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+          (char >= '0' && char <= '9') || "-._~!$&'()*+,;=:@".indexOf(char.toInt) >= 0
+        if (allowed) char.toString else f"%%${byte & 0xff}%02X"
+      }
+      .mkString
+
+}

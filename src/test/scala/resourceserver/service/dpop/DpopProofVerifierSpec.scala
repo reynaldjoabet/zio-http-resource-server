@@ -1,0 +1,270 @@
+package resourceserver.service.dpop
+
+import java.time.Instant
+
+import zio.*
+import zio.test.*
+
+import resourceserver.config.dpop.DpopProofConfig
+import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ProofProblem, TargetRequest}
+import resourceserver.model.error.AuthError
+import resourceserver.model.jose.JwkThumbprint
+import resourceserver.model.token.TokenProblem
+import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
+import resourceserver.testkit.TestCredentials.*
+
+object DpopProofVerifierSpec extends ZIOSpecDefault {
+
+  private val valid = token()
+
+  private val bound = JwkThumbprint
+    .either(thumbprint(clientKey))
+    .fold(message => throw AssertionError(message), identity)
+
+  private def verifier: UIO[DpopProofVerifier] =
+    TestClock.setTime(now) *> InMemoryUsedProofRepository.make.map(
+      DpopProofVerifier(DpopProofConfig(), nonceService, _)
+    )
+
+  private def verify(
+      proofs: List[String],
+      target: TargetRequest = target
+  ): IO[AuthError, Option[DpopNonce]] =
+    verifier.flatMap(_.verify(proofs, target, accessToken(valid), bound))
+
+  private def refuses(name: String, problem: ProofProblem)(proofs: => List[String]) =
+    test(s"refuses $name") {
+      verify(proofs).either.map(found => assertTrue(found == Left(AuthError.InvalidProof(problem))))
+    }
+
+  private def isNonceNeeded(found: Either[AuthError, Any]): Boolean = found match {
+    case Left(AuthError.NonceNeeded(_)) => true
+    case _                              => false
+  }
+
+  private def seconds(offset: Long): String = (now.getEpochSecond + offset).toString
+
+  def spec = suite("DpopProofVerifier")(
+    test("accepts a valid proof")(verify(List(proof(valid))).as(assertCompletes)),
+    test("the example of RFC 9449 section 7.1 only needs a nonce, but is wrong for another path") {
+      val example =
+        "eyJ0eXAiOiJkcG9wK2p3dCIsImFsZyI6IkVTMjU2IiwiandrIjp7Imt0eSI6IkVDIiwieCI6Imw4dEZyaHgtMzR0VjNoUklDUkRZOXpDa0Rs" +
+          "cEJoRjQyVVFVZldWQVdCRnMiLCJ5IjoiOVZFNGpmX09rX282NHpiVFRsY3VOSmFqSG10NnY5VERWclUwQ2R2R1JEQSIsImNydiI6IlAtMjU2" +
+          "In19.eyJqdGkiOiJlMWozVl9iS2ljOC1MQUVCIiwiaHRtIjoiR0VUIiwiaHR1IjoiaHR0cHM6Ly9yZXNvdXJjZS5leGFtcGxlLm9yZy9wcm9" +
+          "0ZWN0ZWRyZXNvdXJjZSIsImlhdCI6MTU2MjI2MjYxOCwiYXRoIjoiZlVIeU8ycjJaM0RaNTNFc05yV0JiMHhXWG9hTnk1OUlpS0NBcWtzbVF" +
+          "FbyJ9.2oW9RP35yRqzhrtNP86L-Ey71EOptxRimPPToA1plemAgR6pxHF8y6-yqyVnmcw6Fy1dqd-jfxSYoMxhAJpLjA"
+      val sent = accessToken("Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU")
+      val key  = JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I")
+      val uri  = HttpTargetUri("https://resource.example.org/protectedresource")
+      for {
+        verifier <- verifier
+        _        <- TestClock.setTime(Instant.ofEpochSecond(1562262618L))
+        found    <-
+          verifier
+            .verify(
+              List(example),
+              TargetRequest(HttpMethod("GET"), HttpTargetUri("https://resource.example.org/x")),
+              sent,
+              key
+            )
+            .either
+        // The nonce is checked after everything else
+        right <- verifier
+                   .verify(List(example), TargetRequest(HttpMethod("GET"), uri), sent, key)
+                   .either
+      } yield assertTrue(
+        found == Left(AuthError.InvalidProof(ProofProblem.OtherUri)),
+        isNonceNeeded(right)
+      )
+    },
+    test("accepts PS256 and Ed25519") {
+      val (sign, key)                                                     = ed25519("a")
+      val rsa                                                             = serverRsaKey
+      def check(name: String, jwk: com.nimbusds.jose.jwk.JWK, sign: Sign) =
+        verifier.flatMap(
+          _.verify(
+            List(
+              proof(
+                valid,
+                _ ++ Map("alg" -> s"\"$name\"", "jwk" -> jwk.toPublicJWK.toJSONString),
+                sign = sign
+              )
+            ),
+            target,
+            accessToken(valid),
+            JwkThumbprint.assume(thumbprint(jwk))
+          )
+        )
+      (check("Ed25519", key, sign) *> check("PS256", rsa, withPs256(rsa))).as(assertCompletes)
+    },
+    refuses("a request without a proof", ProofProblem.Missing)(Nil),
+    refuses("two proofs", ProofProblem.Several)(List(proof(valid), proof(valid))),
+    refuses("a text that is not a JWT", ProofProblem.Malformed)(List("abc")),
+    refuses("two proofs in one header", ProofProblem.Malformed)(
+      List(s"${proof(valid)}, ${proof(valid)}")
+    ),
+    refuses("an access token as a proof", ProofProblem.WrongType)(
+      List(proof(valid, _.updated("typ", "\"at+jwt\"")))
+    ),
+    refuses("an algorithm with a shared secret", ProofProblem.AlgorithmNotAllowed)(
+      List(proof(valid, _.updated("alg", "\"HS256\""), sign = withSecret(new Array[Byte](32))))
+    ),
+    refuses("a proof without a key", ProofProblem.NoPublicKey)(List(proof(valid, _ - "jwk"))),
+    test("refuses a proof that contains the private key") {
+      verify(List(proof(valid, _.updated("jwk", clientKey.toJSONString)))).either.map(found =>
+        assertTrue(found.isLeft)
+      )
+    },
+    refuses("a signature of another key than the one in the header", ProofProblem.BadSignature)(
+      List(proof(valid, sign = with256(otherKey)))
+    ),
+    test("refuses a proof with another key than the one the token is bound to") {
+      verify(
+        List(
+          proof(
+            valid,
+            _.updated("jwk", otherKey.toPublicJWK.toJSONString),
+            sign = with256(otherKey)
+          )
+        )
+      ).either
+        .map(found =>
+          assertTrue(found == Left(AuthError.InvalidToken(TokenProblem.BoundToOtherKey)))
+        )
+    },
+    refuses("a proof for another token", ProofProblem.OtherToken)(List(proof("another-token"))),
+    refuses("a proof without ath", ProofProblem.OtherToken)(List(proof(valid, claims = _ - "ath"))),
+    refuses("a proof for another method", ProofProblem.OtherMethod)(
+      List(proof(valid, claims = _.updated("htm", "\"POST\"")))
+    ),
+    refuses("a method in lower case", ProofProblem.OtherMethod)(
+      List(proof(valid, claims = _.updated("htm", "\"get\"")))
+    ),
+    test("refuses a proof for another address") {
+      ZIO
+        .foreach(
+          List(
+            "https://api.example/accounts/1",
+            "https://api.example/Accounts",
+            "https://api.example/accounts/",
+            "http://api.example/accounts",
+            "https://api.example:8443/accounts",
+            "https://evil.example/accounts",
+            "https://api.example@evil.example/accounts",
+            "https://user@api.example/accounts",
+            "https://api.example/%2Faccounts"
+          )
+        )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))).either)
+        .map(found =>
+          assertTrue(found.forall(_ == Left(AuthError.InvalidProof(ProofProblem.OtherUri))))
+        )
+    },
+    test("accepts the same address in another form") {
+      ZIO
+        .foreachDiscard(
+          List(
+            "HTTPS://API.example/accounts",
+            "https://api.example:443/accounts",
+            "https://api.example/%61ccounts"
+          )
+        )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))))
+        .as(assertCompletes)
+    },
+    refuses("a proof that is too old", ProofProblem.TooOld)(
+      List(proof(valid, claims = _.updated("iat", seconds(-61))))
+    ),
+    refuses("a proof from the future", ProofProblem.InTheFuture)(
+      List(proof(valid, claims = _.updated("iat", seconds(11))))
+    ),
+    test("accepts a proof at both ends of its time") {
+      ZIO
+        .foreachDiscard(List(-60L, 10L))(offset =>
+          verify(List(proof(valid, claims = _.updated("iat", seconds(offset)))))
+        )
+        .as(assertCompletes)
+    },
+    test("refuses a proof without one of the required claims, and names it") {
+      ZIO
+        .foreach(List("jti", "htm", "htu", "iat")) { name =>
+          verify(List(proof(valid, claims = _ - name))).either.map {
+            case Left(AuthError.InvalidProof(ProofProblem.InvalidClaims(message))) =>
+              message.contains(name)
+            case _ => false
+          }
+        }
+        .map(found => assertTrue(found.forall(identity)))
+    },
+    test("refuses a proof that was used, until the last moment at which it is valid") {
+      for {
+        verifier <- verifier
+        once      = verifier.verify(List(proof(valid)), target, accessToken(valid), bound)
+        _        <- once
+        again    <- once.either
+        _        <- TestClock.setTime(now.plusSeconds(60))
+        atTheEnd <- once.either
+        _        <- TestClock.setTime(now.plusSeconds(61))
+        after    <- once.either
+      } yield assertTrue(
+        again == Left(AuthError.InvalidProof(ProofProblem.AlreadyUsed)),
+        atTheEnd == Left(AuthError.InvalidProof(ProofProblem.AlreadyUsed)),
+        after == Left(AuthError.InvalidProof(ProofProblem.TooOld))
+      )
+    },
+    test("asks for a nonce when there is none, or one of another server, and gives a fresh one") {
+      val foreign = DpopNonceService.createAt(nonceKey(), now)
+      for {
+        verifier <- verifier
+        send      = (claims: Map[String, String] => Map[String, String]) =>
+                 verifier
+                   .verify(List(proof(valid, claims = claims)), target, accessToken(valid), bound)
+                   .either
+        none  <- send(_ - "nonce")
+        other <- send(_.updated("nonce", s"\"$foreign\""))
+        fresh  = none match {
+                  case Left(AuthError.NonceNeeded(nonce)) => nonce
+                  case _                                  => ""
+                }
+        // With the same jti, which was not used up
+        again <- send(_.updated("nonce", s"\"$fresh\""))
+      } yield assertTrue(isNonceNeeded(none), isNonceNeeded(other), again == Right(None))
+    },
+    test("gives a new nonce with the answer when the client's is getting old") {
+      val old = nonceFrom(now.minusSeconds(200))
+      verify(List(proof(valid, claims = _.updated("nonce", s"\"$old\"")))).map(next =>
+        assertTrue(next.isDefined)
+      )
+    },
+    test("a proof that is refused does not use up its jti") {
+      for {
+        verifier <- verifier
+        refused  <- verifier
+                     .verify(
+                       List(proof(valid, claims = _.updated("htm", "\"POST\""))),
+                       target,
+                       accessToken(valid),
+                       bound
+                     )
+                     .either
+        _ <- verifier.verify(List(proof(valid)), target, accessToken(valid), bound)
+      } yield assertTrue(refused.isLeft)
+    },
+    test("of many requests with the same proof at once, one is accepted") {
+      for {
+        verifier <- verifier
+        sent      = proof(valid)
+        found    <- ZIO.foreachPar(1 to 200)(_ =>
+                   verifier.verify(List(sent), target, accessToken(valid), bound).either
+                 )
+      } yield assertTrue(found.count(_.isRight) == 1)
+    },
+    test("says when the used proofs cannot be read") {
+      val down: UsedProofRepository = (_, _) => ZIO.fail(AuthError.Unavailable("used proofs"))
+      TestClock.setTime(now) *>
+        DpopProofVerifier(DpopProofConfig(), nonceService, down)
+          .verify(List(proof(valid)), target, accessToken(valid), bound)
+          .either
+          .map(found => assertTrue(found == Left(AuthError.Unavailable("used proofs"))))
+    }
+  )
+
+}

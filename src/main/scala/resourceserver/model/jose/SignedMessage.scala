@@ -1,0 +1,115 @@
+package resourceserver.model.jose
+
+import java.security.{GeneralSecurityException, KeyFactory, Signature}
+import java.security.spec.X509EncodedKeySpec
+import java.text.ParseException
+
+import com.github.plokhotnyuk.jsoniter_scala.core.JsonValueCodec
+import com.nimbusds.jose.{JOSEException, JWSObject, JWSVerifier}
+import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
+import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyUse, OctetKeyPair, RSAKey}
+import resourceserver.model.JsonDocument
+
+/**
+  * A signed JWT that was read. Nothing in it can be trusted before [[isSignedBy]] is true for a key
+  * that is trusted.
+  */
+final class SignedMessage private (jws: JWSObject) {
+
+  private val header = jws.getHeader
+
+  /**
+    * None for an algorithm that the FAPI 2.0 Security Profile does not allow.
+    */
+  val algorithm: Option[JwsAlgorithm] =
+    JwsAlgorithm.option(header.getAlgorithm.getName).filter(_.isAllowedByFapi2)
+
+  /**
+    * The `kid`, as it was sent: it is only compared with those of the keys we have.
+    */
+  val keyId: Option[String] = Option(header.getKeyID)
+
+  /**
+    * The `jwk`: a key that the sender chose.
+    */
+  val embeddedKey: Option[JWK] = Option(header.getJWK)
+
+  def hasType(expected: JwtType): Boolean =
+    Option(header.getType)
+      .flatMap(found => JwtType.option(found.getType))
+      .exists(_.sameAs(expected))
+
+  def claims[A: JsonValueCodec]: Either[String, A] = JsonDocument.read[A](jws.getPayload.toBytes)
+
+  /**
+    * Whether the key is of the right kind for the algorithm and is not reserved for something else.
+    * Its kind, and not only the header, decides how a signature is checked. RSA keys have at least
+    * 2048 bits (FAPI 2.0 section 5.4.1).
+    */
+  def canBeSignedBy(key: JWK): Boolean = {
+    val rightKind = (algorithm, key) match {
+      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => rsa.size >= 2048
+      case (Some(JwsAlgorithm.ES256), ec: ECKey)                                 => ec.getCurve.equals(Curve.P_256)
+      case (Some(JwsAlgorithm.Ed25519 | JwsAlgorithm.EdDSA), pair: OctetKeyPair) =>
+        pair.getCurve.equals(Curve.Ed25519)
+      case _ => false
+    }
+    rightKind &&
+    Option(key.getKeyUse).forall(_.equals(KeyUse.SIGNATURE)) &&
+    Option(key.getAlgorithm).forall(_.getName == header.getAlgorithm.getName)
+  }
+
+  def isSignedBy(key: JWK): Boolean =
+    canBeSignedBy(key) && {
+      try
+        key match {
+          case rsa: RSAKey        => check(RSASSAVerifier(rsa.toRSAPublicKey))
+          case ec: ECKey          => check(ECDSAVerifier(ec.toECPublicKey))
+          case pair: OctetKeyPair => checkEd25519(pair)
+          case _                  => false
+        }
+      catch { case _: (JOSEException | GeneralSecurityException) => false }
+    }
+
+  private def check(verifier: JWSVerifier): Boolean = jws.verify(verifier)
+
+  /**
+    * With the JDK, because Nimbus needs another library for this algorithm.
+    */
+  private def checkEd25519(key: OctetKeyPair): Boolean = {
+    val point = key.getX.decode
+    point.length == 32 && {
+      val signature = Signature.getInstance("Ed25519")
+      signature.initVerify(
+        KeyFactory
+          .getInstance("Ed25519")
+          .generatePublic(X509EncodedKeySpec(SignedMessage.Ed25519Prefix ++ point))
+      )
+      signature.update(jws.getSigningInput)
+      signature.verify(jws.getSignature.decode)
+    }
+  }
+
+}
+
+object SignedMessage {
+
+  /**
+    * What comes before the 32 bytes of an Ed25519 public key in its X.509 form (RFC 8410 section
+    * 4).
+    */
+  private val Ed25519Prefix: Array[Byte] =
+    Array(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00).map(_.toByte)
+
+  /**
+    * None for a text that is not a signed JWT, and for one with a `crit` header: it names
+    * extensions that must be understood (RFC 7515 section 4.1.11), and we have none.
+    */
+  def read(text: String): Option[SignedMessage] =
+    try
+      Option(JWSObject.parse(text))
+        .filter(_.getHeader.getCriticalParams == null)
+        .map(new SignedMessage(_))
+    catch { case _: (ParseException | IllegalArgumentException) => None }
+
+}

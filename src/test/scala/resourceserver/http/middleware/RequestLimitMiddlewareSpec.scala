@@ -1,0 +1,107 @@
+package resourceserver.http.middleware
+
+import zio.*
+import zio.http.{handler, Method, Request, Response, Routes, Status, URL}
+import zio.test.*
+
+import resourceserver.model.RequestLimit
+
+object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
+
+  private val request = Request.get(URL.root)
+
+  /**
+    * The answers of a server with one place, whose work is this.
+    */
+  private def server(work: IO[Response, Response]) =
+    RequestLimitMiddleware
+      .make(RequestLimit(1))
+      .map(limiter =>
+        RouteLimitsMiddleware.withLimits(Routes(Method.GET / "" -> handler(work)), limiter)
+      )
+      .map(routes => ZIO.scoped(routes.runZIO(request)).map(_.status.code))
+
+  /**
+    * The first request ends like this, and the second should be answered.
+    */
+  private def givesBack(name: String, first: IO[Response, Response], status: Int) =
+    test(s"gives the place back after $name") {
+      for {
+        count <- Ref.make(0)
+        send  <-
+          server(
+            count.updateAndGet(_ + 1).flatMap(n => if (n == 1) first else ZIO.succeed(Response.ok))
+          )
+        failed <- send
+        next   <- send
+      } yield assertTrue(failed == status, next == 200)
+    }
+
+  def spec = suite("RequestLimitMiddleware")(
+    test("refuses one request too many at once, and says when to come back") {
+      for {
+        limiter <- RequestLimitMiddleware.make(RequestLimit(2))
+        begun   <- Queue.bounded[Unit](2)
+        finish  <- Promise.make[Nothing, Unit]
+        routes   = RouteLimitsMiddleware.withLimits(
+                   Routes(
+                     Method.GET / "" -> handler(begun.offer(()) *> finish.await.as(Response.ok))
+                   ),
+                   limiter
+                 )
+        send     = ZIO.scoped(routes.runZIO(request))
+        waiting <- ZIO.foreach(1 to 2)(_ => send.fork)
+        _       <- begun.take.repeatN(1)
+        refused <- send
+        _       <- finish.succeed(())
+        done    <- ZIO.foreach(waiting)(_.join)
+      } yield assertTrue(
+        refused.status.code == 503,
+        refused.headers.get("Retry-After").contains("1"),
+        done.forall(_.status.code == 200)
+      )
+    },
+    givesBack("a success", ZIO.succeed(Response.ok), 200),
+    givesBack("a failure", ZIO.fail(Response.status(Status.Conflict)), 409),
+    givesBack("a crash", ZIO.die(IllegalStateException("secret")), 500),
+    test("gives the place back when the client hangs up") {
+      for {
+        begun <- Promise.make[Nothing, Unit]
+        send  <-
+          server(
+            begun.succeed(()).flatMap(first => if (first) ZIO.never else ZIO.succeed(Response.ok))
+          )
+        first <- send.fork
+        _     <- begun.await
+        _     <- first.interrupt
+        // The work ends a moment after the client's request
+        next <- send.repeatUntil(_ == 200)
+      } yield assertTrue(next == 200)
+    },
+    test("ends a request that takes too long, and gives its place back") {
+      for {
+        begun <- Promise.make[Nothing, Unit]
+        send  <-
+          server(
+            begun.succeed(()).flatMap(first => if (first) ZIO.never else ZIO.succeed(Response.ok))
+          )
+        first <- send.fork
+        _     <- begun.await
+        _     <- TestClock.adjust(11.seconds)
+        ended <- first.join
+        next  <- send.repeatUntil(_ == 200)
+      } yield assertTrue(ended == 503, next == 200)
+    },
+    test("an answer about a crash does not say what happened") {
+      for {
+        limiter <- RequestLimitMiddleware.make(RequestLimit(1))
+        routes   = RouteLimitsMiddleware.withLimits(
+                   Routes(Method.GET / "" -> handler(ZIO.die(IllegalStateException("secret")))),
+                   limiter
+                 )
+        body <- ZIO.scoped(routes.runZIO(request).flatMap(_.body.asString))
+      } yield assertTrue(body.contains("internal_error"), !body.contains("secret"))
+    }
+  ) @@ TestAspect.silentLogging @@ TestAspect.timeout(30.seconds)
+
+}

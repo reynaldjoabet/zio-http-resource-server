@@ -1,0 +1,158 @@
+package resourceserver.config
+
+import java.util.Base64
+
+import zio.*
+import zio.test.*
+
+import resourceserver.config.dpop.ProofStoreConfig
+import resourceserver.model.database.DatabaseTls
+import resourceserver.testkit.TestCredentials.{serverKey, serverRsaKey}
+
+object ServerConfigSpec extends ZIOSpecDefault {
+
+  private val nonceKey = Base64.getEncoder.encodeToString(Array.tabulate(32)(n => (n * 7).toByte))
+
+  private val valid = Map(
+    "PUBLIC_URL"         -> "https://api.example",
+    "ISSUER"             -> "https://as.example",
+    "AUDIENCE"           -> "https://api.example",
+    "JWKS_URI"           -> "https://as.example/jwks",
+    "INTROSPECTION_URI"  -> "https://as.example/introspect",
+    "CLIENT_ID"          -> "api",
+    "CLIENT_PRIVATE_KEY" -> serverKey.toJSONString,
+    "DPOP_NONCE_KEY"     -> nonceKey,
+    "DATABASE_HOST"      -> "db.internal",
+    "DATABASE_NAME"      -> "api",
+    "DATABASE_USER"      -> "api",
+    "DATABASE_PASSWORD"  -> "correct, horse"
+  )
+
+  /**
+    * Through the variables of the system, as in production.
+    */
+  private def load(settings: Map[String, String]) =
+    ZIO.foreachDiscard(settings)((name, value) => TestSystem.putEnv(name, value)) *>
+      ServerConfig.load(ConfigProvider.fromEnv())
+
+  private def problems(settings: Map[String, String]) =
+    ServerConfig.load(ConfigProvider.fromMap(settings)).flip.map(SettingReader.problems)
+
+  def spec = suite("ServerConfig")(
+    test("reads the settings, with safe defaults") {
+      load(valid).map(config =>
+        assertTrue(
+          config.port == 8080,
+          config.drainTime.toSeconds == 5L,
+          config.accessToken.issuer == "https://as.example",
+          config.introspection.cacheTime.toSeconds == 10L,
+          config.proofStore match {
+            case ProofStoreConfig.Postgres(database) =>
+              database.tls == DatabaseTls.Verified && database.password.stringValue == "correct, horse"
+            case ProofStoreConfig.Memory => false
+          }
+        )
+      )
+    },
+    test("reads the settings that have a default") {
+      load(
+        valid ++ Map(
+          "PORT"                        -> "9000",
+          "SHUTDOWN_DRAIN_SECONDS"      -> "0",
+          "INTROSPECTION_CACHE_SECONDS" -> "0",
+          "MAX_CONCURRENT_REQUESTS"     -> "5",
+          "CLIENT_PRIVATE_KEY"          -> serverRsaKey.toJSONString,
+          "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
+          "DATABASE_TLS"                -> "disabled"
+        )
+      ).map(config =>
+        assertTrue(
+          config.port == 9000,
+          config.drainTime.toSeconds == 0L,
+          config.introspection.cacheTime.toSeconds == 0L,
+          config.requestLimit == 5,
+          config.dpopNonce.previousKey.isDefined
+        )
+      )
+    },
+    test("names every setting that is missing") {
+      problems(Map.empty).map(found =>
+        assertTrue(
+          found.map((name, _) => name).toSet == valid.keySet,
+          found.forall((_, problem) => problem == "Is not set")
+        )
+      )
+    },
+    test("refuses each mistyped setting by name, without its value, and uses no default for it") {
+      val wrong = List(
+        "PUBLIC_URL"                  -> "https://api.example/",
+        "PUBLIC_URL"                  -> "http://api.example",
+        "ISSUER"                      -> "http://as.example",
+        "AUDIENCE"                    -> "",
+        "JWKS_URI"                    -> "http://as.example/jwks",
+        "INTROSPECTION_URI"           -> "as.example",
+        "CLIENT_ID"                   -> "a:%",
+        "CLIENT_PRIVATE_KEY"          -> serverKey.toPublicJWK.toJSONString,
+        "DPOP_NONCE_KEY"              -> "c2VjcmV0LXZhbHVl",
+        "DPOP_NONCE_PREVIOUS_KEY"     -> "secret-value",
+        "DATABASE_HOST"               -> "db?ssl=false",
+        "DATABASE_PORT"               -> "70000",
+        "DATABASE_TLS"                -> "Disabled",
+        "DATABASE_POOL_SIZE"          -> "0",
+        "HOST"                        -> "a b",
+        "PORT"                        -> "80a",
+        "MAX_CONCURRENT_REQUESTS"     -> "-1",
+        "SHUTDOWN_DRAIN_SECONDS"      -> "5s",
+        "INTROSPECTION_CACHE_SECONDS" -> "3600",
+        "PROOF_STORE"                 -> "Memory",
+        "ENVIRONMENT"                 -> "dev"
+      )
+      ZIO
+        .foreach(wrong)((name, value) =>
+          problems(valid.updated(name, value)).map(found =>
+            assertTrue(
+              found.map((name, _) => name) == List(name),
+              // Shorter ones can be part of the message by chance
+              value.length < 6 || !found.exists((_, problem) => problem.contains(value))
+            )
+          )
+        )
+        .map(_.reduce(_ && _))
+    },
+    test("finds all mistakes at once") {
+      problems(valid - "ISSUER" + ("PORT" -> "x") + ("DATABASE_PORT" -> "x")).map(found =>
+        assertTrue(found.map((name, _) => name).toSet == Set("ISSUER", "PORT", "DATABASE_PORT"))
+      )
+    },
+    test("keeps the used proofs in memory only in development") {
+      for {
+        refused <- problems(valid + ("PROOF_STORE" -> "memory"))
+        allowed <- load(
+                     valid.filterNot((name, _) => name.startsWith("DATABASE")) ++
+                       Map("PROOF_STORE" -> "memory", "ENVIRONMENT" -> "development")
+                   )
+      } yield assertTrue(
+        refused.map((name, _) => name) == List("PROOF_STORE"),
+        allowed.proofStore == ProofStoreConfig.Memory
+      )
+    },
+    test("does not print secrets") {
+      load(valid).map { config =>
+        val text = config.toString
+        assertTrue(
+          !text.contains(nonceKey),
+          !text.contains("horse"),
+          !text.contains(serverKey.getD.toString)
+        )
+      }
+    },
+    test("the whole shutdown is limited to less than what Kubernetes waits") {
+      assertTrue(
+        ShutdownLimit.from(Map.empty).toSeconds == 28L,
+        ShutdownLimit.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "0")).toSeconds == 23L,
+        ShutdownLimit.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "x")).toSeconds == 28L
+      )
+    }
+  )
+
+}

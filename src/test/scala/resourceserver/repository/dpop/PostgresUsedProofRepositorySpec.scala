@@ -1,0 +1,113 @@
+package resourceserver.repository.dpop
+
+import zio.*
+import zio.test.*
+
+import resourceserver.infra.CommonDatabase
+import resourceserver.model.database.PoolSize
+import resourceserver.model.dpop.ProofId
+import resourceserver.model.error.AuthError
+import resourceserver.model.jose.{JwkThumbprint, JwtId}
+import resourceserver.testkit.TestDatabase
+
+object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
+
+  private val proof =
+    ProofId(JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"), JwtId("a"))
+
+  private def connect(database: TestDatabase) =
+    CommonDatabase.scoped(database.config).flatMap(PostgresUsedProofRepository.scoped)
+
+  private val inAMinute = Clock.instant.map(_.plusSeconds(60))
+
+  def spec = suite("PostgresUsedProofRepository")(
+    test("of many calls on several servers at the same moment, one is the first") {
+      for {
+        database <- TestDatabase.scoped()
+        servers  <- ZIO.foreach(1 to 3)(_ => connect(database))
+        until    <- inAMinute
+        rounds   <- ZIO.foreach(1 to 20)(round =>
+                    ZIO.foreachPar(1 to 30)(n =>
+                      servers(n % 3).useOnce(proof.copy(jti = JwtId.assume(s"$round")), until)
+                    )
+                  )
+      } yield assertTrue(rounds.forall(_.count(identity) == 1))
+    },
+    test("of many calls for an expired proof that is still there, one is the first") {
+      for {
+        database <- TestDatabase.scoped()
+        used     <- connect(database)
+        until    <- inAMinute
+        _        <- used.useOnce(proof, until)
+        _        <- database.execute("UPDATE used_proof SET expires_at = now() - interval '1 second'")
+        found    <- ZIO.foreachPar(1 to 50)(_ => used.useOnce(proof, until))
+      } yield assertTrue(found.count(identity) == 1)
+    },
+    test("keeps a proof a minute longer than it is valid, by the clock of the database") {
+      for {
+        database <- TestDatabase.scoped()
+        used     <- connect(database)
+        until    <- inAMinute
+        _        <- used.useOnce(proof, until)
+        seconds  <-
+          database.number("SELECT extract(epoch FROM expires_at - now())::bigint FROM used_proof")
+      } yield assertTrue(seconds >= 110L, seconds <= 120L)
+    },
+    test("deletes expired proofs in batches, and only those") {
+      for {
+        database <- TestDatabase.scoped()
+        used     <- connect(database)
+        until    <- inAMinute
+        _        <-
+          database.execute(
+            "INSERT INTO used_proof SELECT sha256(n::text::bytea), now() - interval '1 second' FROM generate_series(1, 12000) n"
+          )
+        _       <- used.useOnce(proof, until)
+        deleted <- used.deleteExpired
+        left    <- database.number("SELECT count(*) FROM used_proof")
+        again   <- used.useOnce(proof, until)
+      } yield assertTrue(deleted == 12000, left == 1L, !again)
+    },
+    test("does not start without its table") {
+      for {
+        database <- TestDatabase.scoped(migrated = false)
+        found    <- connect(database).either
+      } yield assertTrue(
+        found.left.toOption.exists(failure =>
+          s"${failure.getMessage}".contains("run the migrations")
+        )
+      )
+    },
+    test("does not wait for a database that refuses the password") {
+      for {
+        database <- TestDatabase.scoped()
+        wrong     = database.config.copy(password = Config.Secret("wrong"))
+        found    <- CommonDatabase.scoped(wrong).either.timed
+      } yield assertTrue(found._2.isLeft, found._1.toMillis < 10_000L)
+    },
+    test("refuses when the database does not answer in time, and works again afterwards") {
+      for {
+        database <- TestDatabase.scoped()
+        used     <- CommonDatabase
+                  .scoped(database.config.copy(poolSize = PoolSize(1)))
+                  .flatMap(PostgresUsedProofRepository.scoped)
+        until  <- inAMinute
+        _      <- used.useOnce(proof, until)
+        locked <- Promise.make[Nothing, Unit]
+        lock   <-
+          (locked.succeed(()) *> database.execute(
+            "BEGIN; LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT"
+          )).fork
+        _             <- locked.await *> ZIO.sleep(500.millis)
+        (time, found) <- used.useOnce(proof, until).either.timed
+        _             <- lock.join
+        again         <- used.useOnce(proof, until)
+      } yield assertTrue(
+        found == Left(AuthError.Unavailable("used proofs")),
+        time.toMillis < 3500L,
+        !again
+      )
+    }
+  ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging
+
+}
