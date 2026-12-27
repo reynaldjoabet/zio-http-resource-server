@@ -47,17 +47,22 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
                    Routes(
                      Method.GET / "" -> handler(begun.offer(()) *> finish.await.as(Response.ok))
                    ),
-                   limiter
+                   limiter,
+                   Routes(Method.GET / "cheap" -> handler(Response.ok))
                  )
         send     = ZIO.scoped(routes.runZIO(request))
         waiting <- ZIO.foreach(1 to 2)(_ => send.fork)
         _       <- begun.take.repeatN(1)
         refused <- send
+        cheap   <- ZIO.scoped(routes.runZIO(Request.get("/cheap")))
+        unknown <- ZIO.scoped(routes.runZIO(Request.get("/unknown")))
         _       <- finish.succeed(())
         done    <- ZIO.foreach(waiting)(_.join)
       } yield assertTrue(
         refused.status.code == 503,
         refused.headers.get("Retry-After").contains("1"),
+        cheap.status.code == 200,
+        unknown.status.code == 404,
         done.forall(_.status.code == 200)
       )
     },

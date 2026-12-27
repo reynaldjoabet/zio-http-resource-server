@@ -3,7 +3,7 @@ package resourceserver.http.middleware
 import zio.*
 import zio.http.{handler, trailing, Handler, Method, Request, Response, Routes}
 
-import resourceserver.http.error.ApiError
+import resourceserver.http.error.{ApiError, RefusalCounter}
 
 /**
   * What holds for every route: a time limit, a limit on the headers and on the requests at the same
@@ -18,36 +18,44 @@ object RouteLimitsMiddleware {
   /**
     * With the limits and the answers for what goes wrong. Used for all routes except those about
     * the health of the server.
+    *
+    * @param cheapRoutes
+    *   answers that cost next to nothing. They take no place in the limiter, so they are still
+    *   given when the server is busy
     */
   def withLimits(
       routes: Routes[Any, Response],
       requestLimitMiddleware: RequestLimitMiddleware,
+      cheapRoutes: Routes[Any, Response] = Routes.empty,
       timeout: Duration = RequestTimeout
   ): Routes[Any, Response] = {
-    val allRoutes = routes ++ Routes(
-      Method.ANY / trailing -> handler((_: Request) => ApiError.NotFound.response)
+    val allRoutes = (routes @@ requestLimitMiddleware.limitConcurrency) ++ cheapRoutes ++ Routes(
+      Method.ANY / trailing -> handler((_: Request) => refuse(ApiError.NotFound))
     )
-    val limitedRoutes = allRoutes @@ requestLimitMiddleware.limitConcurrency
-    limitedRoutes.transform(handler =>
+    allRoutes.transform(handler =>
       Handler.scoped(
         Handler.fromFunctionZIO[Request](request =>
           (if (headerBytes(request) > MaxHeaderBytes)
-             ZIO.succeed(ApiError.HeadersTooLarge.response)
+             refuse(ApiError.HeadersTooLarge)
            else handler(request))
             // The place in the limiter is only free when the work has really ended
             .disconnect
-            .timeoutTo(ApiError.TookTooLong.response)(identity)(timeout)
+            .timeoutTo(refuse(ApiError.TookTooLong))(ZIO.succeed(_))(timeout)
+            .flatten
             .catchAllCause(cause =>
               cause.failureOrCause match {
                 case Left(response) => ZIO.succeed(response)
                 case Right(defect)  =>
-                  ZIO.logErrorCause("Request failed", defect).as(ApiError.Internal.response)
+                  ZIO.logErrorCause("Request failed", defect) *> refuse(ApiError.Internal)
               }
             )
         )
       )
     )
   }
+
+  private def refuse(error: ApiError): UIO[Response] =
+    RefusalCounter.count(error).as(error.response)
 
   private def headerBytes(request: Request): Int =
     request.headers.iterator

@@ -165,6 +165,54 @@ object ResourceServerSpec extends ZIOSpecDefault {
         up.status == 200
       )
     },
+    test("shows metrics to Prometheus on a port of their own, without anything a client sent") {
+      for {
+        client  <- start()
+        token   <- client.newToken()
+        _       <- client.getWithNonce(token)
+        _       <- client.newToken(_.updated("scope", "\"other\"")).flatMap(client.getWithNonce(_))
+        _       <- TestHttpClient.send(client.port, "/secret-path")
+        _       <- ZIO.succeed(client.authorizationServer.setDown(true))
+        _       <- client.getWithNonce(token)
+        public  <- TestHttpClient.send(client.port, "/metrics")
+        other   <- TestHttpClient.send(client.metricsPort, "/me")
+        expected = List(
+                     List(
+                       "http_request_duration_seconds_count{",
+                       "route=\"/me\"",
+                       "status=\"200\""
+                     ),
+                     List("http_request_duration_seconds_count{", "status=\"404\""),
+                     List("requests_refused_total{", "error=\"InsufficientScope\""),
+                     List("requests_refused_total{", "problem=\"introspection\""),
+                     List("dependency=\"introspection\"", "result=\"failed\""),
+                     List("dependency=\"introspection\"", "result=\"ok\""),
+                     List("dependency=\"database\"", "result=\"ok\""),
+                     List("signing_keys_loaded_timestamp_seconds "),
+                     List("database_connections_max "),
+                     List("jvm_memory_used_bytes{")
+                   )
+        // They are published every second
+        metrics <- TestHttpClient
+                     .send(client.metricsPort, "/metrics")
+                     .repeatUntil(reply =>
+                       expected.forall(parts =>
+                         reply.body.linesIterator.exists(line => parts.forall(line.contains(_)))
+                       )
+                     )
+                     .timeoutFail(IllegalStateException("A metric is missing"))(10.seconds)
+      } yield assertTrue(
+        public.status == 404,
+        other.status == 404,
+        metrics.status == 200,
+        metrics.headers.get("content-type").contains("text/plain; version=0.0.4; charset=utf-8"),
+        metrics.body.endsWith("\n"),
+        !metrics.body.contains("secret-path"),
+        !metrics.body.contains("user-1"),
+        !metrics.body.contains("client-1"),
+        !metrics.body.contains(token)
+      )
+    },
     test("refuses bodies and headers that are too large, and answers other paths with 404") {
       for {
         client <- start()

@@ -10,10 +10,12 @@ import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import resourceserver.config.dpop.{DpopNonceConfig, ProofStoreConfig}
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.*
+import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.*
 import resourceserver.config.ServerConfig
 import resourceserver.model.{
   ClientId,
+  Environment,
   HostName,
   Issuer,
   Port,
@@ -33,6 +35,7 @@ import resourceserver.ResourceServer
   */
 final class TestResourceServer private (
     val port: Port,
+    val metricsPort: Port,
     val authorizationServer: TestAuthorizationServer
 ) {
 
@@ -114,6 +117,7 @@ object TestResourceServer {
                  PublicUrl("https://api.example/v1"),
                  requestLimit,
                  PositiveDuration(0, SECONDS),
+                 MetricsConfig(HostName("127.0.0.1"), Port(0)),
                  AccessTokenConfig(
                    Issuer("https://as.example"),
                    AudienceMember("https://api.example")
@@ -126,14 +130,23 @@ object TestResourceServer {
                    cacheTime = cacheTime
                  ),
                  nonceConfig,
-                 ProofStoreConfig.Postgres(store.config)
+                 ProofStoreConfig.Postgres(store.config),
+                 Environment.Production
                )
-      listening <- Promise.make[Nothing, Port]
-      running   <- ResourceServer
-                   .run(config, authorization.trust, listening.succeed(_).unit)
+      listening        <- Promise.make[Nothing, Port]
+      metricsListening <- Promise.make[Nothing, Port]
+      running          <- ResourceServer
+                   .run(
+                     config,
+                     authorization.trust,
+                     listening.succeed(_).unit,
+                     metricsListening.succeed(_).unit
+                   )
                    .mapError(failure => RuntimeException(failure.toString))
                    .forkScoped
       port <- listening.await.raceFirst(running.join)
-    } yield new TestResourceServer(port, authorization)
+      // The metrics are there first
+      metricsPort <- metricsListening.await
+    } yield new TestResourceServer(port, metricsPort, authorization)
 
 }

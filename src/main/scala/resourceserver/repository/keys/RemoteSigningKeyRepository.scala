@@ -3,6 +3,7 @@ package resourceserver.repository.keys
 import java.time.Instant
 
 import zio.*
+import zio.metrics.Metric
 
 import resourceserver.client.keys.SigningKeyClient
 import resourceserver.config.keys.SigningKeyConfig
@@ -66,7 +67,9 @@ final class RemoteSigningKeyRepository private (
     */
   private val refresh: UIO[Boolean] =
     load
-      .flatMap(keys => Clock.instant.flatMap(now => loadedKeys.set(Loaded(keys, now))))
+      .flatMap(keys =>
+        Clock.instant.flatMap(now => loadedKeys.set(Loaded(keys, now)) *> recordLoad(now))
+      )
       .as(true)
       .catchAllCause(cause =>
         ZIO.logErrorCause("Signing keys not refreshed, the old ones stay in use", cause).as(false)
@@ -89,6 +92,13 @@ object RemoteSigningKeyRepository {
       } yield repository
     }
 
+  private val lastLoad = Metric.gauge(
+    "signing_keys_loaded_timestamp_seconds",
+    "When the keys of the authorization server were last loaded, in seconds since 1970"
+  )
+
+  private def recordLoad(at: Instant): UIO[Unit] = lastLoad.set(at.getEpochSecond.toDouble)
+
   private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("signing keys")
 
   private final case class Loaded(keys: List[JWK], at: Instant)
@@ -106,6 +116,7 @@ object RemoteSigningKeyRepository {
       scope      <- ZIO.scope
       keys       <- load.retry(CommonRetry.untilUp.whileInput(_.isTemporary))
       now        <- Clock.instant
+      _          <- recordLoad(now)
       loadedKeys <- Ref.make(Loaded(keys, now))
       lastReload <- Ref.make(Reload(Instant.EPOCH, succeeded = true))
       reloadLock <- Semaphore.make(1)

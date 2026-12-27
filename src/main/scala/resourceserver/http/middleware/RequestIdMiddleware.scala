@@ -1,0 +1,46 @@
+package resourceserver.http.middleware
+
+import java.util.UUID
+
+import zio.*
+import zio.http.{Handler, Request, Response, Routes}
+
+import resourceserver.model.RequestId
+
+/**
+  * Gives each request an id, which is in every line that is logged for it and in the answer. So
+  * what a client reports can be found in the logs, although the answer does not say which check
+  * failed.
+  *
+  * The id that a proxy sends is used, so that its logs have the same one. One that is not well
+  * formed is replaced. It is no proof of anything, because a client can send one as well.
+  */
+object RequestIdMiddleware {
+
+  private val HeaderName = "X-Request-Id"
+
+  def withRequestId(routes: Routes[Any, Response]): Routes[Any, Response] =
+    routes.transform(handler =>
+      Handler.scoped(
+        Handler.fromFunctionZIO[Request](request =>
+          idOf(request).flatMap(id =>
+            ZIO.logAnnotate("requestId", id)(
+              handler(request).mapBoth(
+                _.addHeader(HeaderName, id: String),
+                _.addHeader(HeaderName, id: String)
+              )
+            )
+          )
+        )
+      )
+    )
+
+  private def idOf(request: Request): UIO[RequestId] =
+    request.headers.rawHeaders(HeaderName).toList match {
+      case sent :: Nil => RequestId.either(sent).fold(_ => make, ZIO.succeed(_))
+      case _           => make
+    }
+
+  private val make: UIO[RequestId] = ZIO.succeed(RequestId.assume(UUID.randomUUID.toString))
+
+}

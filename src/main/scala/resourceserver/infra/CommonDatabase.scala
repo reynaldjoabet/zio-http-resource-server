@@ -4,6 +4,7 @@ import java.sql.SQLException
 import java.util.concurrent.TimeoutException
 
 import zio.*
+import zio.metrics.Metric
 
 import javax.sql.DataSource
 import com.augustnagro.magnum.magzio.TransactorZIO
@@ -25,18 +26,28 @@ final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphor
     * Each statement of the work is committed on its own.
     */
   def connect[A](work: DbCon ?=> A): Task[A] =
-    permits
-      .withPermit(transactor.connect(work))
-      .disconnect
-      .timeoutFail(TimeoutException("The database did not answer in time"))(
-        CommonDatabase.CallTimeout
-      )
+    CommonCallTimer.timed(CommonCallTimer.Dependency.Database)(
+      permits
+        .withPermit(transactor.connect(work))
+        .disconnect
+        .timeoutFail(TimeoutException("The database did not answer in time"))(
+          CommonDatabase.CallTimeout
+        )
+    )
 
 }
 
 object CommonDatabase {
 
   private val CallTimeout: Duration = 2.seconds
+
+  private val MeasureEvery: Duration = 5.seconds
+
+  private val activeConnections =
+    Metric.gauge("database_connections_active", "Connections to the database that are in use")
+
+  private val maxConnections =
+    Metric.gauge("database_connections_max", "Connections to the database that can be open")
 
   /**
     * Connects at once, so that a server does not start without its database. One that cannot be
@@ -49,9 +60,19 @@ object CommonDatabase {
                         .attemptBlocking(HikariDataSource(settings(config)))
                         .retry(CommonRetry.untilUp.whileInput[Throwable](isUnreachable))
                     )
+      _ <- measureConnections(dataSource)
+             .schedule(Schedule.spaced(MeasureEvery))
+             .forkScoped
+      _          <- maxConnections.set(config.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
       permits    <- Semaphore.make(config.poolSize.toLong)
     } yield new CommonDatabase(transactor.get, permits)
+
+  private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
+    // null until the first connection
+    ZIO.foreachDiscard(Option(dataSource.getHikariPoolMXBean))(pool =>
+      activeConnections.set(pool.getActiveConnections.toDouble)
+    )
 
   private def settings(config: DatabaseConfig): HikariConfig = {
     val hikari = HikariConfig()

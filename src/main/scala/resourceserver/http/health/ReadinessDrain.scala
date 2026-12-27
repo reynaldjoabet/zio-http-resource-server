@@ -13,19 +13,20 @@ import resourceserver.model.Port
 object ReadinessDrain {
 
   /**
-    * Serves until it is interrupted. From then on `draining` is true, and everything is still
-    * answered for `delay`. Provide the [[Server]] outside of this effect, so that it closes after
-    * it.
+    * Serves until it is interrupted, and fails when it cannot listen. From then on `draining` is
+    * true, and everything is still answered for `delay`. Provide the [[Server]] outside of this
+    * effect, so that it closes after it.
     *
     * @param onListening
     *   gets the port once requests are answered: the one that the system chose, if the setting is 0
     */
   def serve(delay: Duration, onListening: Port => UIO[Unit] = _ => ZIO.unit)(
       routes: UIO[Boolean] => Routes[Any, Response]
-  ): URIO[Server, Nothing] =
+  ): ZIO[Server, Throwable, Nothing] =
     Ref.make(false).flatMap { draining =>
       val listen = for {
-        _    <- Server.install(routes(draining.get))
+        // zio-http dies when the port is taken. As a failure, the log says which server it was
+        _    <- Server.install(routes(draining.get)).catchAllDefect(ZIO.fail(_))
         port <- ZIO.serviceWithZIO[Server](_.port).map(Port.assume(_))
         _    <- ZIO.logInfo("Server listening") @@ LogContext.kv("port" -> port)
         _    <- onListening(port)

@@ -1,0 +1,35 @@
+package resourceserver.http.error
+
+import zio.test.*
+
+import resourceserver.model.{Scope, ScopeToken}
+import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
+
+object RefusalCounterSpec extends ZIOSpecDefault {
+
+  private def labels(error: AuthError) = RefusalCounter.labels(ApiError.Refused(error))
+
+  def spec = suite("RefusalCounter")(
+    test("names the error and the problem") {
+      assertTrue(
+        labels(AuthError.InvalidToken(AccessTokenError.Expired)) == ("InvalidToken", "Expired"),
+        labels(AuthError.InvalidProof(DpopProofError.AlreadyUsed)) ==
+          ("InvalidProof", "AlreadyUsed"),
+        labels(AuthError.Unavailable("used proofs")) == ("Unavailable", "used proofs"),
+        labels(AuthError.NoCredentials) == ("NoCredentials", ""),
+        RefusalCounter.labels(ApiError.Busy) == ("Busy", "")
+      )
+    },
+    test("leaves out texts that could have a part of what a client sent") {
+      assertTrue(
+        labels(AuthError.InvalidToken(AccessTokenError.InvalidClaims("sent \"text\""))) ==
+          ("InvalidToken", "InvalidClaims"),
+        labels(AuthError.InvalidProof(DpopProofError.InvalidClaims("sent \"text\""))) ==
+          ("InvalidProof", "InvalidClaims"),
+        labels(AuthError.InsufficientScope(Scope(ScopeToken("accounts:read")))) ==
+          ("InsufficientScope", "")
+      )
+    }
+  )
+
+}

@@ -7,6 +7,7 @@ import zio.test.*
 
 import resourceserver.config.dpop.ProofStoreConfig
 import resourceserver.model.database.DatabaseTls
+import resourceserver.model.Environment
 import resourceserver.testkit.TestCredentials.{serverKey, serverRsaKey}
 
 object ServerConfigSpec extends ZIOSpecDefault {
@@ -43,7 +44,9 @@ object ServerConfigSpec extends ZIOSpecDefault {
       load(valid).map(config =>
         assertTrue(
           config.port == 8080,
+          config.metrics.port == 9464,
           config.drainTime.toSeconds == 5L,
+          config.environment == Environment.Production,
           config.accessToken.issuer == "https://as.example",
           config.introspection.cacheTime.toSeconds == 10L,
           config.proofStore match {
@@ -58,6 +61,8 @@ object ServerConfigSpec extends ZIOSpecDefault {
       load(
         valid ++ Map(
           "PORT"                        -> "9000",
+          "METRICS_HOST"                -> "127.0.0.1",
+          "METRICS_PORT"                -> "9001",
           "SHUTDOWN_DRAIN_SECONDS"      -> "0",
           "INTROSPECTION_CACHE_SECONDS" -> "0",
           "MAX_CONCURRENT_REQUESTS"     -> "5",
@@ -68,6 +73,8 @@ object ServerConfigSpec extends ZIOSpecDefault {
       ).map(config =>
         assertTrue(
           config.port == 9000,
+          config.metrics.host == "127.0.0.1",
+          config.metrics.port == 9001,
           config.drainTime.toSeconds == 0L,
           config.introspection.cacheTime.toSeconds == 0L,
           config.requestLimit == 5,
@@ -85,22 +92,26 @@ object ServerConfigSpec extends ZIOSpecDefault {
     },
     test("refuses each mistyped setting by name, without its value, and uses no default for it") {
       val wrong = List(
-        "PUBLIC_URL"                  -> "https://api.example/",
-        "PUBLIC_URL"                  -> "http://api.example",
-        "ISSUER"                      -> "http://as.example",
-        "AUDIENCE"                    -> "",
-        "JWKS_URI"                    -> "http://as.example/jwks",
-        "INTROSPECTION_URI"           -> "as.example",
-        "CLIENT_ID"                   -> "a:%",
-        "CLIENT_PRIVATE_KEY"          -> serverKey.toPublicJWK.toJSONString,
-        "DPOP_NONCE_KEY"              -> "c2VjcmV0LXZhbHVl",
-        "DPOP_NONCE_PREVIOUS_KEY"     -> "secret-value",
-        "DATABASE_HOST"               -> "db?ssl=false",
-        "DATABASE_PORT"               -> "70000",
-        "DATABASE_TLS"                -> "Disabled",
-        "DATABASE_POOL_SIZE"          -> "0",
-        "HOST"                        -> "a b",
-        "PORT"                        -> "80a",
+        "PUBLIC_URL"              -> "https://api.example/",
+        "PUBLIC_URL"              -> "http://api.example",
+        "ISSUER"                  -> "http://as.example",
+        "AUDIENCE"                -> "",
+        "JWKS_URI"                -> "http://as.example/jwks",
+        "INTROSPECTION_URI"       -> "as.example",
+        "CLIENT_ID"               -> "a:%",
+        "CLIENT_PRIVATE_KEY"      -> serverKey.toPublicJWK.toJSONString,
+        "DPOP_NONCE_KEY"          -> "c2VjcmV0LXZhbHVl",
+        "DPOP_NONCE_PREVIOUS_KEY" -> "secret-value",
+        "DATABASE_HOST"           -> "db?ssl=false",
+        "DATABASE_PORT"           -> "70000",
+        "DATABASE_TLS"            -> "Disabled",
+        "DATABASE_POOL_SIZE"      -> "0",
+        "HOST"                    -> "a b",
+        "PORT"                    -> "80a",
+        "METRICS_HOST"            -> "a b",
+        "METRICS_PORT"            -> "99999",
+        // The default of PORT
+        "METRICS_PORT"                -> "8080",
         "MAX_CONCURRENT_REQUESTS"     -> "-1",
         "SHUTDOWN_DRAIN_SECONDS"      -> "5s",
         "INTROSPECTION_CACHE_SECONDS" -> "3600",

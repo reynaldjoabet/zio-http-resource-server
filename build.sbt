@@ -35,6 +35,7 @@ lazy val root = (project in file("."))
       zioCache,
       zioLogging,
       zioLoggingSlf4jBridge,
+      zioMetricsPrometheus,
       nimbusJoseJwt,
       nativeCrypto,
       magnumZio,

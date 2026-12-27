@@ -6,6 +6,7 @@ import resourceserver.config.database.DatabaseConfig
 import resourceserver.config.dpop.{DpopNonceConfig, ProofStoreConfig}
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
+import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.AccessTokenConfig
 import resourceserver.model.{Environment, HostName, Port, PositiveDuration, PublicUrl, RequestLimit}
 
@@ -21,11 +22,13 @@ final case class ServerConfig(
     publicUrl: PublicUrl,
     requestLimit: RequestLimit,
     drainTime: PositiveDuration,
+    metrics: MetricsConfig,
     accessToken: AccessTokenConfig,
     signingKey: SigningKeyConfig,
     introspection: IntrospectionConfig,
     dpopNonce: DpopNonceConfig,
-    proofStore: ProofStoreConfig
+    proofStore: ProofStoreConfig,
+    environment: Environment
 )
 
 object ServerConfig {
@@ -72,13 +75,51 @@ object ServerConfig {
         .number("MAX_CONCURRENT_REQUESTS")(RequestLimit.either)
         .withDefault(RequestLimit(200)) ++
       ShutdownLimit.drain ++
+      MetricsConfig.config ++
       AccessTokenConfig.config ++
       SigningKeyConfig.config ++
       IntrospectionConfig.config ++
       DpopNonceConfig.config ++
       environment.switch(
-        Environment.Production  -> proofStore(Environment.Production),
+        Environment.Production -> proofStore(Environment.Production)
+          .map(_ -> Environment.Production),
         Environment.Development -> proofStore(Environment.Development)
-      )).map(ServerConfig.apply)
+          .map(_ -> Environment.Development)
+      ))
+      .map {
+        case (
+              host,
+              port,
+              url,
+              limit,
+              drain,
+              metrics,
+              token,
+              keys,
+              introspection,
+              nonce,
+              (store, environment)
+            ) =>
+          ServerConfig(
+            host,
+            port,
+            url,
+            limit,
+            drain,
+            metrics,
+            token,
+            keys,
+            introspection,
+            nonce,
+            store,
+            environment
+          )
+      }
+      .mapOrFail(config =>
+        // 0 is a free port, and the system never chooses the same one twice
+        if (config.port == config.metrics.port && config.port != 0)
+          Left(SettingReader.refused(MetricsConfig.PortSetting, "Should not be the same as PORT"))
+        else Right(config)
+      )
 
 }

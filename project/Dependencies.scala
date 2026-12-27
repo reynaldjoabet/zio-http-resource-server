@@ -17,6 +17,7 @@ object Dependencies {
     val zioHttp        = "3.12.1"
     val zioJson        = "1.1.3"
     val zioLogging     = "2.5.5"
+    val zioMetrics     = "2.6.1"
 
   }
 
@@ -39,6 +40,10 @@ object Dependencies {
   // Logs as JSON, those of Netty and Hikari (SLF4J) included
   lazy val zioLogging            = "dev.zio" %% "zio-logging"               % Version.zioLogging
   lazy val zioLoggingSlf4jBridge = "dev.zio" %% "zio-logging-slf4j2-bridge" % Version.zioLogging
+
+  // The metrics of ZIO in the text format of Prometheus
+  lazy val zioMetricsPrometheus =
+    "dev.zio" %% "zio-metrics-connectors-prometheus" % Version.zioMetrics
 
   // The used proofs, shared by all servers
   lazy val postgresql = "org.postgresql" % "postgresql" % Version.postgresql

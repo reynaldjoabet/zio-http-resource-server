@@ -3,7 +3,7 @@ package resourceserver.http.middleware
 import zio.*
 import zio.http.{Handler, Middleware, Response, Routes}
 
-import resourceserver.http.error.ApiError
+import resourceserver.http.error.{ApiError, RefusalCounter}
 import resourceserver.model.RequestLimit
 
 /**
@@ -26,7 +26,8 @@ final class RequestLimitMiddleware private (active: Ref[Int], limit: RequestLimi
     */
   private def withPlace[R](work: ZIO[R, Response, Response]): ZIO[R, Response, Response] =
     ZIO.acquireReleaseWith(tryEnter)(entered => active.update(_ - 1).when(entered)) { entered =>
-      if (entered) work else ZIO.succeed(ApiError.Busy.response)
+      if (entered) work
+      else RefusalCounter.count(ApiError.Busy).as(ApiError.Busy.response)
     }
 
   private val tryEnter: UIO[Boolean] =

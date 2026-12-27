@@ -2,7 +2,7 @@ package resourceserver.client.introspection
 
 import zio.{IO, UIO, ZIO}
 
-import resourceserver.infra.CommonHttpClient
+import resourceserver.infra.{CommonCallTimer, CommonHttpClient}
 import resourceserver.model.{HttpsUrl, JsonReader}
 import resourceserver.model.introspection.{
   ClientAuthentication,
@@ -31,7 +31,7 @@ final class IntrospectionClient(
     * repeat its own request.
     */
   def ask(token: AccessToken): IO[Failure, IntrospectionResponse] =
-    for {
+    CommonCallTimer.timed(CommonCallTimer.Dependency.Introspection)(for {
       clientAuthentication <- authenticate
       parameters            = IntrospectionRequest(token, TokenTypeHint.AccessToken).parameters ++
                      clientAuthentication.parameters
@@ -44,7 +44,7 @@ final class IntrospectionClient(
                  case 429    => ZIO.fail(Failure.TooManyRequests)
                  case status => ZIO.fail(Failure.Refused(status))
                }
-    } yield found
+    } yield found)
 
 }
 

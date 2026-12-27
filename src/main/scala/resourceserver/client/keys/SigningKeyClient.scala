@@ -8,7 +8,7 @@ import scala.jdk.CollectionConverters.*
 import zio.{IO, ZIO}
 
 import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, JWKSet, KeyUse, OctetKeyPair, RSAKey}
-import resourceserver.infra.CommonHttpClient
+import resourceserver.infra.{CommonCallTimer, CommonHttpClient}
 import resourceserver.model.HttpsUrl
 
 /**
@@ -22,12 +22,14 @@ final class SigningKeyClient(httpClient: CommonHttpClient, uri: HttpsUrl) {
     * The public keys that can sign a token here, at least one.
     */
   val load: IO[Failure, List[JWK]] =
-    httpClient.get(uri).mapError(Failure.Unreachable(_)).flatMap { answer =>
-      answer.status match {
-        case 200    => ZIO.fromEither(read(String(answer.body.toArray, UTF_8)))
-        case status => ZIO.fail(Failure.Refused(status))
+    CommonCallTimer.timed(CommonCallTimer.Dependency.SigningKeys)(
+      httpClient.get(uri).mapError(Failure.Unreachable(_)).flatMap { answer =>
+        answer.status match {
+          case 200    => ZIO.fromEither(read(String(answer.body.toArray, UTF_8)))
+          case status => ZIO.fail(Failure.Refused(status))
+        }
       }
-    }
+    )
 
 }
 

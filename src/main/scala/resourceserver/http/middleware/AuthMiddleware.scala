@@ -3,7 +3,7 @@ package resourceserver.http.middleware
 import zio.*
 import zio.http.{Handler, HandlerAspect, Header, Request, Response}
 
-import resourceserver.http.error.ApiError
+import resourceserver.http.error.{ApiError, RefusalCounter}
 import resourceserver.infra.LogContext
 import resourceserver.model.{HttpsUrl, PublicUrl, Scope as OAuthScope, VerifiedRequest}
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
@@ -85,7 +85,8 @@ final class AuthMiddleware(
           challenge.copy(resourceMetadata = Some(metadataUrl)).render
         )
       )
-    log(request, error) *> ZIO.fail(withNonce(answer, nonce))
+    log(request, error) *> RefusalCounter.count(ApiError.Refused(error)) *>
+      ZIO.fail(withNonce(answer, nonce))
   }
 
   private def withNonce(response: Response, nonce: Option[DpopNonce]): Response =
