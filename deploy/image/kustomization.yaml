@@ -1,5 +1,7 @@
 # The one place that says which version runs. The API and the migrations both use it, so they always fit together.
 #
+# `sbt --client Docker/publish` makes the image, see "Image" in the README. Its registry is in build.sbt.
+#
 # Use the digest of the image: unlike a tag, it can never mean another image tomorrow.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component

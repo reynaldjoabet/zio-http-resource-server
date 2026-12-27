@@ -104,8 +104,8 @@ then the old one removed.
 - The certificates of the authorization server and the database must be trusted by the JVM. For a
   private authority, use `-Djavax.net.ssl.trustStore`.
 - ES256 and PS256 signatures are checked by Amazon's native crypto library. Its jar holds the library
-  of one platform: that of the computer that builds and, on a Mac, also that of Linux on the same
-  processor, for the image. The library is unpacked into the temporary folder, which must be writable.
+  of one platform: that of the computer that builds, or in the image that of the image's processor. The
+  library is unpacked into the temporary folder, which must be writable.
   If it cannot be loaded, the server logs a warning and uses Java's own crypto, which is slower. That
   is always so on Alpine, where loading it would end the JVM.
 - The image starts Java with `--enable-native-access=ALL-UNNAMED`. Without it, Java 25 logs a warning about that
@@ -119,6 +119,35 @@ then the old one removed.
   old. Synchronous replication prevents that.
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
+
+### Image
+
+`Dockerfile` describes the image, and sbt builds it, because sbt has the jars:
+
+```
+sbt --client Docker/publishLocal   # for the processor of this computer
+sbt --client Docker/publish        # for amd64 and arm64, and sends it to the registry
+```
+
+For a release, set `version` and `dockerRepository` in `build.sbt`, log in with `docker login`, and look for known
+vulnerabilities before publishing. No workflow does that. The scan fails when a serious one has a fix:
+
+```
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+  aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+  image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 <image>
+sbt --client Docker/publish
+docker buildx imagetools inspect <image>   # shows the digest for deploy/image/kustomization.yaml
+```
+
+- Build a new image regularly, also when the code is the same: each build adds the newest security updates of Ubuntu.
+- `Docker/publish` shows Docker's progress as `[error]`. Only the last line says whether it worked.
+- The server runs as user 1001 and cannot change its own files. It also runs with a read-only file system, if `/tmp`
+  is writable and may hold programs (`--read-only --tmpfs /tmp:exec`).
+- More Java options go in `JDK_JAVA_OPTIONS`. Java takes 60% of the memory limit for its objects, and `-Xmx` there
+  replaces that.
+- Java has only the modules that the server uses. After adding a library, run the image: the tests use the whole Java
+  and do not notice a missing one.
 
 ### Kubernetes
 
@@ -142,9 +171,8 @@ Change these before the first time:
    `deploy/base/deployment.yaml`.
 2. The addresses of the authorization server and the database in `deploy/base/deployment.yaml`, and that
    of the database in `deploy/migrations/job.yaml` too.
-3. The image in `deploy/image/kustomization.yaml`. A tag such as `v1.2.0` makes GitHub build and publish
-   one (`.github/workflows/image.yml`), and the summary of that run has its digest. If the registry is
-   private, the Pods need an `imagePullSecret`.
+3. The image in `deploy/image/kustomization.yaml`, and the registry in `dockerRepository` of `build.sbt`. See
+   [Image](#image). If the registry is private, the Pods need an `imagePullSecret`.
 4. `numTrustedHops` in `deploy/platform/clienttraffic.yaml`: how many proxies are in front of Envoy. Too
    high, and clients can choose the address that their limit counts for. HAProxy needs the PROXY protocol
    instead: `deploy/haproxy/platform/values.yaml`.
@@ -179,9 +207,8 @@ kubectl rollout status -n resource-server deployment/resource-server
 - With HAProxy, use `deploy/haproxy/platform` and `deploy/haproxy` in these commands. After a change, look
   for `ERROR` and `WARN` in its log: when it refuses a configuration it goes on with the old one, and when a
   namespace is not listed in `platform/hugconf.yaml` it leaves out the limit for each client.
-- The image is for amd64. For other nodes, build it there and change the two `nodeSelector`s.
 - A changed secret is only read by new Pods: `kubectl rollout restart -n resource-server deployment/resource-server`.
-- For a private certificate authority, mount a trust store and name it in `JAVA_OPTS`
+- For a private certificate authority, mount a trust store and name it in `JDK_JAVA_OPTIONS`
   (`-Djavax.net.ssl.trustStore=...`), and for the job in `JAVA_ARGS`.
 - Between the gateway and the Pods requests are not encrypted. If others share the cluster's network, turn
   on the encryption of your network plugin or use a service mesh.
@@ -214,7 +241,7 @@ The slowest 1% of the requests of each route:
 ```
 sbt --client test
 sbt --client run
-sbt --client Docker/publishLocal   # the image zio-http-resource-server
+sbt --client Docker/publishLocal   # the Docker image
 ```
 
 The tests need Docker, for PostgreSQL.

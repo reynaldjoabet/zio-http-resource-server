@@ -56,20 +56,25 @@ object Dependencies {
   lazy val nimbusJoseJwt = "com.nimbusds" % "nimbus-jose-jwt" % Version.nimbus
 
   // Checks ES256 and PS256 signatures in native code. Security relevant: keep it up to date. A jar holds the library
-  // of one platform. On a Mac there are two: its own for the tests, and that of Linux for the Docker image, which has
-  // the same processor
-  lazy val nativeCrypto = {
-    val platforms = (sys.props("os.name"), sys.props("os.arch")) match {
-      case (os, "aarch64") if os.startsWith("Mac") => Seq("osx-aarch_64", "linux-aarch_64")
-      case (_, "aarch64")                          => Seq("linux-aarch_64")
-      case _                                       => Seq("linux-x86_64")
+  // of one platform. This is the one of this computer, for `run` and the tests
+  lazy val nativeCrypto = nativeCryptoFor(
+    (sys.props("os.name"), sys.props("os.arch")) match {
+      case (os, "aarch64") if os.startsWith("Mac") => "osx-aarch_64"
+      case (_, "aarch64")                          => "linux-aarch_64"
+      case _                                       => "linux-x86_64"
     }
-    platforms.map(platform =>
-      ("software.amazon.cryptools" % "AmazonCorrettoCryptoProvider" % Version.accp).classifier(
-        platform
-      )
+  )
+
+  // The Docker image has another one for each processor, by Docker's name for it
+  lazy val nativeCryptoOfImage = Map(
+    "amd64" -> nativeCryptoFor("linux-x86_64"),
+    "arm64" -> nativeCryptoFor("linux-aarch_64")
+  )
+
+  private def nativeCryptoFor(platform: String) =
+    ("software.amazon.cryptools" % "AmazonCorrettoCryptoProvider" % Version.accp).classifier(
+      platform
     )
-  }
 
   // For what runs in ZIO; the types in `model` are tested with munit
   lazy val zioTest    = "dev.zio" %% "zio-test"     % Version.zio

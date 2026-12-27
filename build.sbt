@@ -1,4 +1,4 @@
-import com.typesafe.sbt.packager.docker.Cmd
+import com.typesafe.sbt.packager.docker.CmdLike
 import Dependencies._
 
 ThisBuild / scalaVersion     := "3.9.0"
@@ -23,44 +23,54 @@ ThisBuild / scalacOptions := Seq(
   "-Yexplicit-nulls"
 )
 
-// `Docker/publishLocal` builds the image `zio-http-resource-server`, which runs as a user without rights
+// The native crypto of the image. Not on the classpath of the server here, because the jars of two processors cannot be
+// on one classpath
+lazy val ImageCrypto = config("image-crypto").hide
+
+// The image is described in `Dockerfile`. `Docker/publishLocal` builds it for the processor of this computer, and
+// `Docker/publish` builds it for both and sends it to the registry
 lazy val imageSettings = Seq(
-  // By tag and digest. Dependabot does not read build.sbt: look for a new digest with every release
-  // (`docker buildx imagetools inspect eclipse-temurin:25-jre-noble`). Not Alpine, where the native crypto cannot run
-  dockerBaseImage :=
-    "eclipse-temurin:25-jre-noble@sha256:e1f573688f5faf6da5726c0edc3a52bfd8b160f512532ba3aa5a37a79d5c9ffb",
-  // The API and the metrics
-  dockerExposedPorts := Seq(8080, 9464),
-  // The base image is only made again every few weeks, so add the security updates that Ubuntu has since then
-  dockerCommands := {
-    val commands = dockerCommands.value
-    val root     = commands.lastIndexWhere(_ == Cmd("USER", "root"))
-    commands.patch(
-      root + 1,
-      Seq(
-        Cmd(
-          "RUN",
-          "apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*"
-        )
-      ),
-      0
-    )
-  },
-  Universal / javaOptions ++= Seq(
-    // Of the memory limit of the container. The rest is for threads, Netty's buffers and the native library
-    "-J-XX:MaxRAMPercentage=60",
-    // To be started again, and not go on half working
-    "-J-XX:+ExitOnOutOfMemoryError",
-    "-J--enable-native-access=ALL-UNNAMED",
-    "-J--sun-misc-unsafe-memory-access=allow"
+  ivyConfigurations    += ImageCrypto,
+  libraryDependencies ++= nativeCryptoOfImage.values.map(_ % ImageCrypto).toSeq,
+  // The same as in deploy/image/kustomization.yaml
+  dockerRepository      := Some("registry.example.com"),
+  dockerBuildxPlatforms := nativeCryptoOfImage.keys.map(processor => s"linux/$processor").toSeq,
+  dockerBuildOptions   ++= Seq(
+    s"--build-arg=VERSION=${version.value}",
+    // The stage with the security updates, which Docker would otherwise keep from the first time
+    "--no-cache-filter=system"
   ),
-  // For deploy/migrations, so that the image always has the migrations that its version needs
-  Universal / mappings ++= {
+  dockerCommands := {
+    val dockerfile = IO.read(baseDirectory.value / "Dockerfile")
+    Seq(new CmdLike { def makeContent: String = dockerfile })
+  },
+  // Only to tell the plugin what the Dockerfile exposes: it warns about an image without ports
+  dockerExposedPorts := Seq(8080, 9464),
+  // The Dockerfile makes the layers, so the plugin does not have to sort the files
+  Docker / dockerGroupLayers := PartialFunction.empty,
+  // The files for the `COPY`s of the Dockerfile
+  Docker / mappings := {
     val converter = fileConverter.value
-    val folder    = (Compile / resourceDirectory).value / "db" / "migration"
-    (folder ** "*.sql")
+    val ownJar    = (Compile / packageBin).value
+    val crypto    = nativeCryptoOfImage.toSeq.map { case (processor, module) =>
+      val classifier = module.explicitArtifacts.flatMap(_.classifier).mkString
+      val jars       = update.value
+        .select(configurationFilter(ImageCrypto.name))
+        .filter(_.getName.endsWith(s"-$classifier.jar"))
+      jars match {
+        case Seq(jar) => converter.toVirtualFile(jar.toPath) -> s"crypto/$processor/${jar.getName}"
+        case _        => sys.error(s"Expected one jar of the native crypto for $processor, found $jars")
+      }
+    }
+    val jars = (Universal / mappings).value.collect {
+      case (jar, path) if jar == ownJar                                                => jar -> s"app/${path.stripPrefix("lib/")}"
+      case (jar, path) if path.startsWith("lib/") && !path.contains(nativeCrypto.name) =>
+        jar -> s"libs/${path.stripPrefix("lib/")}"
+    }
+    val migrations = ((Compile / resourceDirectory).value / "db" / "migration" ** "*.sql")
       .get()
       .map(file => converter.toVirtualFile(file.toPath) -> s"migrations/${file.getName}")
+    jars ++ crypto ++ migrations
   }
 )
 
@@ -84,10 +94,11 @@ lazy val root = (project in file("."))
       magnumZio,
       postgresql,
       hikari,
+      nativeCrypto,
       zioTest                  % Test,
       zioTestSbt               % Test,
       testcontainersPostgresql % Test
-    ) ++ nativeCrypto,
+    ),
     Compile / mainClass := Some("resourceserver.Main"),
     // A JVM of their own, so that Testcontainers removes its container when the tests end
     Test / fork := true,

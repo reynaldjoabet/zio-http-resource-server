@@ -25,9 +25,6 @@ spec:
       enableServiceLinks: false
       # Longer than the server's own limit: SHUTDOWN_DRAIN_SECONDS and 23 more. Otherwise requests are cut off
       terminationGracePeriodSeconds: 45
-      # An image from CI is for this processor only, and so is its native crypto library
-      nodeSelector:
-        kubernetes.io/arch: amd64
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001 # the user of the image

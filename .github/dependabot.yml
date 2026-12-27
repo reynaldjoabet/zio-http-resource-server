@@ -1,4 +1,4 @@
-# New major versions of the actions. It does not read build.sbt: the libraries are updated by hand, and
+# New major versions of the actions, and new base images for the Dockerfile. It does not read build.sbt: the libraries are updated by hand, and
 # dependency-graph.yml makes GitHub warn about those with known vulnerabilities
 version: 2
 updates:
@@ -6,3 +6,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # A new major or minor version of Ubuntu or Java is our own decision. New digests still come
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
