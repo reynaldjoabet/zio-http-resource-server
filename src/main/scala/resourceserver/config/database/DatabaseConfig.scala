@@ -30,7 +30,9 @@ object DatabaseConfig {
       SettingReader.number("DATABASE_PORT")(Port.either).withDefault(Port(5432)) ++
       SettingReader.text("DATABASE_NAME")(DatabaseName.either) ++
       SettingReader.text("DATABASE_USER")(DatabaseName.either) ++
-      Config.secret("DATABASE_PASSWORD") ++
+      SettingReader.secret("DATABASE_PASSWORD")(text =>
+        Either.cond(text.nonEmpty, Config.Secret(text), "Should not be empty")
+      ) ++
       SettingReader
         .oneOf("DATABASE_TLS")(
           "verified" -> DatabaseTls.Verified,

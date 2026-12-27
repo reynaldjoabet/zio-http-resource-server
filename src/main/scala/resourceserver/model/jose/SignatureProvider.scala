@@ -1,5 +1,6 @@
 package resourceserver.model.jose
 
+import java.io.File
 import java.security.Provider
 
 import com.amazon.corretto.crypto.provider.AmazonCorrettoCryptoProvider
@@ -11,10 +12,18 @@ import com.amazon.corretto.crypto.provider.AmazonCorrettoCryptoProvider
 object SignatureProvider {
 
   /**
-    * None where the library cannot be loaded, such as on another platform than the one it was built
+    * None where the library cannot be used, such as on another platform than the one it was built
     * for. Java's own crypto is used then.
     */
   val native: Option[Provider] =
-    Option(AmazonCorrettoCryptoProvider.INSTANCE).filter(_.getLoadingError == null)
+    if (hasMusl) None
+    else Option(AmazonCorrettoCryptoProvider.INSTANCE).filter(_.getLoadingError == null)
+
+  /**
+    * Alpine has musl as its C library, and the native library is built for glibc. Loading it there
+    * does not fail, but ends the whole JVM (seen with 2.6.0), so it must not even be tried.
+    */
+  private def hasMusl: Boolean =
+    Option(File("/lib").list).exists(_.exists(_.startsWith("ld-musl-")))
 
 }

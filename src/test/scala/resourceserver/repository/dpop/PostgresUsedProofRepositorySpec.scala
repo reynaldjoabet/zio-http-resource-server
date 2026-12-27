@@ -4,8 +4,9 @@ import zio.*
 import zio.test.*
 
 import com.augustnagro.magnum.*
+import resourceserver.config.database.DatabaseConfig
 import resourceserver.infra.CommonDatabase
-import resourceserver.model.database.PoolSize
+import resourceserver.model.database.{DatabaseName, PoolSize}
 import resourceserver.model.dpop.ProofId
 import resourceserver.model.error.AuthError
 import resourceserver.model.jose.{JwkThumbprint, JwtId}
@@ -16,8 +17,11 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
   private val proof =
     ProofId(JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"), JwtId("a"))
 
-  private def connect(database: TestDatabase) =
-    CommonDatabase.scoped(database.config).flatMap(PostgresUsedProofRepository.scoped)
+  private def connect(database: TestDatabase): RIO[Scope, PostgresUsedProofRepository] =
+    connect(database.config)
+
+  private def connect(config: DatabaseConfig): RIO[Scope, PostgresUsedProofRepository] =
+    CommonDatabase.scoped(config).flatMap(PostgresUsedProofRepository.scoped)
 
   private val inAMinute = Clock.instant.map(_.plusSeconds(60))
 
@@ -85,6 +89,34 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         found.left.toOption.exists(failure =>
           s"${failure.getMessage}".contains("run the migrations")
         )
+      )
+    },
+    test("needs only the rights that the migration names, and does not start without one of them") {
+      val rights                                                    = List("SELECT", "INSERT", "UPDATE", "DELETE")
+      def startsWith(database: TestDatabase, granted: List[String]) = {
+        val user = s"${database.config.name}_${granted.size}"
+        database.transact {
+          val _ = sql"CREATE ROLE ${SqlLiteral(user)} LOGIN PASSWORD 'test'".update.run()
+          sql"GRANT ${SqlLiteral(granted.mkString(", "))} ON used_proof TO ${SqlLiteral(user)}".update
+            .run()
+        } *> connect(
+          database.config
+            .copy(user = DatabaseName.assume(user), password = Config.Secret("test"))
+        )
+      }
+      for {
+        database <- TestDatabase.scoped()
+        until    <- inAMinute
+        used     <- startsWith(database, rights)
+        first    <- used.useOnce(proof, until)
+        again    <- used.useOnce(proof, until)
+        deleted  <- used.deleteExpired
+        without  <- startsWith(database, rights.init).either
+      } yield assertTrue(
+        first,
+        !again,
+        deleted == 0,
+        without.left.toOption.exists(failure => s"${failure.getMessage}".contains("DELETE"))
       )
     },
     test("does not wait for a database that refuses the password") {

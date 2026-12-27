@@ -67,6 +67,13 @@ object PostgresUsedProofRepository {
       |ON CONFLICT (proof_hash) DO UPDATE SET expires_at = excluded.expires_at
       |WHERE used_proof.expires_at <= now()""".stripMargin.update
 
+  // Several rights in one call would mean any of them, not all
+  private val hasRights: Query[Boolean] =
+    sql"""SELECT has_table_privilege('used_proof', 'SELECT')
+      |AND has_table_privilege('used_proof', 'INSERT')
+      |AND has_table_privilege('used_proof', 'UPDATE')
+      |AND has_table_privilege('used_proof', 'DELETE')""".stripMargin.query[Boolean]
+
   private val deleteExpiredBatch: Update =
     sql"""DELETE FROM used_proof WHERE proof_hash IN (
       |  SELECT proof_hash FROM used_proof WHERE expires_at <= now()
@@ -74,8 +81,9 @@ object PostgresUsedProofRepository {
       |)""".stripMargin.update
 
   /**
-    * Fails when the table is not there. Deletes expired rows every minute, as long as the scope is
-    * open.
+    * Fails when the table is not there or this user may not use it: otherwise the server would
+    * start and then refuse every request. Deletes expired rows every minute, as long as the scope
+    * is open.
     */
   def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] = {
     val repository = new PostgresUsedProofRepository(database)
@@ -87,6 +95,14 @@ object PostgresUsedProofRepository {
       _ <- ZIO
              .fail(IllegalStateException("The table used_proof is missing: run the migrations"))
              .unless(hasTable)
+      mayUse <- database.connect(hasRights.run().contains(true))
+      _      <- ZIO
+             .fail(
+               IllegalStateException(
+                 "The database user needs SELECT, INSERT, UPDATE and DELETE on used_proof"
+               )
+             )
+             .unless(mayUse)
       _ <- repository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.kv("count" -> count))
