@@ -40,10 +40,13 @@ final class TestResourceServer private (
 ) {
 
   def newToken(
-      claims: Map[String, String] => Map[String, String] = identity
+      claims: Map[String, String] => Map[String, String] = identity,
+      header: Map[String, String] => Map[String, String] = identity,
+      sign: Sign = with256(serverKey)
   ): UIO[String] = Clock.instant.map(now =>
-    token(claims =
-      all =>
+    token(
+      header = header,
+      claims = all =>
         claims(
           all ++ Map(
             "iat"   -> now.getEpochSecond.toString,
@@ -51,17 +54,21 @@ final class TestResourceServer private (
             "jti"   -> s"\"${UUID.randomUUID}\"",
             "scope" -> "\"profile:read\""
           )
-        )
+        ),
+      sign = sign
     )
   )
 
   def newProof(
       token: String,
       nonce: Option[String],
-      claims: Map[String, String] => Map[String, String] = identity
+      claims: Map[String, String] => Map[String, String] = identity,
+      header: Map[String, String] => Map[String, String] = identity,
+      sign: Sign = with256(clientKey)
   ): UIO[String] = Clock.instant.map(now =>
     proof(
       token,
+      header = header,
       claims = all =>
         claims(
           (all - "nonce") ++ Map(
@@ -69,7 +76,8 @@ final class TestResourceServer private (
             "iat" -> now.getEpochSecond.toString,
             "jti" -> s"\"${UUID.randomUUID}\""
           ) ++ nonce.map(value => "nonce" -> s"\"$value\"")
-        )
+        ),
+      sign = sign
     )
   )
 
