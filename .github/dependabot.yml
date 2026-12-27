@@ -1,5 +1,5 @@
-# New major versions of the actions, and new base images for the Dockerfile. It does not read build.sbt: the libraries are updated by hand, and
-# dependency-graph.yml makes GitHub warn about those with known vulnerabilities
+# New major versions of the actions, and new base images for the Dockerfile. It does not read build.sbt: the libraries
+# are updated by hand, and only the scan of the image (see the README) finds known vulnerabilities in them
 version: 2
 updates:
   - package-ecosystem: github-actions

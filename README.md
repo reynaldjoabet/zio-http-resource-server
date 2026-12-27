@@ -247,8 +247,10 @@ sbt --client Docker/publishLocal   # the Docker image
 The tests need Docker, for PostgreSQL.
 
 GitHub runs them on Java 21 and 25 for every push and pull request to `main`, and every night
-(`.github/workflows/ci.yml`). In the branch protection, require the check `CI passed`. A second
-workflow sends the list of libraries to GitHub, which then warns about known vulnerabilities.
+(`.github/workflows/ci.yml`). In the branch protection, require the check `CI passed`.
+
+Nothing warns about known vulnerabilities in the libraries: GitHub cannot read an sbt build. The scan of
+the [image](#image) finds them, so run it regularly.
 
 `sbt --client "Test/runMain resourceserver.ResourceServerLoadTest"` measures how many requests per
 second the whole server answers. It takes about a minute, and is not one of the tests. On an Apple M1
