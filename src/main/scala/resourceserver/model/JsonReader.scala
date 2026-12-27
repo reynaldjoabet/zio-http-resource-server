@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 
 import scala.annotation.tailrec
 
+import zio.json.ast.Json
 import zio.json.internal.{Lexer, RetractReader}
 import zio.json.JsonDecoder
 import zio.json.JsonDecoder.JsonError
@@ -21,7 +22,10 @@ object JsonReader {
     * token: at most one character that was not expected.
     */
   def read[A: JsonDecoder](json: Array[Byte]): Either[String, A] =
-    try read[A](StandardCharsets.UTF_8.newDecoder.decode(ByteBuffer.wrap(json)).toString)
+    utf8(json).flatMap(read[A](_))
+
+  private def utf8(bytes: Array[Byte]): Either[String, String] =
+    try Right(StandardCharsets.UTF_8.newDecoder.decode(ByteBuffer.wrap(bytes)).toString)
     catch { case _: CharacterCodingException => Left("Should be UTF-8") }
 
   /**
@@ -31,6 +35,38 @@ object JsonReader {
     if (HugeNumber.findFirstIn(withoutTexts(json)).isDefined)
       Left("A number is too large or too small")
     else nothingAfter(decoder).decodeJson(json)
+
+  /**
+    * The document as a tree of values, at most [[MaxDepth]] levels deep. Never use `read[Json]` for
+    * what a caller sends: it has no such limit. Reading a class needs none, because members that
+    * the class does not know are skipped without a call for each level.
+    */
+  def tree(json: Array[Byte]): Either[String, Json] =
+    utf8(json).flatMap(tree(_))
+
+  def tree(json: String): Either[String, Json] =
+    if (isTooDeep(withoutTexts(json))) Left("Should not be nested so deeply")
+    else read[Json](json)
+
+  // The deepest document that anybody has to send has about 6 levels
+  private val MaxDepth = 32
+
+  /**
+    * Whether lists and objects are inside each other more than [[MaxDepth]] times. What reads or
+    * checks a tree calls itself for each level. Some thousand levels, in a few KB, are more than
+    * the stack holds, and ZIO ends the whole server on a `StackOverflowError`. So this has to come
+    * first, and must not call itself.
+    */
+  private def isTooDeep(json: String): Boolean = {
+    var depth   = 0
+    var deepest = 0
+    json.foreach {
+      case '[' | '{' => depth += 1; deepest = deepest.max(depth)
+      case ']' | '}' => depth -= 1
+      case _         => ()
+    }
+    deepest > MaxDepth
+  }
 
   /**
     * An exponent of three digits or more, zeros in front not counted. `1e1000000000` is short, but

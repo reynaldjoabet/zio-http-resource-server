@@ -24,4 +24,16 @@ class JsonReaderSuite extends munit.FunSuite {
     ).foreach(json => assert(accepts(json), json))
   }
 
+  test("refuses a tree that is nested too deeply, but not brackets in a text") {
+    def nested(depth: Int) = "[" * depth + "]" * depth
+    val refused            = Left("Should not be nested so deeply")
+    assert(JsonReader.tree(nested(32)).isRight)
+    List(33, 5000, 1000000).foreach { depth =>
+      assertEquals(JsonReader.tree(nested(depth)), refused)
+      assertEquals(JsonReader.tree("{\"a\":" * depth), refused, "never closed")
+    }
+    val brackets = "[" * 100
+    assert(JsonReader.tree(s"""{"a":"$brackets\\"$brackets"}""").isRight)
+  }
+
 }
