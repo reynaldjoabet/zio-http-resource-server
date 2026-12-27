@@ -69,6 +69,10 @@ spec:
               value: https://auth.example.com/jwks
             - name: INTROSPECTION_URI
               value: https://auth.example.com/introspect
+            # How late a revocation can take effect. 0 asks the authorization server for every request, so it has to handle
+            # as many calls as the API has requests
+            - name: INTROSPECTION_CACHE_SECONDS
+              value: "0"
             - name: CLIENT_ID
               value: resource-server
             - name: CLIENT_PRIVATE_KEY
