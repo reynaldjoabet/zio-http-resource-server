@@ -8,8 +8,11 @@ import zio.http.{Response, Routes}
   * compile.
   *
   * Protected ones come from [[resourceserver.http.middleware.AuthMiddleware.protect]].
+  *
+  * @param routes
+  *   with their protection. For the server, and for tests that go through every route
   */
-final class ApiRoutes private (private[resourceserver] val routes: Routes[Any, Response]) {
+final class ApiRoutes private (val routes: Routes[Any, Response]) {
 
   def ++(other: ApiRoutes): ApiRoutes = new ApiRoutes(routes ++ other.routes)
 

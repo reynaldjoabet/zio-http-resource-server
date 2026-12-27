@@ -13,6 +13,9 @@ import resourceserver.config.keys.*
 import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.*
 import resourceserver.config.ServerConfig
+import resourceserver.http.profile.ProfileRoutes
+import resourceserver.http.ApiDefinition
+import resourceserver.infra.CommonDatabase
 import resourceserver.model.{
   ClientId,
   Environment,
@@ -89,6 +92,45 @@ final class TestResourceServer private (
     )
 
   /**
+    * Any request, from any user, as a well-behaved client sends it: a token with this scope, a
+    * nonce from the server and a proof for this method and address.
+    *
+    * @param path
+    *   may have a query, which is not part of the proof
+    */
+  def call(
+      method: String,
+      path: String,
+      scope: String,
+      body: String = "",
+      user: String = "user-1"
+  ): Task[Reply] = {
+    def proof(token: String, nonce: Option[String]) = newProof(
+      token,
+      nonce,
+      _ ++ Map(
+        "htm" -> s"\"$method\"",
+        "htu" -> s"\"https://api.example/v1${path.takeWhile(_ != '?')}\""
+      )
+    )
+    def send(token: String, proof: String) = TestHttpClient.send(
+      port,
+      path,
+      List("Authorization" -> s"DPoP $token", "DPoP" -> proof),
+      method,
+      body
+    )
+    for {
+      token <- newToken(_ ++ Map("scope" -> s"\"$scope\"", "sub" -> s"\"$user\""))
+      first <- proof(token, None).flatMap(send(token, _))
+      reply <-
+        first.headers
+          .get("dpop-nonce")
+          .fold(ZIO.succeed(first))(nonce => proof(token, Some(nonce)).flatMap(send(token, _)))
+    } yield reply
+  }
+
+  /**
     * As a client does it: once without a nonce, to get one.
     */
   def nonce(token: String): Task[String] =
@@ -110,7 +152,9 @@ object TestResourceServer {
       nonceConfig: DpopNonceConfig = DpopNonceConfig(nonceKey()),
       database: Option[TestDatabase] = None,
       requestLimit: RequestLimit = RequestLimit(50),
-      cacheTime: PositiveDuration = PositiveDuration(0, SECONDS)
+      cacheTime: PositiveDuration = PositiveDuration(0, SECONDS),
+      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
+        ZIO.succeed(ProfileRoutes.api)
   ): RIO[Scope, TestResourceServer] =
     for {
       authorization <- TestAuthorizationServer.start(
@@ -146,6 +190,7 @@ object TestResourceServer {
       running          <- ResourceServer
                    .run(
                      config,
+                     api,
                      authorization.trust,
                      listening.succeed(_).unit,
                      metricsListening.succeed(_).unit

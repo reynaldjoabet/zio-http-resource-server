@@ -1,8 +1,11 @@
 # zio-http-resource-server
 
-An API on zio-http that only accepts access tokens bound to the sender's key with DPoP. It follows
+A server on zio-http that only accepts access tokens bound to the sender's key with DPoP. It follows
 the rules for resource servers of the
 [FAPI 2.0 Security Profile](https://openid.net/specs/fapi-security-profile-2_0-final.html).
+
+It is a library: an application adds its routes and gets the rest. On its own it serves only `GET /me`,
+as an example.
 
 ## What a request has to pass
 
@@ -15,6 +18,48 @@ the rules for resource servers of the
 7. The token has the scope of the route.
 
 If the keys, the authorization server or the database cannot be reached, requests are refused with 503.
+
+## Using it as a library
+
+Build the jar and put it into the folder `lib` of the application, where sbt finds it by itself:
+
+```
+sbt --client package
+mkdir -p ../my-api/lib
+cp target/out/jvm/scala-3.9.0/zio-http-resource-server/zio-http-resource-server_3-0.1.0-SNAPSHOT.jar ../my-api/lib/
+```
+
+A jar that is copied does not bring its own libraries. The application has to list those of
+`project/Dependencies.scala` that are not for tests, in the same versions, and use Scala 3.9 or newer.
+Replace the jar after every change here, above all after a security fix.
+
+The application is one object:
+
+```scala
+object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identity) {
+
+  def api(
+      config: ServerConfig,
+      database: Option[CommonDatabase]
+  ): ZIO[Scope, Throwable, ApiDefinition] =
+    ZIO.succeed(ApiDefinition(List(ScopeToken("accounts:read")), auth => AccountRoutes(auth).routes))
+
+}
+```
+
+- **Routes:** `ApiDefinition` has the routes and every scope that they need, which clients read in the
+  metadata. `/me` is only there with `ProfileRoutes.api`.
+- **Database:** `database` is the pool that the used proofs share, with a limit of 2 seconds for each call.
+  It is `None` with `PROOF_STORE=memory`. `requireTables` stops the start when a migration is missing.
+- **Background work:** start it with `forkScoped`. It stops after the last request and before the database closes.
+- **Settings of its own:** give a class with both, and `(ServerConfig.config ++ MyConfig.config).map(...)`. All
+  mistakes are then reported at once.
+- **Errors:** `ApiError.Invalid`, `Forbidden`, `Missing` and `Conflict` have the same JSON as the errors of the
+  server.
+- **Migration:** copy `V1__used_proofs.sql` into the migrations of the application, and give its database user the
+  rights in `deploy/migrations/afterMigrate.sql`.
+
+`src/test/scala/application/ApplicationSpec.scala` is a small application with a database.
 
 ## Adding a route
 
@@ -37,7 +82,7 @@ does that itself, see [Whose data is it](#whose-data-is-it).
 
 `ProfileRoutes` (`GET /me`) is a complete example. A new feature gets a folder with its name in each
 package that it needs, such as `http/accounts` for its routes, `service/accounts` and
-`model/accounts`. Add its routes and scopes in `ResourceServer`.
+`model/accounts`. Add its routes and scopes to the `ApiDefinition`.
 
 ### Whose data is it
 
@@ -160,7 +205,7 @@ inside it what it is about, such as `config/dpop`, `service/dpop` and `repositor
 
 | Package | What is in it | Uses |
 |---|---|---|
-| `resourceserver` | `Main`, and `ResourceServer`, which puts the parts together | all |
+| `resourceserver` | `ResourceServerApp`, the main class of an application, `ResourceServer`, which puts the parts together, and `Main`, the example | all |
 | `http` | `middleware` (`AuthMiddleware` and the limits), `error` (`ApiError` turns every error into its answer), the routes of the server itself (`health`, `metadata`, `metrics`), and those of the features (`profile`) | `service` |
 | `service` | The decisions. `RequestVerifier` says whether a request may use the API | `repository`, `client` |
 | `repository` | The used proofs and the signing keys, stored or kept in memory | `client`, `infra` |

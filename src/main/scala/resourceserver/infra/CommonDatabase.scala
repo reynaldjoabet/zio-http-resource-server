@@ -3,12 +3,14 @@ package resourceserver.infra
 import java.sql.SQLException
 import java.util.concurrent.TimeoutException
 
+import scala.util.control.NoStackTrace
+
 import zio.*
 import zio.metrics.Metric
 
 import javax.sql.DataSource
+import com.augustnagro.magnum.{sql, DbCodec, DbCon, DbTx}
 import com.augustnagro.magnum.magzio.TransactorZIO
-import com.augustnagro.magnum.DbCon
 import resourceserver.config.database.DatabaseConfig
 import resourceserver.model.database.DatabaseTls
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
@@ -25,10 +27,61 @@ final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphor
   /**
     * Each statement of the work is committed on its own.
     */
-  def connect[A](work: DbCon ?=> A): Task[A] =
+  def connect[A](work: DbCon ?=> A): Task[A] = limited(transactor.connect(work))
+
+  /**
+    * All statements of the work are committed together, or none.
+    */
+  def transact[A](work: DbTx ?=> A): Task[A] = limited(transactor.transact(work))
+
+  // What an application uses. It cannot do anything about a database that fails, so that is a defect, logged once
+  // where the request is answered
+
+  /**
+    * [[connect]], for a caller that cannot do anything about a failure.
+    */
+  def run[A](work: DbCon ?=> A): UIO[A] = connect(work).orDie
+
+  /**
+    * [[transact]], for a caller that cannot do anything about a failure.
+    */
+  def runInTransaction[A](work: DbTx ?=> A): UIO[A] = transact(work).orDie
+
+  /**
+    * A transaction that is undone when the work answers an error, which is then the error of the
+    * effect.
+    */
+  def runOrRollback[E, A](work: DbTx ?=> Either[E, A]): IO[E, A] =
+    transact(work.fold(error => throw CommonDatabase.Rollback(error), identity)).catchAll {
+      // Only thrown one line above, so it holds an E
+      case CommonDatabase.Rollback(error) => ZIO.fail(error.asInstanceOf[E])
+      case failure                        => ZIO.die(failure)
+    }
+
+  /**
+    * Fails when one of the tables is missing, so that a server does not start before the migrations
+    * that it needs. A newer database is fine.
+    */
+  def requireTables(names: List[String]): Task[Unit] =
+    connect(
+      names.filter(name =>
+        sql"SELECT to_regclass($name) IS NULL".query[Boolean].run().contains(true)
+      )
+    ).flatMap(missing =>
+      ZIO
+        .fail(
+          IllegalStateException(
+            s"Tables are missing: ${missing.mkString(", ")}. Run the migrations"
+          )
+        )
+        .unless(missing.isEmpty)
+        .unit
+    )
+
+  private def limited[A](work: Task[A]): Task[A] =
     CommonCallTimer.timed(CommonCallTimer.Dependency.Database)(
       permits
-        .withPermit(transactor.connect(work))
+        .withPermit(work)
         .disconnect
         .timeoutFail(TimeoutException("The database did not answer in time"))(
           CommonDatabase.CallTimeout
@@ -38,6 +91,23 @@ final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphor
 }
 
 object CommonDatabase {
+
+  /**
+    * An `UPDATE` or `DELETE` by key changed some other number of rows than one: a mistake of ours.
+    */
+  final case class UnexpectedRowCount(count: Int)
+      extends RuntimeException(s"Expected to change exactly one row, changed $count")
+      with NoStackTrace
+
+  /**
+    * Leaves a transaction, which undoes it.
+    */
+  private final case class Rollback(error: Any) extends RuntimeException with NoStackTrace
+
+  /**
+    * For a statement that must change exactly one row. Any other count undoes the transaction.
+    */
+  def expectOne(count: Int): Unit = if (count != 1) throw UnexpectedRowCount(count)
 
   private val CallTimeout: Duration = 2.seconds
 

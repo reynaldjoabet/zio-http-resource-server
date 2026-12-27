@@ -3,8 +3,8 @@ package resourceserver.http.profile
 import zio.http.{handler, Body, Header, MediaType, Method, Request, Response, Routes}
 import zio.json.*
 
+import resourceserver.http.{ApiDefinition, ApiRoutes}
 import resourceserver.http.middleware.AuthMiddleware
-import resourceserver.http.ApiRoutes
 import resourceserver.model.{Scope, ScopeToken}
 import resourceserver.model.profile.Profile
 import resourceserver.model.token.AccessTokenClaims
@@ -35,5 +35,7 @@ object ProfileRoutes {
 
   val ReadScopeToken: ScopeToken = ScopeToken("profile:read")
   val ReadScope: Scope           = Scope(ReadScopeToken)
+
+  val api: ApiDefinition = ApiDefinition(List(ReadScopeToken), ProfileRoutes(_).routes)
 
 }

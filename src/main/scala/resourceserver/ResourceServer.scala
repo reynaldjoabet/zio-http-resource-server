@@ -19,11 +19,12 @@ import resourceserver.http.middleware.{
   RequestIdMiddleware,
   RequestLimitMiddleware,
   RequestMetricsMiddleware,
-  RouteLimitsMiddleware
+  RouteLimitsMiddleware,
+  SecurityHeadersMiddleware
 }
-import resourceserver.http.profile.ProfileRoutes
+import resourceserver.http.ApiDefinition
 import resourceserver.infra.*
-import resourceserver.model.*
+import resourceserver.model.{ByteLimit, Environment, Port, PositiveDuration}
 import resourceserver.model.database.*
 import resourceserver.model.error.*
 import resourceserver.model.jose.SignatureProvider
@@ -35,7 +36,7 @@ import resourceserver.service.introspection.*
 import resourceserver.service.token.*
 
 /**
-  * Puts the parts together.
+  * Puts the parts of the server together, around the API of an application.
   */
 object ResourceServer {
 
@@ -54,6 +55,10 @@ object ResourceServer {
     * Serves until it is interrupted. Fails before it listens when the keys, the database or its
     * table cannot be reached.
     *
+    * @param api
+    *   makes the routes of the application, before the server listens. Its scope closes after the
+    *   last request and before the database. It gets the connections that the used proofs share, or
+    *   None when those are kept in memory
     * @param trustedCertificates
     *   the certificates to trust for the authorization server
     * @param onListening
@@ -63,6 +68,7 @@ object ResourceServer {
     */
   def run(
       config: ServerConfig,
+      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore,
       onListening: Port => UIO[Unit] = _ => ZIO.unit,
       onMetricsListening: Port => UIO[Unit] = _ => ZIO.unit
@@ -73,15 +79,16 @@ object ResourceServer {
           .start(config.metrics)
           .mapError(StartupFailure("Metrics server", _))
           .flatMap(onMetricsListening) *>
-        serveApi(config, trustedCertificates, onListening)
+        serveApi(config, api, trustedCertificates, onListening)
     )
 
   private def serveApi(
       config: ServerConfig,
+      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig,
       onListening: Port => UIO[Unit]
   ): IO[StartupFailure, Nothing] =
-    serve(config, onListening).provide(
+    serve(config, api, onListening).provide(
       ZLayer.succeed(config.accessToken),
       ZLayer.succeed(config.signingKey),
       ZLayer.succeed(config.introspection),
@@ -92,7 +99,7 @@ object ResourceServer {
       signingKeyClient,
       introspectionClient,
       RemoteSigningKeyRepository.layer.mapError(StartupFailure("Signing keys", _)),
-      usedProofs(config.proofStore).mapError(StartupFailure("Database", _)),
+      database(config.proofStore).mapError(StartupFailure("Database", _)),
       ClientAssertionService.layer,
       RevocationService.layer,
       DpopNonceService.layer,
@@ -103,29 +110,34 @@ object ResourceServer {
 
   private def serve(
       config: ServerConfig,
+      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       onListening: Port => UIO[Unit]
-  ): ZIO[RequestVerifier, StartupFailure, Nothing] =
+  ): ZIO[RequestVerifier & Option[CommonDatabase], StartupFailure, Nothing] = ZIO.scoped {
     for {
+      database               <- ZIO.service[Option[CommonDatabase]]
+      definition             <- api(database).mapError(StartupFailure("API", _))
       requestVerifier        <- ZIO.service[RequestVerifier]
       requestLimitMiddleware <- RequestLimitMiddleware.make(config.requestLimit)
       metadataRoutes          = MetadataRoutes(
                          config.publicUrl,
                          config.accessToken.issuer,
-                         List(ProfileRoutes.ReadScopeToken)
+                         definition.scopes
                        )
-      profileRoutes =
-        ProfileRoutes(
+      protectedRoutes =
+        definition.routes(
           AuthMiddleware(requestVerifier, config.publicUrl, metadataRoutes.metadataUrl)
-        ).routes
+        )
       never <- ReadinessDrain
                  .serve(Duration.fromScala(config.drainTime), onListening)(draining =>
-                   HealthRoutes.routes(draining) ++ RequestIdMiddleware.withRequestId(
-                     // Around the limits, so that what they refuse is measured too
-                     RequestMetricsMiddleware.withMetrics(
-                       RouteLimitsMiddleware.withLimits(
-                         profileRoutes,
-                         requestLimitMiddleware,
-                         cheapRoutes = metadataRoutes.routes
+                   HealthRoutes.routes(draining) ++ SecurityHeadersMiddleware.withSecurityHeaders(
+                     RequestIdMiddleware.withRequestId(
+                       // Around the limits, so that what they refuse is measured too
+                       RequestMetricsMiddleware.withMetrics(
+                         RouteLimitsMiddleware.withLimits(
+                           protectedRoutes,
+                           requestLimitMiddleware,
+                           cheapRoutes = metadataRoutes.routes
+                         )
                        )
                      )
                    )
@@ -133,6 +145,7 @@ object ResourceServer {
                  .provideLayer(ZLayer.succeed(settings(config)) >>> Server.live)
                  .mapError(StartupFailure("Server", _))
     } yield never
+  }
 
   private val httpClient: URLayer[Client, CommonHttpClient] =
     ZLayer.fromFunction(CommonHttpClient(_: Client, HttpCallTimeout, MaxAnswerBytes))
@@ -157,11 +170,16 @@ object ResourceServer {
       } yield IntrospectionClient(httpClient, config.uri, assertionService.create)
     }
 
-  private def usedProofs(config: ProofStoreConfig): TaskLayer[UsedProofRepository] =
+  private def database(
+      config: ProofStoreConfig
+  ): TaskLayer[UsedProofRepository & Option[CommonDatabase]] =
     config match {
       case ProofStoreConfig.Postgres(database) =>
-        ZLayer.scoped(CommonDatabase.scoped(database)) >>> PostgresUsedProofRepository.layer
-      case ProofStoreConfig.Memory => InMemoryUsedProofRepository.layer
+        ZLayer.scoped(CommonDatabase.scoped(database)) >>>
+          (PostgresUsedProofRepository.layer ++
+            ZLayer.fromFunction((shared: CommonDatabase) => Option(shared)))
+      case ProofStoreConfig.Memory =>
+        InMemoryUsedProofRepository.layer ++ ZLayer.succeed(Option.empty[CommonDatabase])
     }
 
   /**

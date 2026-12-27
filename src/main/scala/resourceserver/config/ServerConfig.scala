@@ -67,7 +67,10 @@ object ServerConfig {
         ProofStore.Memory   -> Config.succeed(ProofStoreConfig.Memory)
       )
 
-  private val config: Config[ServerConfig] =
+  /**
+    * An application adds its own settings to this one with `++`.
+    */
+  val config: Config[ServerConfig] =
     (SettingReader.text("HOST")(HostName.either).withDefault(HostName("0.0.0.0")) ++
       SettingReader.number("PORT")(Port.either).withDefault(Port(8080)) ++
       SettingReader.text("PUBLIC_URL")(PublicUrl.either) ++
