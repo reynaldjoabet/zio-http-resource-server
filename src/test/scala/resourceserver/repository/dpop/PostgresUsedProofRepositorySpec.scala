@@ -97,6 +97,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         val user = s"${database.config.name}_${granted.size}"
         database.transact {
           val _ = sql"CREATE ROLE ${SqlLiteral(user)} LOGIN PASSWORD 'test'".update.run()
+          val _ = sql"GRANT USAGE ON SCHEMA public TO ${SqlLiteral(user)}".update.run()
           sql"GRANT ${SqlLiteral(granted.mkString(", "))} ON used_proof TO ${SqlLiteral(user)}".update
             .run()
         } *> connect(
@@ -118,6 +119,22 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         deleted == 0,
         without.left.toOption.exists(failure => s"${failure.getMessage}".contains("DELETE"))
       )
+    },
+    test("the deployment gives the server nothing but the rows of this table") {
+      for {
+        database <- TestDatabase.scoped()
+        user      = database.config.user: String
+        rights   <- database.transact(
+                    sql"""SELECT r FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+                            'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS r
+                          WHERE has_table_privilege($user, 'used_proof', r)""".query[String].run()
+                  )
+        more <- database.transact(
+                  sql"""SELECT has_schema_privilege($user, 'public', 'CREATE')
+                          OR rolsuper OR rolcreatedb OR rolcreaterole
+                        FROM pg_roles WHERE rolname = $user""".query[Boolean].run().head
+                )
+      } yield assertTrue(rights.toSet == Set("SELECT", "INSERT", "UPDATE", "DELETE"), !more)
     },
     test("does not wait for a database that refuses the password") {
       for {

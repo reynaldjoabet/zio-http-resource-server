@@ -1,9 +1,10 @@
 package resourceserver.testkit
 
-import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.UUID
 
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 import zio.{Config, Scope, UIO, URIO, ZIO, ZLayer}
@@ -35,6 +36,7 @@ final class TestDatabase private (val config: DatabaseConfig) {
 object TestDatabase {
 
   private val User     = "postgres"
+  private val ApiUser  = "resource_server"        // Owns nothing, as in production
   private val Password = UUID.randomUUID.toString // Docker opens the port to the local network
   private val Template = "template_with_tables"
   private val count    = AtomicInteger()
@@ -57,16 +59,31 @@ object TestDatabase {
 
   // Copying a finished database is much faster than running the migrations for each test
   private lazy val template: String = {
-    val migration =
-      Using.resource(getClass.getResourceAsStream("/db/migration/V1__used_proofs.sql"))(in =>
-        String(in.readAllBytes(), UTF_8)
-      )
+    execute(User, s"CREATE ROLE $ApiUser LOGIN PASSWORD '$Password'")
     execute(User, s"CREATE DATABASE $Template")
-    execute(Template, migration)
+    execute(Template, "REVOKE ALL ON SCHEMA public FROM PUBLIC")
+    execute(Template, s"GRANT USAGE ON SCHEMA public TO $ApiUser") // as in deploy/database/setup.sql
+    migrations.foreach(execute(Template, _))
+    // What the deployment runs after them, so that a missing right fails a test and not production
+    execute(
+      Template,
+      Files
+        .readString(Path.of("deploy/migrations/afterMigrate.sql"))
+        .replace("${api_user}", ApiUser)
+    )
     // A database with a connection cannot be copied, so nobody may connect to this one any more
     execute(User, s"ALTER DATABASE $Template WITH ALLOW_CONNECTIONS false")
     Template
   }
+
+  // In the order of their versions, as Flyway runs them
+  private def migrations: List[String] =
+    Using
+      .resource(Files.list(Path.of("src/main/resources/db/migration")))(_.toList)
+      .asScala
+      .toList
+      .sortBy(_.getFileName.toString.drop(1).takeWhile(_.isDigit).toInt)
+      .map(Files.readString)
 
   /**
     * Dropped with the scope.
@@ -90,7 +107,7 @@ object TestDatabase {
         host = DatabaseName.assume(server.getHost),
         port = Port.assume(server.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)),
         name = DatabaseName.assume(name),
-        user = DatabaseName.assume(User),
+        user = DatabaseName.assume(ApiUser),
         password = Config.Secret(Password),
         tls = DatabaseTls.Disabled
       )

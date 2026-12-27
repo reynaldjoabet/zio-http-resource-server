@@ -192,16 +192,20 @@ object ResourceServerSpec extends ZIOSpecDefault {
                      List("database_connections_max "),
                      List("jvm_memory_used_bytes{")
                    )
-        // They are published every second
-        metrics <- TestHttpClient
-                     .send(client.metricsPort, "/metrics")
-                     .repeatUntil(reply =>
-                       expected.forall(parts =>
-                         reply.body.linesIterator.exists(line => parts.forall(line.contains(_)))
-                       )
-                     )
-                     .timeoutFail(IllegalStateException("A metric is missing"))(10.seconds)
+        missing = (reply: Reply) =>
+                    expected.filterNot(parts =>
+                      reply.body.linesIterator.exists(line => parts.forall(line.contains(_)))
+                    )
+        // They are published every second, but a busy computer can take much longer
+        metrics <-
+          TestHttpClient
+            .send(client.metricsPort, "/metrics")
+            .repeat(
+              Schedule.spaced(200.millis) *> Schedule.recurUntil[Reply](missing(_).isEmpty) <*
+                Schedule.upTo(30.seconds)
+            )
       } yield assertTrue(
+        missing(metrics).isEmpty,
         public.status == 404,
         other.status == 404,
         metrics.status == 200,
