@@ -1,9 +1,9 @@
 package resourceserver.testkit
 
-import java.net.{ServerSocket, URI}
 import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.net.URI
 
-import zio.{Task, UIO, ZIO}
+import zio.{Task, ZIO}
 
 import resourceserver.model.Port
 
@@ -42,14 +42,5 @@ object TestHttpClient {
       )
       Reply(response.statusCode, response.body, found.toMap)
     }
-
-  /**
-    * A port that nothing listens on now.
-    */
-  val freePort: UIO[Port] = ZIO.succeedBlocking {
-    val socket = ServerSocket(0)
-    try Port.assume(socket.getLocalPort)
-    finally socket.close()
-  }
 
 }

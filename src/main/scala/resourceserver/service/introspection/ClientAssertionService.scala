@@ -3,6 +3,7 @@ package resourceserver.service.introspection
 import java.util.UUID
 
 import zio.{Clock, UIO, URLayer, ZIO, ZLayer}
+import zio.json.*
 
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.token.AccessTokenConfig
@@ -60,8 +61,8 @@ object ClientAssertionService {
                      iss = TokenIssuer.assume(clientId),
                      sub = Subject.assume(clientId),
                      aud = Audience(AudienceMember.assume(authorizationServer)),
-                     exp = now.plusSeconds(LifetimeSeconds),
-                     iat = now,
+                     exp = JwtInstant(now.plusSeconds(LifetimeSeconds)),
+                     iat = JwtInstant(now),
                      jti = id
                    )
                  )
@@ -72,7 +73,7 @@ object ClientAssertionService {
     private def sign(claims: AssertionClaims): String = {
       val header = JWSHeader.Builder(key.algorithm).`type`(Type)
       key.keyId.foreach(id => header.keyID(id))
-      val jws = JWSObject(header.build, Payload(JsonDocument.write(claims)))
+      val jws = JWSObject(header.build, Payload(claims.toJson))
       jws.sign(key.signer)
       jws.serialize
     }

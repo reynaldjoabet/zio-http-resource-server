@@ -4,9 +4,10 @@ object Dependencies {
 
   private object Version {
 
+    val accp           = "2.6.0"
     val hikari         = "7.1.0"
     val iron           = "3.4.1"
-    val jsoniter       = "2.45.0"
+    val magnum         = "2.0.0"
     val munit          = "1.3.7"
     val nimbus         = "10.11.1"
     val postgresql     = "42.7.15"
@@ -14,6 +15,7 @@ object Dependencies {
     val zio            = "2.1.28"
     val zioCache       = "0.4.1"
     val zioHttp        = "3.12.1"
+    val zioJson        = "1.1.3"
     val zioLogging     = "2.5.5"
 
   }
@@ -21,15 +23,10 @@ object Dependencies {
   // Types that check their value
   lazy val iron = "io.github.iltotore" %% "iron" % Version.iron
 
-  // The JSON of the documents. iron-jsoniter checks refined types when they are read. The macros write the codecs while
-  // compiling, so they are not needed at run time.
-  lazy val ironJsoniter = "io.github.iltotore" %% "iron-jsoniter" % Version.iron
-
-  lazy val jsoniterCore =
-    "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-core" % Version.jsoniter
-
-  lazy val jsoniterMacros =
-    "com.github.plokhotnyuk.jsoniter-scala" %% "jsoniter-scala-macros" % Version.jsoniter
+  // The JSON of the documents. iron-zio-json checks refined types when they are read. zio-json is a newer version than
+  // the one iron-zio-json asks for.
+  lazy val zioJson     = "dev.zio"            %% "zio-json"      % Version.zioJson
+  lazy val ironZioJson = "io.github.iltotore" %% "iron-zio-json" % Version.iron
 
   lazy val zio = "dev.zio" %% "zio" % Version.zio
 
@@ -47,8 +44,24 @@ object Dependencies {
   lazy val postgresql = "org.postgresql" % "postgresql" % Version.postgresql
   lazy val hikari     = "com.zaxxer"     % "HikariCP"   % Version.hikari
 
+  // Runs the SQL, as ZIO effects
+  lazy val magnumZio = "com.augustnagro" %% "magnumzio" % Version.magnum
+
   // Reads signed JWTs and keys, and checks PS256 and ES256 signatures. Security relevant: keep it up to date
   lazy val nimbusJoseJwt = "com.nimbusds" % "nimbus-jose-jwt" % Version.nimbus
+
+  // Checks ES256 and PS256 signatures in native code. Security relevant: keep it up to date. The jar holds the library
+  // of one platform, that of the computer that builds
+  lazy val nativeCrypto = {
+    val platform = (sys.props("os.name"), sys.props("os.arch")) match {
+      case (os, "aarch64") if os.startsWith("Mac") => "osx-aarch_64"
+      case (_, "aarch64")                          => "linux-aarch_64"
+      case _                                       => "linux-x86_64"
+    }
+    ("software.amazon.cryptools" % "AmazonCorrettoCryptoProvider" % Version.accp).classifier(
+      platform
+    )
+  }
 
   // For what runs in ZIO; the types in `model` are tested with munit
   lazy val zioTest    = "dev.zio" %% "zio-test"     % Version.zio

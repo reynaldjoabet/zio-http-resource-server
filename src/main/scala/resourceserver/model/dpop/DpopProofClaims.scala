@@ -1,13 +1,10 @@
 package resourceserver.model.dpop
 
-import java.time.Instant
+import zio.json.JsonCodec
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-import com.github.plokhotnyuk.jsoniter_scala.macros.*
-import io.github.iltotore.iron.jsoniter.given
+import io.github.iltotore.iron.zioJson.given
 import resourceserver.model.*
 import resourceserver.model.jose.*
-import resourceserver.model.JsonCodecs.given
 
 /**
   * The claims of a DPoP proof (RFC 9449 section 4.2). Its `typ` header is
@@ -24,11 +21,8 @@ final case class DpopProofClaims(
     jti: JwtId,
     htm: HttpMethod,
     htu: HttpTargetUri,
-    iat: Instant,
+    iat: JwtInstant,
     ath: Option[AccessTokenHash] = None,
     nonce: Option[DpopNonce] = None
-) derives CanEqual
-
-object DpopProofClaims {
-  given JsonValueCodec[DpopProofClaims] = JsonCodecMaker.make(JsonCodecs.config)
-}
+) derives CanEqual,
+      JsonCodec

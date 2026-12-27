@@ -1,8 +1,10 @@
 package resourceserver.model.jose
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-import com.github.plokhotnyuk.jsoniter_scala.macros.*
-import io.github.iltotore.iron.jsoniter.given
+import zio.json.*
+import zio.json.internal.{Lexer, RetractReader, Write}
+import zio.json.JsonDecoder.JsonError
+
+import io.github.iltotore.iron.zioJson.given
 
 /**
   * An `aud` (RFC 7519 section 4.1.3): the recipients a token is meant for, at least one. In JSON it
@@ -18,30 +20,27 @@ object Audience {
     others.toSet + first
   )
 
-  given JsonValueCodec[Audience] = new JsonValueCodec[Audience] {
-    private val list: JsonValueCodec[List[AudienceMember]] = JsonCodecMaker.make
-
-    def nullValue: Audience = null.asInstanceOf[Audience]
-
-    def decodeValue(in: JsonReader, default: Audience): Audience = {
-      val isText = in.isNextToken('"')
-      in.rollbackToken()
-      if (isText)
-        AudienceMember
-          .either(in.readString(""))
-          .fold(message => in.decodeError(message), Audience(_))
-      else
-        list.decodeValue(in, Nil) match {
-          case Nil             => in.decodeError("Should name at least one audience")
+  given JsonCodec[Audience] = JsonCodec(
+    new JsonEncoder[Audience] {
+      def unsafeEncode(audience: Audience, indent: Option[Int], out: Write): Unit =
+        audience.members.toList.sorted[String] match {
+          case only :: Nil => JsonEncoder.string.unsafeEncode(only, indent, out)
+          case all         => JsonEncoder.list[String].unsafeEncode(all, indent, out)
+        }
+    },
+    new JsonDecoder[Audience] {
+      def unsafeDecode(trace: List[JsonError], in: RetractReader): Audience = {
+        val isText = in.nextNonWhitespace() == '"'
+        in.retract()
+        val members =
+          if (isText) List(JsonDecoder[AudienceMember].unsafeDecode(trace, in))
+          else JsonDecoder[List[AudienceMember]].unsafeDecode(trace, in)
+        members match {
+          case Nil             => Lexer.error("Should name at least one audience", trace)
           case first :: others => Audience(first, others*)
         }
-    }
-
-    def encodeValue(value: Audience, out: JsonWriter): Unit =
-      value.members.toList.sorted[String] match {
-        case only :: Nil => out.writeVal(only)
-        case _           => list.encodeValue(value.members.toList.sortBy(member => member: String), out)
       }
-  }
+    }
+  )
 
 }

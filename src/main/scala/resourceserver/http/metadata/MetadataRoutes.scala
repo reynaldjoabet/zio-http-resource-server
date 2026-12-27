@@ -3,8 +3,9 @@ package resourceserver.http.metadata
 import java.net.URI
 
 import zio.http.{handler, Body, Header, MediaType, Method, Path, Response, RoutePattern, Routes}
+import zio.json.*
 
-import resourceserver.model.{HttpsUrl, Issuer, JsonDocument, PublicUrl, ScopeToken}
+import resourceserver.model.{HttpsUrl, Issuer, PublicUrl, ScopeToken}
 import resourceserver.model.jose.JwsAlgorithm
 import resourceserver.model.metadata.{BearerMethod, ProtectedResourceMetadata, ResourceUri}
 
@@ -22,17 +23,15 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
   // An https URL with other characters of the same kind in its path
   val metadataUrl: HttpsUrl = HttpsUrl.assume(URI(publicUrl).resolve(metadataPath).toString)
 
-  private val document: String = JsonDocument.write(
-    ProtectedResourceMetadata(
-      // The rule of PublicUrl is stricter
-      resource = ResourceUri.assume(publicUrl),
-      authorizationServers = List(issuer),
-      scopesSupported = scopes,
-      bearerMethodsSupported = List(BearerMethod.Header),
-      dpopSigningAlgValuesSupported = JwsAlgorithm.Fapi2,
-      dpopBoundAccessTokensRequired = true
-    )
-  )
+  private val document: String = ProtectedResourceMetadata(
+    // The rule of PublicUrl is stricter
+    resource = ResourceUri.assume(publicUrl),
+    authorizationServers = List(issuer),
+    scopesSupported = scopes,
+    bearerMethodsSupported = List(BearerMethod.Header),
+    dpopSigningAlgValuesSupported = JwsAlgorithm.Fapi2,
+    dpopBoundAccessTokensRequired = true
+  ).toJson
 
   val routes: Routes[Any, Response] = Routes(
     RoutePattern(Method.GET, Path.decode(metadataPath)) -> handler(

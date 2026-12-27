@@ -23,6 +23,7 @@ import resourceserver.infra.*
 import resourceserver.model.*
 import resourceserver.model.database.*
 import resourceserver.model.error.*
+import resourceserver.model.jose.SignatureProvider
 import resourceserver.repository.dpop.*
 import resourceserver.repository.keys.*
 import resourceserver.service.*
@@ -52,12 +53,15 @@ object ResourceServer {
     *
     * @param trustedCertificates
     *   the certificates to trust for the authorization server
+    * @param onListening
+    *   gets the port once requests are answered
     */
   def run(
       config: ServerConfig,
-      trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore
+      trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore,
+      onListening: Port => UIO[Unit] = _ => ZIO.unit
   ): IO[StartupFailure, Nothing] =
-    logWarnings(config) *> serve(config).provide(
+    logWarnings(config) *> logSlowSignatures *> serve(config, onListening).provide(
       ZLayer.succeed(config.accessToken),
       ZLayer.succeed(config.signingKey),
       ZLayer.succeed(config.introspection),
@@ -77,7 +81,10 @@ object ResourceServer {
       RequestVerifier.layer
     )
 
-  private def serve(config: ServerConfig): ZIO[RequestVerifier, StartupFailure, Nothing] =
+  private def serve(
+      config: ServerConfig,
+      onListening: Port => UIO[Unit]
+  ): ZIO[RequestVerifier, StartupFailure, Nothing] =
     for {
       requestVerifier        <- ZIO.service[RequestVerifier]
       requestLimitMiddleware <- RequestLimitMiddleware.make(config.requestLimit)
@@ -90,9 +97,8 @@ object ResourceServer {
         ProfileRoutes(
           AuthMiddleware(requestVerifier, config.publicUrl, metadataRoutes.metadataUrl)
         ).routes
-      _     <- ZIO.logInfo("Server starting") @@ LogContext.kv("port" -> config.port)
       never <- ReadinessDrain
-                 .serve(Duration.fromScala(config.drainTime))(draining =>
+                 .serve(Duration.fromScala(config.drainTime), onListening)(draining =>
                    HealthRoutes.routes(draining) ++ RouteLimitsMiddleware.withLimits(
                      metadataRoutes.routes ++ profileRoutes,
                      requestLimitMiddleware
@@ -146,6 +152,12 @@ object ResourceServer {
         .when(database.tls == DatabaseTls.Disabled)
         .unit
   }
+
+  private val logSlowSignatures: UIO[Unit] =
+    ZIO
+      .logWarning("The native crypto library is not used, so signatures are checked slowly")
+      .when(SignatureProvider.native.isEmpty)
+      .unit
 
   private def settings(config: ServerConfig): Server.Config =
     Server.Config.default

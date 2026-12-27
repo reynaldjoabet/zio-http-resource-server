@@ -10,9 +10,8 @@ import io.github.iltotore.iron.Constraint
 
 /**
   * The whole text matches the regular expression `V`. The same rule as iron's `Match`, but the
-  * expression is compiled once. With `Match` inside a `DescribedAs`, and in every codec of
-  * iron-jsoniter, it is compiled again for each value (iron 3.4.1), which takes far longer than the
-  * match itself.
+  * expression is compiled once. With `Match` inside a `DescribedAs`, it is compiled again for each
+  * value (iron 3.4.1), which takes far longer than the match itself.
   */
 final class CompiledMatch[V <: String]
 

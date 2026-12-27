@@ -1,13 +1,10 @@
 package resourceserver.model.token
 
-import java.time.Instant
+import zio.json.{jsonMemberNames, JsonCodec, SnakeCase}
 
-import resourceserver.model.{ClientId, Issuer, JsonCodecs, Scope}
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-import com.github.plokhotnyuk.jsoniter_scala.macros.*
-import io.github.iltotore.iron.jsoniter.given
+import resourceserver.model.{ClientId, Issuer, Scope}
+import io.github.iltotore.iron.zioJson.given
 import resourceserver.model.jose.*
-import resourceserver.model.JsonCodecs.given
 
 /**
   * The claims of an access token that is a JWT (RFC 9068 section 2.2). Its `typ` header is
@@ -27,20 +24,18 @@ import resourceserver.model.JsonCodecs.given
   * @param cnf
   *   the key the token is bound to. The API checks that the sender has it
   */
+@jsonMemberNames(SnakeCase)
 final case class AccessTokenClaims(
     iss: Issuer,
-    exp: Instant,
+    exp: JwtInstant,
     aud: Audience,
     sub: Subject,
     clientId: ClientId,
-    iat: Instant,
+    iat: JwtInstant,
     jti: JwtId,
     // Not in RFC 9068, but a token that has it must not be accepted earlier (RFC 7519 section 4.1.5)
-    nbf: Option[Instant] = None,
+    nbf: Option[JwtInstant] = None,
     scope: Option[Scope] = None,
     cnf: Option[Confirmation] = None
-) derives CanEqual
-
-object AccessTokenClaims {
-  given JsonValueCodec[AccessTokenClaims] = JsonCodecMaker.make(JsonCodecs.config)
-}
+) derives CanEqual,
+      JsonCodec

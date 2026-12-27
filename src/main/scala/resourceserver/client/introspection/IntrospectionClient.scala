@@ -3,7 +3,7 @@ package resourceserver.client.introspection
 import zio.{IO, UIO, ZIO}
 
 import resourceserver.infra.CommonHttpClient
-import resourceserver.model.{HttpsUrl, JsonDocument}
+import resourceserver.model.{HttpsUrl, JsonReader}
 import resourceserver.model.introspection.{
   ClientAuthentication,
   IntrospectionRequest,
@@ -39,7 +39,7 @@ final class IntrospectionClient(
       found  <- answer.status match {
                  case 200 =>
                    ZIO
-                     .fromEither(JsonDocument.read[IntrospectionResponse](answer.body.toArray))
+                     .fromEither(JsonReader.read[IntrospectionResponse](answer.body.toArray))
                      .mapError(Failure.Malformed(_))
                  case 429    => ZIO.fail(Failure.TooManyRequests)
                  case status => ZIO.fail(Failure.Refused(status))

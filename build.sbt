@@ -27,16 +27,17 @@ lazy val root = (project in file("."))
     name                 := "zio-http-resource-server",
     libraryDependencies ++= Seq(
       iron,
-      ironJsoniter,
-      jsoniterCore,
-      jsoniterMacros % "compile-internal,test-internal",
-      munit          % Test,
+      ironZioJson,
+      munit % Test,
       zio,
       zioHttp,
+      zioJson,
       zioCache,
       zioLogging,
       zioLoggingSlf4jBridge,
       nimbusJoseJwt,
+      nativeCrypto,
+      magnumZio,
       postgresql,
       hikari,
       zioTest                  % Test,
@@ -45,7 +46,9 @@ lazy val root = (project in file("."))
     ),
     Compile / mainClass := Some("resourceserver.Main"),
     // A JVM of their own, so that Testcontainers removes its container when the tests end
-    Test / fork := true
+    Test / fork := true,
+    // The native crypto library. Without this, Java warns about it, and a later version will refuse it
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )
 
 // See https://www.scala-sbt.org/1.x/docs/Using-Sonatype.html for instructions on how to publish to Sonatype.

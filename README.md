@@ -102,6 +102,13 @@ then the old one removed.
   `UPDATE` and `DELETE` on `used_proof`.
 - The certificates of the authorization server and the database must be trusted by the JVM. For a
   private authority, use `-Djavax.net.ssl.trustStore`.
+- ES256 and PS256 signatures are checked by Amazon's native crypto library. Its jar holds the library
+  of one platform, and `project/Dependencies.scala` takes that of the computer that builds: build on
+  the platform that the server runs on. The library is unpacked into the temporary folder, which must
+  be writable. If it cannot be loaded, the server logs a warning and uses Java's own crypto, which is
+  slower. Not tried on Linux yet, nor on Alpine.
+- Start Java with `--enable-native-access=ALL-UNNAMED`. Without it, Java 25 logs a warning about that
+  library, and a later version will refuse to load it.
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
 
@@ -113,3 +120,14 @@ sbt --client run
 ```
 
 The tests need Docker, for PostgreSQL.
+
+`sbt --client "Test/runMain resourceserver.ResourceServerLoadTest"` measures how many requests per
+second the whole server answers. It takes about a minute, and is not one of the tests. On an Apple M1
+that also ran the client and the database, with 64 connections:
+
+| Signatures checked by | Requests per second | Slowest 1% |
+|---|---|---|
+| Java | 3,000 to 3,300 | over 41 to 61 ms |
+| The native library | 4,100 to 6,400 | over 36 to 82 ms |
+
+The database of this test does not wait for the disk, so a real one is slower.

@@ -4,11 +4,12 @@ import java.security.{GeneralSecurityException, KeyFactory, Signature}
 import java.security.spec.X509EncodedKeySpec
 import java.text.ParseException
 
-import com.github.plokhotnyuk.jsoniter_scala.core.JsonValueCodec
+import zio.json.JsonDecoder
+
 import com.nimbusds.jose.{JOSEException, JWSObject, JWSVerifier}
 import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
 import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyUse, OctetKeyPair, RSAKey}
-import resourceserver.model.JsonDocument
+import resourceserver.model.JsonReader
 
 /**
   * A signed JWT that was read. Nothing in it can be trusted before [[isSignedBy]] is true for a key
@@ -39,7 +40,7 @@ final class SignedMessage private (jws: JWSObject) {
       .flatMap(found => JwtType.option(found.getType))
       .exists(_.sameAs(expected))
 
-  def claims[A: JsonValueCodec]: Either[String, A] = JsonDocument.read[A](jws.getPayload.toBytes)
+  def claims[A: JsonDecoder]: Either[String, A] = JsonReader.read[A](jws.getPayload.toBytes)
 
   /**
     * Whether the key is of the right kind for the algorithm and is not reserved for something else.
@@ -71,7 +72,10 @@ final class SignedMessage private (jws: JWSObject) {
       catch { case _: (JOSEException | GeneralSecurityException) => false }
     }
 
-  private def check(verifier: JWSVerifier): Boolean = jws.verify(verifier)
+  private def check(verifier: JWSVerifier): Boolean = {
+    SignatureProvider.native.foreach(verifier.getJCAContext.setProvider)
+    jws.verify(verifier)
+  }
 
   /**
     * With the JDK, because Nimbus needs another library for this algorithm.

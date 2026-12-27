@@ -6,6 +6,8 @@ import scala.concurrent.{Await, Promise}
 import scala.concurrent.duration.*
 import scala.util.{Failure, Success}
 
+import zio.json.*
+
 import resourceserver.model.dpop.*
 import resourceserver.model.error.ErrorResponse
 import resourceserver.model.introspection.*
@@ -24,7 +26,7 @@ class OAuthDocumentsSuite extends TypeSuite {
   }
 
   test("IntrospectionResponse: only whether the token is active, whatever else is there") {
-    def active(json: String) = JsonDocument.read[IntrospectionResponse](json).map(_.active)
+    def active(json: String) = JsonReader.read[IntrospectionResponse](json).map(_.active)
     assertEquals(active("""{"active":true,"scope":"a b","cnf":{"jkt":"x"},"exp":1}"""), Right(true))
     assertEquals(active("""{"active":false}"""), Right(false))
     List("{}", """{"active":"true"}""", """{"active":null}""", """{"active":1}""", "[]")
@@ -32,24 +34,33 @@ class OAuthDocumentsSuite extends TypeSuite {
   }
 
   test("an audience is one text or a list, and not empty") {
-    def aud(json: String) = JsonDocument.read[Audience](json)
+    def aud(json: String) = JsonReader.read[Audience](json)
     assertEquals(aud("\"a\""), Right(Audience(AudienceMember("a"))))
     assertEquals(aud("[\"a\"]"), aud("\"a\""))
-    assertEquals(aud(" [\"b\",\"a\"]").map(JsonDocument.write), Right("""["a","b"]"""))
-    assertEquals(aud("[\"a\"]").map(JsonDocument.write), Right("\"a\""))
+    assertEquals(aud(" [\"b\",\"a\"]").map(_.toJson), Right("""["a","b"]"""))
+    assertEquals(aud("[\"a\"]").map(_.toJson), Right("\"a\""))
     List("[]", "\"\"", "[\"a\",\"\"]", "1", "null", "{}").foreach(json =>
       assert(aud(json).isLeft, json)
     )
   }
 
   test("times are seconds since 1970, with or without a fraction") {
-    import JsonCodecs.given
-    def time(json: String) = JsonDocument.read[Instant](json)
+    def time(json: String): Either[String, Instant] =
+      JsonReader.read[List[JwtInstant]](s"[$json]").map(_.head)
     assertEquals(time("1700000000"), Right(Instant.ofEpochSecond(1700000000)))
     assertEquals(time("1.5"), Right(Instant.ofEpochMilli(1500)))
     assertEquals(time("-1.5"), Right(Instant.ofEpochMilli(-1500)))
-    assertEquals(JsonDocument.write(Instant.ofEpochMilli(1500)), "1")
-    List("1e300", "\"1\"", "null", "-1e18").foreach(json => assert(time(json).isLeft, json))
+    assertEquals(JwtInstant(Instant.ofEpochMilli(1500)).toJson, "1")
+    List(
+      "1e300",
+      "\"1\"",
+      "null",
+      "-1e18",
+      "NaN",
+      "Infinity",
+      "-Infinity",
+      "\"2020-01-01T00:00:00Z\""
+    ).foreach(json => assert(time(json).isLeft, json))
   }
 
   test("claims of access tokens, assertions and DPoP proofs") {
@@ -85,8 +96,29 @@ class OAuthDocumentsSuite extends TypeSuite {
   }
 
   test("a refused document is not quoted") {
-    val bad = JsonDocument.read[ErrorResponse]("""{"error":"s3cr3t\n"}""")
+    val bad = JsonReader.read[ErrorResponse]("""{"error":"s3cr3t\n"}""")
     assert(bad.isLeft && !bad.toString.contains("s3cr3t"), bad)
+  }
+
+  test("nothing may come after the document, and nothing may be there twice") {
+    def active(json: String) = JsonReader.read[IntrospectionResponse](json).map(_.active)
+    assertEquals(active(" {\"active\":true} \r\n\t"), Right(true))
+    List(
+      """{"active":true}x""",
+      """{"active":true}{"active":false}""",
+      """{"active":true}]""",
+      """{"active":true,"active":false}""",
+      """{"active":true""",
+      ""
+    ).foreach(json => assert(active(json).isLeft, json))
+  }
+
+  test("bytes that are not UTF-8 are refused, and not replaced") {
+    def subject(bytes: Array[Byte]) =
+      JsonReader.read[Audience]("\"a".getBytes("UTF-8") ++ bytes ++ "\"".getBytes("UTF-8"))
+    assertEquals(subject("\u00e9".getBytes("UTF-8")), Right(Audience(AudienceMember("a\u00e9"))))
+    assertEquals(subject(Array(0xff.toByte)), Left("Should be UTF-8"))
+    assertEquals(subject(Array(0xc3.toByte)), Left("Should be UTF-8"))
   }
 
   test("deeply nested JSON does not overflow a small stack") {
@@ -96,7 +128,7 @@ class OAuthDocumentsSuite extends TypeSuite {
       """"iss":"https://as.example","exp":2,"aud":"a","sub":"s","client_id":"c","iat":1,"jti":"j""" + "\""
     onSmallStack {
       // Members that no class knows, such as `act`, are skipped, whatever their depth.
-      assert(JsonDocument.read[AccessTokenClaims](s"""{$valid,"act":$lists}""").isRight)
+      assert(JsonReader.read[AccessTokenClaims](s"""{$valid,"act":$lists}""").isRight)
     }
   }
 

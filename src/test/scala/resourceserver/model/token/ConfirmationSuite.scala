@@ -1,7 +1,7 @@
 package resourceserver.model.token
 
 import resourceserver.model.jose.*
-import resourceserver.model.JsonDocument
+import resourceserver.model.JsonReader
 import resourceserver.testkit.TypeSuite
 
 class ConfirmationSuite extends TypeSuite {
@@ -15,7 +15,7 @@ class ConfirmationSuite extends TypeSuite {
 
   private def constrains(name: String, cnf: String, expected: SenderConstraint): Unit =
     test(s"Confirmation.senderConstraint: $name") {
-      assertEquals(JsonDocument.read[Confirmation](cnf).map(_.senderConstraint), Right(expected))
+      assertEquals(JsonReader.read[Confirmation](cnf).map(_.senderConstraint), Right(expected))
     }
 
   constrains("a DPoP key", s"{$jkt}", SenderConstraint.Dpop(key))

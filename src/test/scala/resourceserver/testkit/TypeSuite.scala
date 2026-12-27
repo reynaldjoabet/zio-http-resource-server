@@ -1,7 +1,8 @@
 package resourceserver.testkit
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-import com.github.plokhotnyuk.jsoniter_scala.macros.*
+import zio.json.*
+import zio.json.ast.Json
+
 import munit.FunSuite
 import resourceserver.model.*
 
@@ -28,49 +29,20 @@ abstract class TypeSuite extends FunSuite {
       assert(!credential.isInstanceOf[Product], credential.getClass)
     }
 
-  /**
-    * The members of a JSON object, each as its JSON text without spaces, and with the members
-    * inside it sorted.
-    */
-  protected def members(json: String): Map[String, String] = {
-    given JsonValueCodec[String] = new JsonValueCodec[String] {
-      def nullValue: String = ""
-
-      def decodeValue(in: JsonReader, default: String): String = in.nextToken() match {
-        case '{' =>
-          in.rollbackToken()
-          val found = objects.decodeValue(in, Map.empty).toList.sorted
-          found.map((name, value) => s"\"$name\":$value").mkString("{", ",", "}")
-        case '[' =>
-          in.rollbackToken()
-          lists.decodeValue(in, Nil).mkString("[", ",", "]")
-        case _ =>
-          in.rollbackToken()
-          String(in.readRawValAsBytes()).filterNot(_.isWhitespace)
-      }
-
-      def encodeValue(value: String, out: JsonWriter): Unit = out.writeVal(value)
-    }
-    lazy val objects: JsonValueCodec[Map[String, String]] =
-      JsonCodecMaker.make(
-        CodecMakerConfig.withMapMaxInsertNumber(1024).withAllowRecursiveTypes(true)
-      )
-    lazy val lists: JsonValueCodec[List[String]] =
-      JsonCodecMaker.make(CodecMakerConfig.withAllowRecursiveTypes(true))
-    readFromString(json)(using objects)
-  }
+  private def members(json: String): Map[String, Json] =
+    json.fromJson[Map[String, Json]].fold(message => fail(message), identity)
 
   /**
     * Reads a document and writes it again: no member may be lost or changed.
     */
-  protected def keepsEverything[A: JsonValueCodec](json: String): Unit =
-    JsonDocument.read[A](json) match {
+  protected def keepsEverything[A: JsonCodec](json: String): Unit =
+    JsonReader.read[A](json) match {
       case Left(message)   => fail(message)
-      case Right(document) => assertEquals(members(JsonDocument.write(document)), members(json))
+      case Right(document) => assertEquals(members(document.toJson), members(json))
     }
 
-  protected def refuses[A: JsonValueCodec](json: String, message: String): Unit =
-    JsonDocument.read[A](json) match {
+  protected def refuses[A: JsonCodec](json: String, message: String): Unit =
+    JsonReader.read[A](json) match {
       case Left(found) => assert(found.contains(message), found)
       case Right(_)    => fail(s"accepted: $json")
     }

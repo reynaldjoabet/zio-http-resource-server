@@ -1,6 +1,6 @@
 package resourceserver.model
 
-import com.github.plokhotnyuk.jsoniter_scala.core.JsonValueCodec
+import zio.json.JsonCodec
 
 /**
   * A `scope` (RFC 6749 section 3.3): at least one [[ScopeToken]]. Their order does not matter.
@@ -40,6 +40,6 @@ object Scope {
       }
       .map(new Scope(_))
 
-  given JsonValueCodec[Scope] = JsonCodecs.text(either)(_.render)
+  given JsonCodec[Scope] = JsonCodec.string.transformOrFail(either, _.render)
 
 }

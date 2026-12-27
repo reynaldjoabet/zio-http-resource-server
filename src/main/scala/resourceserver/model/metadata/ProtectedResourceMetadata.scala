@@ -1,8 +1,8 @@
 package resourceserver.model.metadata
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-import com.github.plokhotnyuk.jsoniter_scala.macros.*
-import io.github.iltotore.iron.jsoniter.given
+import zio.json.{jsonMemberNames, JsonCodec, SnakeCase}
+
+import io.github.iltotore.iron.zioJson.given
 import resourceserver.model.*
 import resourceserver.model.jose.JwsAlgorithm
 
@@ -15,6 +15,7 @@ import resourceserver.model.jose.JwsAlgorithm
   * @param resource
   *   the client must check that it is the one it asked for (section 3.3)
   */
+@jsonMemberNames(SnakeCase)
 final case class ProtectedResourceMetadata(
     resource: ResourceUri,
     authorizationServers: List[Issuer],
@@ -22,8 +23,5 @@ final case class ProtectedResourceMetadata(
     bearerMethodsSupported: List[BearerMethod],
     dpopSigningAlgValuesSupported: List[JwsAlgorithm],
     dpopBoundAccessTokensRequired: Boolean
-) derives CanEqual
-
-object ProtectedResourceMetadata {
-  given JsonValueCodec[ProtectedResourceMetadata] = JsonCodecMaker.make(JsonCodecs.config)
-}
+) derives CanEqual,
+      JsonCodec

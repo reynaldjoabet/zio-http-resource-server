@@ -1,34 +1,16 @@
 package resourceserver
 
 import java.time.Instant
-import java.util.UUID
 
 import zio.*
 import zio.test.*
 
-import resourceserver.config.dpop.{DpopNonceConfig, ProofStoreConfig}
-import resourceserver.config.introspection.IntrospectionConfig
-import resourceserver.config.keys.*
-import resourceserver.config.token.*
-import resourceserver.config.ServerConfig
+import resourceserver.config.dpop.DpopNonceConfig
 import resourceserver.http.middleware.AuthMiddleware
-import resourceserver.model.{
-  ClientId,
-  HostName,
-  Issuer,
-  Port,
-  PositiveDuration,
-  PublicUrl,
-  RequestLimit
-}
-import resourceserver.model.introspection.ClientSigningKey
-import resourceserver.testkit.{TestAuthorizationServer, TestDatabase, TestHttpClient}
+import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 import resourceserver.testkit.TestCredentials.*
-import com.nimbusds.jose.jwk.gen.ECKeyGenerator
-import com.nimbusds.jose.jwk.Curve
-import com.nimbusds.jose.jwk.JWKSet
-import resourceserver.model.jose.AudienceMember
 import resourceserver.testkit.TestHttpClient.Reply
+import resourceserver.testkit.TestResourceServer.start
 
 /**
   * The whole server, with an authorization server over TLS and PostgreSQL. Only clients send it
@@ -36,113 +18,10 @@ import resourceserver.testkit.TestHttpClient.Reply
   */
 object ResourceServerSpec extends ZIOSpecDefault {
 
-  private val apiKey = ECKeyGenerator(Curve.P_256).generate
-
-  /**
-    * A client with a token and a key, that changes what it sends when a test says so.
-    */
-  private final class TestClient(val port: Port, val authorizationServer: TestAuthorizationServer) {
-
-    def newToken(
-        claims: Map[String, String] => Map[String, String] = identity
-    ): UIO[String] = Clock.instant.map(now =>
-      token(claims =
-        all =>
-          claims(
-            all ++ Map(
-              "iat"   -> now.getEpochSecond.toString,
-              "exp"   -> (now.getEpochSecond + 300).toString,
-              "jti"   -> s"\"${UUID.randomUUID}\"",
-              "scope" -> "\"profile:read\""
-            )
-          )
-      )
-    )
-
-    def newProof(
-        token: String,
-        nonce: Option[String],
-        claims: Map[String, String] => Map[String, String] = identity
-    ): UIO[String] = Clock.instant.map(now =>
-      proof(
-        token,
-        claims = all =>
-          claims(
-            (all - "nonce") ++ Map(
-              "htu" -> "\"https://api.example/v1/me\"",
-              "iat" -> now.getEpochSecond.toString,
-              "jti" -> s"\"${UUID.randomUUID}\""
-            ) ++ nonce.map(value => "nonce" -> s"\"$value\"")
-          )
-      )
-    )
-
-    def get(token: String, proofs: String*): Task[Reply] =
-      TestHttpClient.send(
-        port,
-        "/me",
-        ("Authorization" -> s"DPoP $token") :: proofs.toList.map("DPoP" -> _)
-      )
-
-    /**
-      * As a client does it: once without a nonce, to get one.
-      */
-    def nonce(token: String): Task[String] =
-      newProof(token, None).flatMap(get(token, _)).map(_.headers.getOrElse("dpop-nonce", ""))
-
-    def getWithNonce(
-        token: String,
-        claims: Map[String, String] => Map[String, String] = identity
-    ): Task[Reply] =
-      nonce(token).flatMap(value => newProof(token, Some(value), claims)).flatMap(get(token, _))
-
-  }
-
-  private def start(
-      nonceConfig: DpopNonceConfig = DpopNonceConfig(nonceKey()),
-      database: Option[TestDatabase] = None
-  ): RIO[Scope, TestClient] =
-    for {
-      authorization <- TestAuthorizationServer.start(
-                         JWKSet(java.util.List.of(serverKey, serverRsaKey)),
-                         apiKey
-                       )
-      store <- database.fold(TestDatabase.scoped())(ZIO.succeed(_))
-      port  <- TestHttpClient.freePort
-      config = ServerConfig(
-                 HostName("127.0.0.1"),
-                 port,
-                 PublicUrl("https://api.example/v1"),
-                 RequestLimit(50),
-                 PositiveDuration(0, java.util.concurrent.TimeUnit.SECONDS),
-                 AccessTokenConfig(
-                   Issuer("https://as.example"),
-                   AudienceMember("https://api.example")
-                 ),
-                 SigningKeyConfig(authorization.jwksUri),
-                 IntrospectionConfig(
-                   authorization.introspectionUri,
-                   ClientId("api"),
-                   valueOf(ClientSigningKey.either(apiKey.toJSONString)),
-                   cacheTime = PositiveDuration(0, java.util.concurrent.TimeUnit.SECONDS)
-                 ),
-                 nonceConfig,
-                 ProofStoreConfig.Postgres(store.config)
-               )
-      running <- ResourceServer
-                   .run(config, authorization.trust)
-                   .mapError(failure => RuntimeException(failure.toString))
-                   .forkScoped
-      _ <- TestHttpClient
-             .send(port, "/health/ready")
-             .retry(Schedule.spaced(50.millis) && Schedule.recurs(400))
-             .raceFirst(running.join)
-    } yield TestClient(port, authorization)
-
   private def challenge(reply: Reply): String = reply.headers.getOrElse("www-authenticate", "")
 
   private def refuses(name: String, status: Int, error: String)(
-      send: TestClient => Task[Reply]
+      send: TestResourceServer => Task[Reply]
   ) =
     test(s"refuses $name") {
       for {

@@ -1,8 +1,8 @@
 package resourceserver.model.token
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
-import com.github.plokhotnyuk.jsoniter_scala.macros.*
-import io.github.iltotore.iron.jsoniter.given
+import zio.json.*
+
+import io.github.iltotore.iron.zioJson.given
 import resourceserver.model.*
 import resourceserver.model.jose.JwkThumbprint
 
@@ -16,8 +16,9 @@ import resourceserver.model.jose.JwkThumbprint
   */
 final case class Confirmation(
     jkt: Option[JwkThumbprint] = None,
-    @named("x5t#S256") x5tS256: Option[CertificateThumbprint] = None
-) derives CanEqual {
+    @jsonField("x5t#S256") x5tS256: Option[CertificateThumbprint] = None
+) derives CanEqual,
+      JsonCodec {
 
   /**
     * What the holder has to prove, for a `match` that cannot forget a case. Reading a `cnf` skips
@@ -32,8 +33,4 @@ final case class Confirmation(
     case (None, None)                  => SenderConstraint.Other
   }
 
-}
-
-object Confirmation {
-  given JsonValueCodec[Confirmation] = JsonCodecMaker.make(JsonCodecs.config)
 }

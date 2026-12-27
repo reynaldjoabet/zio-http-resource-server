@@ -1,10 +1,10 @@
 package resourceserver.http.error
 
 import zio.http.{Body, Header, MediaType, Response, Status}
+import zio.json.*
 
 import resourceserver.model.dpop.DpopChallenge
 import resourceserver.model.error.{AuthError, ErrorCode, ErrorDescription, ErrorResponse}
-import resourceserver.model.JsonDocument
 
 /**
   * Every way in which this API refuses a request.
@@ -61,7 +61,7 @@ object ApiError {
     def response: Response = {
       val refusal = Response(
         status = error.status,
-        body = Body.fromString(JsonDocument.write(error.document))
+        body = Body.fromString(error.document.toJson)
       ).addHeader(Header.ContentType(MediaType.application.json))
         .addHeader(Header.CacheControl.NoStore)
       if (error.status.code == 503) refusal.addHeader("Retry-After", "1") else refusal
