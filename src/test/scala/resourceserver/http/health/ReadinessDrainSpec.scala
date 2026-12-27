@@ -4,6 +4,7 @@ import zio.*
 import zio.http.{handler, Method, Response, Routes, Server}
 import zio.test.*
 
+import resourceserver.http.ApiRoutes
 import resourceserver.model.Port
 import resourceserver.testkit.TestHttpClient.send
 
@@ -22,7 +23,7 @@ object ReadinessDrainSpec extends ZIOSpecDefault {
         config  = Server.Config.default.binding("127.0.0.1", 0).gracefulShutdownTimeout(5.seconds)
         server <- ReadinessDrain
                     .serve(2.seconds, listening.succeed(_).unit)(draining =>
-                      HealthRoutes.routes(draining) ++ slow
+                      HealthRoutes.routes(draining) ++ ApiRoutes.public(slow)
                     )
                     .provideLayer(ZLayer.succeed(config) >>> Server.live)
                     .fork

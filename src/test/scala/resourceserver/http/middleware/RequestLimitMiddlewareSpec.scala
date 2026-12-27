@@ -4,6 +4,7 @@ import zio.*
 import zio.http.{handler, Method, Request, Response, Routes, Status, URL}
 import zio.test.*
 
+import resourceserver.http.ApiRoutes
 import resourceserver.model.RequestLimit
 
 object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
@@ -17,7 +18,9 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
     RequestLimitMiddleware
       .make(RequestLimit(1))
       .map(limiter =>
-        RouteLimitsMiddleware.withLimits(Routes(Method.GET / "" -> handler(work)), limiter)
+        RouteLimitsMiddleware
+          .withLimits(ApiRoutes.public(Routes(Method.GET / "" -> handler(work))), limiter)
+          .routes
       )
       .map(routes => ZIO.scoped(routes.runZIO(request)).map(_.status.code))
 
@@ -43,13 +46,17 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
         limiter <- RequestLimitMiddleware.make(RequestLimit(2))
         begun   <- Queue.bounded[Unit](2)
         finish  <- Promise.make[Nothing, Unit]
-        routes   = RouteLimitsMiddleware.withLimits(
-                   Routes(
-                     Method.GET / "" -> handler(begun.offer(()) *> finish.await.as(Response.ok))
-                   ),
-                   limiter,
-                   Routes(Method.GET / "cheap" -> handler(Response.ok))
-                 )
+        routes   = RouteLimitsMiddleware
+                   .withLimits(
+                     ApiRoutes.public(
+                       Routes(
+                         Method.GET / "" -> handler(begun.offer(()) *> finish.await.as(Response.ok))
+                       )
+                     ),
+                     limiter,
+                     ApiRoutes.public(Routes(Method.GET / "cheap" -> handler(Response.ok)))
+                   )
+                   .routes
         send     = ZIO.scoped(routes.runZIO(request))
         waiting <- ZIO.foreach(1 to 2)(_ => send.fork)
         _       <- begun.take.repeatN(1)
@@ -100,10 +107,14 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
     test("an answer about a crash does not say what happened") {
       for {
         limiter <- RequestLimitMiddleware.make(RequestLimit(1))
-        routes   = RouteLimitsMiddleware.withLimits(
-                   Routes(Method.GET / "" -> handler(ZIO.die(IllegalStateException("secret")))),
-                   limiter
-                 )
+        routes   = RouteLimitsMiddleware
+                   .withLimits(
+                     ApiRoutes.public(
+                       Routes(Method.GET / "" -> handler(ZIO.die(IllegalStateException("secret"))))
+                     ),
+                     limiter
+                   )
+                   .routes
         body <- ZIO.scoped(routes.runZIO(request).flatMap(_.body.asString))
       } yield assertTrue(body.contains("internal_error"), !body.contains("secret"))
     }

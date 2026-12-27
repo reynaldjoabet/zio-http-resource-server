@@ -4,6 +4,7 @@ import zio.http.{handler, Body, Header, MediaType, Method, Request, Response, Ro
 import zio.json.*
 
 import resourceserver.http.middleware.AuthMiddleware
+import resourceserver.http.ApiRoutes
 import resourceserver.model.{Scope, ScopeToken}
 import resourceserver.model.profile.Profile
 import resourceserver.model.token.AccessTokenClaims
@@ -14,17 +15,19 @@ import resourceserver.model.token.AccessTokenClaims
   */
 final class ProfileRoutes(authMiddleware: AuthMiddleware) {
 
-  val routes: Routes[Any, Response] = Routes(
-    Method.GET / "me" -> handler { (_: Request) =>
-      zio.ZIO.serviceWith[AccessTokenClaims](claims =>
-        Response(
-          body = Body.fromString(
-            Profile(claims.sub, claims.clientId, claims.scope).toJson
-          )
-        ).addHeader(Header.ContentType(MediaType.application.json))
-      )
-    }
-  ) @@ authMiddleware.requires(ProfileRoutes.ReadScope)
+  val routes: ApiRoutes = authMiddleware.protect(ProfileRoutes.ReadScope)(
+    Routes(
+      Method.GET / "me" -> handler { (_: Request) =>
+        zio.ZIO.serviceWith[AccessTokenClaims](claims =>
+          Response(
+            body = Body.fromString(
+              Profile(claims.sub, claims.clientId, claims.scope).toJson
+            )
+          ).addHeader(Header.ContentType(MediaType.application.json))
+        )
+      }
+    )
+  )
 
 }
 

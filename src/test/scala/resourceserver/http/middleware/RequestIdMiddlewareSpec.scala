@@ -4,11 +4,15 @@ import zio.*
 import zio.http.{handler, Method, Request, Response, Routes}
 import zio.test.*
 
+import resourceserver.http.ApiRoutes
+
 object RequestIdMiddlewareSpec extends ZIOSpecDefault {
 
-  private val routes = RequestIdMiddleware.withRequestId(
-    Routes(Method.GET / "" -> handler(ZIO.logInfo("Working").as(Response.ok)))
-  )
+  private val routes = RequestIdMiddleware
+    .withRequestId(
+      ApiRoutes.public(Routes(Method.GET / "" -> handler(ZIO.logInfo("Working").as(Response.ok))))
+    )
+    .routes
 
   /**
     * The id in the answer, and the one in the line that was logged.

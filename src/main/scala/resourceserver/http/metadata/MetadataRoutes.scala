@@ -5,6 +5,7 @@ import java.net.URI
 import zio.http.{handler, Body, Header, MediaType, Method, Path, Response, RoutePattern, Routes}
 import zio.json.*
 
+import resourceserver.http.ApiRoutes
 import resourceserver.model.{HttpsUrl, Issuer, PublicUrl, ScopeToken}
 import resourceserver.model.jose.JwsAlgorithm
 import resourceserver.model.metadata.{BearerMethod, ProtectedResourceMetadata, ResourceUri}
@@ -33,10 +34,15 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
     dpopBoundAccessTokensRequired = true
   ).toJson
 
-  val routes: Routes[Any, Response] = Routes(
-    RoutePattern(Method.GET, Path.decode(metadataPath)) -> handler(
-      Response(body = Body.fromString(document))
-        .addHeader(Header.ContentType(MediaType.application.json))
+  /**
+    * Without a token, because clients read here where to get one.
+    */
+  val routes: ApiRoutes = ApiRoutes.public(
+    Routes(
+      RoutePattern(Method.GET, Path.decode(metadataPath)) -> handler(
+        Response(body = Body.fromString(document))
+          .addHeader(Header.ContentType(MediaType.application.json))
+      )
     )
   )
 

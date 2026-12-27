@@ -1,8 +1,9 @@
 package resourceserver.http.health
 
 import zio.*
-import zio.http.{Response, Routes, Server}
+import zio.http.Server
 
+import resourceserver.http.ApiRoutes
 import resourceserver.infra.LogContext
 import resourceserver.model.Port
 
@@ -21,12 +22,12 @@ object ReadinessDrain {
     *   gets the port once requests are answered: the one that the system chose, if the setting is 0
     */
   def serve(delay: Duration, onListening: Port => UIO[Unit] = _ => ZIO.unit)(
-      routes: UIO[Boolean] => Routes[Any, Response]
+      routes: UIO[Boolean] => ApiRoutes
   ): ZIO[Server, Throwable, Nothing] =
     Ref.make(false).flatMap { draining =>
       val listen = for {
         // zio-http dies when the port is taken. As a failure, the log says which server it was
-        _    <- Server.install(routes(draining.get)).catchAllDefect(ZIO.fail(_))
+        _    <- Server.install(routes(draining.get).routes).catchAllDefect(ZIO.fail(_))
         port <- ZIO.serviceWithZIO[Server](_.port).map(Port.assume(_))
         _    <- ZIO.logInfo("Server listening") @@ LogContext.kv("port" -> port)
         _    <- onListening(port)

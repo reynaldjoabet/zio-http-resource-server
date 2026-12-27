@@ -1,9 +1,10 @@
 package resourceserver.http.middleware
 
 import zio.*
-import zio.http.{Handler, HandlerAspect, Header, Request, Response}
+import zio.http.{Handler, HandlerAspect, Header, Request, Response, Routes}
 
 import resourceserver.http.error.{ApiError, RefusalCounter}
+import resourceserver.http.ApiRoutes
 import resourceserver.infra.LogContext
 import resourceserver.model.{HttpsUrl, PublicUrl, Scope as OAuthScope, VerifiedRequest}
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
@@ -27,9 +28,18 @@ final class AuthMiddleware(
 ) {
 
   /**
-    * `Routes(...) @@ authMiddleware.requires(Scope(ScopeToken("accounts:read")))`
+    * {{{
+    * authMiddleware.protect(Scope(ScopeToken("accounts:read")))(Routes(...))
+    * }}}
+    *
+    * @param scope
+    *   what the token needs. Whether the data belongs to the user of the token is for the route to
+    *   check
     */
-  def requires(scope: OAuthScope): HandlerAspect[Any, AccessTokenClaims] =
+  def protect(scope: OAuthScope)(routes: Routes[AccessTokenClaims, Response]): ApiRoutes =
+    ApiRoutes.checked(routes @@ requires(scope))
+
+  private def requires(scope: OAuthScope): HandlerAspect[Any, AccessTokenClaims] =
     HandlerAspect.interceptHandlerStateful(
       Handler.fromFunctionZIO[Request](request =>
         verify(request, scope).foldZIO(

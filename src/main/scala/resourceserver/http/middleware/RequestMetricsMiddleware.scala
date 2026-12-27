@@ -5,6 +5,8 @@ import zio.http.{Handler, Request, Response, Routes}
 import zio.metrics.*
 import zio.metrics.MetricKeyType.Histogram.Boundaries
 
+import resourceserver.http.ApiRoutes
+
 /**
   * Measures every request: how many there are for each route and status, how long they take, and
   * how many are worked on now.
@@ -31,20 +33,22 @@ object RequestMetricsMiddleware {
     * request: a client could send any number of different paths, and each would take memory for
     * good.
     */
-  def withMetrics(routes: Routes[Any, Response]): Routes[Any, Response] =
-    Routes.fromIterable(routes.routes.map { route =>
-      val labels = Set(
-        MetricLabel("method", route.routePattern.method.render),
-        MetricLabel("route", route.routePattern.pathCodec.render)
-      )
-      route.transform(handler =>
-        Handler.scoped(
-          Handler.fromFunctionZIO[Request](request =>
-            measured(duration.tagged(labels), active.tagged(labels), handler(request))
+  def withMetrics(apiRoutes: ApiRoutes): ApiRoutes =
+    apiRoutes.transform(routes =>
+      Routes.fromIterable(routes.routes.map { route =>
+        val labels = Set(
+          MetricLabel("method", route.routePattern.method.render),
+          MetricLabel("route", route.routePattern.pathCodec.render)
+        )
+        route.transform(handler =>
+          Handler.scoped(
+            Handler.fromFunctionZIO[Request](request =>
+              measured(duration.tagged(labels), active.tagged(labels), handler(request))
+            )
           )
         )
-      )
-    })
+      })
+    )
 
   /**
     * Counted out again when the work ends in any way.

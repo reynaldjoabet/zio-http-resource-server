@@ -19,12 +19,19 @@ If the keys, the authorization server or the database cannot be reached, request
 ## Adding a route
 
 ```scala
-val routes: Routes[Any, Response] = Routes(
+val routes: ApiRoutes = authMiddleware.protect(Scope(ScopeToken("accounts:read")))(Routes(
   Method.GET / "accounts" -> handler { (_: Request) =>
     ZIO.serviceWith[AccessTokenClaims](claims => Response.text(claims.sub))
   }
-) @@ authMiddleware.requires(Scope(ScopeToken("accounts:read")))
+))
 ```
+
+The server only takes `ApiRoutes`, so a route without `protect` does not compile. For one that needs no
+token, write `ApiRoutes.public(Routes(...))` and say why.
+
+`protect` checks who sends the request and the scope. Whether an account belongs to that user is for the
+route to check, and so is what `authorization_details` in the token allows, if your authorization server
+uses it.
 
 `ProfileRoutes` (`GET /me`) is a complete example. A new feature gets a folder with its name in each
 package that it needs, such as `http/accounts` for its routes, `service/accounts` and

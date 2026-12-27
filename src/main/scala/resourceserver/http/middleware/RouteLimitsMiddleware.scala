@@ -4,6 +4,7 @@ import zio.*
 import zio.http.{handler, trailing, Handler, Method, Request, Response, Routes}
 
 import resourceserver.http.error.{ApiError, RefusalCounter}
+import resourceserver.http.ApiRoutes
 
 /**
   * What holds for every route: a time limit, a limit on the headers and on the requests at the same
@@ -24,31 +25,37 @@ object RouteLimitsMiddleware {
     *   given when the server is busy
     */
   def withLimits(
-      routes: Routes[Any, Response],
+      routes: ApiRoutes,
       requestLimitMiddleware: RequestLimitMiddleware,
-      cheapRoutes: Routes[Any, Response] = Routes.empty,
+      cheapRoutes: ApiRoutes = ApiRoutes.empty,
       timeout: Duration = RequestTimeout
-  ): Routes[Any, Response] = {
-    val allRoutes = (routes @@ requestLimitMiddleware.limitConcurrency) ++ cheapRoutes ++ Routes(
-      Method.ANY / trailing -> handler((_: Request) => refuse(ApiError.NotFound))
+  ): ApiRoutes = {
+    val allRoutes = routes.transform(
+      _ @@ requestLimitMiddleware.limitConcurrency
+    ) ++ cheapRoutes ++ ApiRoutes.public(
+      Routes(
+        Method.ANY / trailing -> handler((_: Request) => refuse(ApiError.NotFound))
+      )
     )
-    allRoutes.transform(handler =>
-      Handler.scoped(
-        Handler.fromFunctionZIO[Request](request =>
-          (if (headerBytes(request) > MaxHeaderBytes)
-             refuse(ApiError.HeadersTooLarge)
-           else handler(request))
-            // The place in the limiter is only free when the work has really ended
-            .disconnect
-            .timeoutTo(refuse(ApiError.TookTooLong))(ZIO.succeed(_))(timeout)
-            .flatten
-            .catchAllCause(cause =>
-              cause.failureOrCause match {
-                case Left(response) => ZIO.succeed(response)
-                case Right(defect)  =>
-                  ZIO.logErrorCause("Request failed", defect) *> refuse(ApiError.Internal)
-              }
-            )
+    allRoutes.transform(
+      _.transform(handler =>
+        Handler.scoped(
+          Handler.fromFunctionZIO[Request](request =>
+            (if (headerBytes(request) > MaxHeaderBytes)
+               refuse(ApiError.HeadersTooLarge)
+             else handler(request))
+              // The place in the limiter is only free when the work has really ended
+              .disconnect
+              .timeoutTo(refuse(ApiError.TookTooLong))(ZIO.succeed(_))(timeout)
+              .flatten
+              .catchAllCause(cause =>
+                cause.failureOrCause match {
+                  case Left(response) => ZIO.succeed(response)
+                  case Right(defect)  =>
+                    ZIO.logErrorCause("Request failed", defect) *> refuse(ApiError.Internal)
+                }
+              )
+          )
         )
       )
     )

@@ -3,8 +3,9 @@ package resourceserver.http.middleware
 import java.util.UUID
 
 import zio.*
-import zio.http.{Handler, Request, Response, Routes}
+import zio.http.{Handler, Request}
 
+import resourceserver.http.ApiRoutes
 import resourceserver.model.RequestId
 
 /**
@@ -19,15 +20,17 @@ object RequestIdMiddleware {
 
   private val HeaderName = "X-Request-Id"
 
-  def withRequestId(routes: Routes[Any, Response]): Routes[Any, Response] =
-    routes.transform(handler =>
-      Handler.scoped(
-        Handler.fromFunctionZIO[Request](request =>
-          idOf(request).flatMap(id =>
-            ZIO.logAnnotate("requestId", id)(
-              handler(request).mapBoth(
-                _.addHeader(HeaderName, id: String),
-                _.addHeader(HeaderName, id: String)
+  def withRequestId(routes: ApiRoutes): ApiRoutes =
+    routes.transform(
+      _.transform(handler =>
+        Handler.scoped(
+          Handler.fromFunctionZIO[Request](request =>
+            idOf(request).flatMap(id =>
+              ZIO.logAnnotate("requestId", id)(
+                handler(request).mapBoth(
+                  _.addHeader(HeaderName, id: String),
+                  _.addHeader(HeaderName, id: String)
+                )
               )
             )
           )

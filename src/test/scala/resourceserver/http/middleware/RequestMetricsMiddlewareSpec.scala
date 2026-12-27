@@ -5,6 +5,8 @@ import zio.http.{handler, Method, Request, Response, Routes, Status}
 import zio.metrics.MetricState
 import zio.test.*
 
+import resourceserver.http.ApiRoutes
+
 object RequestMetricsMiddlewareSpec extends ZIOSpecDefault {
 
   /**
@@ -37,13 +39,18 @@ object RequestMetricsMiddlewareSpec extends ZIOSpecDefault {
 
   def spec = suite("RequestMetricsMiddleware")(
     test("counts requests by the pattern of the route, and not by the path that was sent") {
-      val routes = RequestMetricsMiddleware.withMetrics(
-        Routes(
-          Method.GET / "by-pattern" / zio.http.string("id") -> handler((id: String, _: Request) =>
-            if (id == "none") Response.status(Status.NotFound) else Response.ok
+      val routes = RequestMetricsMiddleware
+        .withMetrics(
+          ApiRoutes.public(
+            Routes(
+              Method.GET / "by-pattern" / zio.http.string("id") -> handler(
+                (id: String, _: Request) =>
+                  if (id == "none") Response.status(Status.NotFound) else Response.ok
+              )
+            )
           )
         )
-      )
+        .routes
       for {
         _      <- ZIO.foreachDiscard(List("a", "b", "none"))(id => send(routes, s"/by-pattern/$id"))
         ok     <- count("/by-pattern/{id}", "200")
@@ -55,11 +62,15 @@ object RequestMetricsMiddlewareSpec extends ZIOSpecDefault {
       for {
         begun <- Promise.make[Nothing, Unit]
         routes =
-          RequestMetricsMiddleware.withMetrics(
-            Routes(
-              Method.GET / "hang-up" -> handler(begun.succeed(()) *> ZIO.never.as(Response.ok))
+          RequestMetricsMiddleware
+            .withMetrics(
+              ApiRoutes.public(
+                Routes(
+                  Method.GET / "hang-up" -> handler(begun.succeed(()) *> ZIO.never.as(Response.ok))
+                )
+              )
             )
-          )
+            .routes
         request   <- send(routes, "/hang-up").fork
         _         <- begun.await
         during    <- active("/hang-up")
