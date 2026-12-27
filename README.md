@@ -29,6 +29,9 @@ val routes: ApiRoutes = authMiddleware.protect(Scope(ScopeToken("accounts:read")
 The server only takes `ApiRoutes`, so a route without `protect` does not compile. For one that needs no
 token, write `ApiRoutes.public(Routes(...))` and say why.
 
+For routes that read and change data, `protect(read, write)` takes two scopes: `GET` needs the first one and
+every other method the second.
+
 `protect` checks who sends the request and the scope. It does not check whose data is asked for: each route
 does that itself, see [Whose data is it](#whose-data-is-it).
 

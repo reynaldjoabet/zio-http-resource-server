@@ -1,7 +1,7 @@
 package resourceserver.http
 
 import zio.*
-import zio.http.{handler, Method, Request, Response, Routes}
+import zio.http.{handler, Method, Request, Response, Routes, URL}
 import zio.test.*
 
 import resourceserver.http.middleware.AuthMiddleware
@@ -9,6 +9,7 @@ import resourceserver.model.{HttpsUrl, PublicUrl, Scope as OAuthScope, ScopeToke
 import resourceserver.model.dpop.ReceivedRequest
 import resourceserver.model.error.AuthError
 import resourceserver.service.RequestVerifier
+import resourceserver.testkit.TestCredentials.valueOf
 
 object ApiRoutesSpec extends ZIOSpecDefault {
 
@@ -21,11 +22,26 @@ object ApiRoutesSpec extends ZIOSpecDefault {
     ): IO[AuthError, VerifiedRequest] = ZIO.fail(AuthError.NoCredentials)
   }
 
-  private val authMiddleware = AuthMiddleware(
-    refuseAll,
+  /**
+    * Refuses every request, and says which scope it would have needed.
+    */
+  private val nameScope = new RequestVerifier {
+    def verify(
+        authorizationHeaders: List[String],
+        proofHeaders: List[String],
+        request: ReceivedRequest,
+        requiredScope: Option[OAuthScope]
+    ): IO[AuthError, VerifiedRequest] =
+      ZIO.fail(requiredScope.fold(AuthError.NoCredentials)(AuthError.InsufficientScope(_)))
+  }
+
+  private def authMiddleware(requestVerifier: RequestVerifier) = AuthMiddleware(
+    requestVerifier,
     PublicUrl("https://api.example.com"),
     HttpsUrl("https://api.example.com/.well-known/oauth-protected-resource")
   )
+
+  private def url(path: String) = URL.decode(path).left.map(_.getMessage)
 
   def spec = suite("ApiRoutes")(
     test("routes that nobody decided about cannot be served") {
@@ -50,7 +66,7 @@ object ApiRoutesSpec extends ZIOSpecDefault {
     test("a protected route is not run without a token, also when it does not read the claims") {
       for {
         wasRun <- Ref.make(false)
-        routes  = authMiddleware
+        routes  = authMiddleware(refuseAll)
                    .protect(OAuthScope(ScopeToken("accounts:read")))(
                      Routes(Method.GET / "accounts" -> handler(wasRun.set(true).as(Response.ok)))
                    )
@@ -58,6 +74,42 @@ object ApiRoutesSpec extends ZIOSpecDefault {
         answer <- ZIO.scoped(routes.runZIO(Request.get("/accounts")))
         ran    <- wasRun.get
       } yield assertTrue(answer.status.code == 401, !ran)
+    },
+    test("with two scopes, only GET is content with the one for reading") {
+      val answer = handler(Response.ok)
+      val routes = authMiddleware(nameScope)
+        .protect(
+          read = OAuthScope(ScopeToken("accounts:read")),
+          write = OAuthScope(ScopeToken("accounts:write"))
+        )(
+          Routes(
+            Method.GET / "accounts"    -> answer,
+            Method.POST / "accounts"   -> answer,
+            Method.PUT / "accounts"    -> answer,
+            Method.PATCH / "accounts"  -> answer,
+            Method.DELETE / "accounts" -> answer,
+            // For every method, so also for those that change something
+            Method.ANY / "any" -> answer
+          )
+        )
+        .routes
+      def scopeFor(method: Method, path: String) =
+        ZIO
+          .scoped(routes.runZIO(Request(method = method, url = valueOf(url(path)))))
+          .map(answer => (answer.status.code, answer.headers.get("WWW-Authenticate").getOrElse("")))
+      for {
+        read    <- scopeFor(Method.GET, "/accounts")
+        changes <- ZIO.foreach(List(Method.POST, Method.PUT, Method.PATCH, Method.DELETE))(
+                     scopeFor(_, "/accounts")
+                   )
+        any <- ZIO.foreach(List(Method.GET, Method.POST))(scopeFor(_, "/any"))
+      } yield assertTrue(
+        read._1 == 403,
+        read._2.contains("scope=\"accounts:read\""),
+        (changes ++ any).forall((status, challenge) =>
+          status == 403 && challenge.contains("scope=\"accounts:write\"")
+        )
+      )
     }
   ) @@ TestAspect.silentLogging
 

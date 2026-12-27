@@ -1,7 +1,7 @@
 package resourceserver.http.middleware
 
 import zio.*
-import zio.http.{Handler, HandlerAspect, Header, Request, Response, Routes}
+import zio.http.{Handler, HandlerAspect, Header, Method, Request, Response, Routes}
 
 import resourceserver.http.error.{ApiError, RefusalCounter}
 import resourceserver.http.ApiRoutes
@@ -38,6 +38,19 @@ final class AuthMiddleware(
     */
   def protect(scope: OAuthScope)(routes: Routes[AccessTokenClaims, Response]): ApiRoutes =
     ApiRoutes.checked(routes @@ requires(scope))
+
+  /**
+    * For routes that read and change data: `GET` needs one scope and every other method the other
+    * one, so an app that only shows data cannot change it. A route for any method (`Method.ANY`)
+    * needs the second one too, also for `GET`.
+    */
+  def protect(read: OAuthScope, write: OAuthScope)(
+      routes: Routes[AccessTokenClaims, Response]
+  ): ApiRoutes = {
+    import AuthMiddleware.given
+    val (reading, writing) = routes.routes.partition(_.routePattern.method == Method.GET)
+    protect(read)(Routes(reading)) ++ protect(write)(Routes(writing))
+  }
 
   private def requires(scope: OAuthScope): HandlerAspect[Any, AccessTokenClaims] =
     HandlerAspect.interceptHandlerStateful(
@@ -131,6 +144,9 @@ final class AuthMiddleware(
 }
 
 object AuthMiddleware {
+
+  // zio-http has none for its methods
+  private given CanEqual[Method, Method] = CanEqual.derived
 
   /**
     * The path that the routes see, as text. zio-http decodes it, and removes `.`, `..` and empty
