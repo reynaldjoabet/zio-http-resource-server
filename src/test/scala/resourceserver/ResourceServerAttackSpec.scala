@@ -1,294 +1,758 @@
 package resourceserver
 
+import java.math.BigInteger
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.Base64
+import java.util.UUID
+
+import scala.jdk.CollectionConverters.*
+
 import zio.*
 import zio.test.*
 
-import com.nimbusds.jose.jwk.gen.{ECKeyGenerator, RSAKeyGenerator}
-import com.nimbusds.jose.jwk.Curve
+import com.nimbusds.jose.jwk.{Curve, JWK}
+import com.nimbusds.jose.jwk.gen.{ECKeyGenerator, OctetSequenceKeyGenerator, RSAKeyGenerator}
+import resourceserver.config.dpop.DpopNonceConfig
+import resourceserver.service.dpop.DpopNonceService
 import resourceserver.testkit.{TestHttpClient, TestResourceServer}
 import resourceserver.testkit.TestCredentials.*
 import resourceserver.testkit.TestHttpClient.Reply
 
 /**
-  * The server under the FAPI 2.0 attacker model
-  * (https://openid.net/specs/fapi-2_0-attacker-model.html). Each test is one attack that a resource
-  * server must refuse, grouped by the attacker that can mount it. The checks that a valid request
-  * passes, and the attacks already in [[ResourceServerSpec]] (a bound token sent as Bearer, two
-  * Authorization headers, two proofs, no proof, a proof for the address behind the proxy, an
-  * expired token, a token without the scope, a revoked token, oversized input), are not repeated
-  * here.
+  * The whole server under the attackers of the
+  * [[https://openid.net/specs/fapi-attacker-model-2_0-final.html FAPI 2.0 Attacker Model]] that can
+  * reach a resource server: those who send it what they like (A1), who run an authorization server
+  * of their own (A1a), who control the network (A2) and who read requests that it has answered
+  * (A7). A client with a valid token that tries to get more than it may is here as well.
   *
-  * The server is started once and shared: every attack sends an independent forged request, so no
-  * attack changes what another sees. A proof carries a random `jti`, so the few that must succeed
-  * are never refused for reuse.
+  * Each attack is a valid request with one thing wrong, and the test checks the reason in the log
+  * of the server. So a test fails when its check is missing, even if another check would refuse the
+  * request too.
+  *
+  * Not here, because [[ResourceServerSpec]] has them: a revoked token, the same proof at two
+  * servers at once, requests that are too large, and an authorization server that is down.
   */
 object ResourceServerAttackSpec extends ZIOSpecDefault {
 
-  // kid "server" is the honest signing key; this is a different key with the same kid
-  private val attackerKey = ECKeyGenerator(Curve.P_256).keyID("server").generate
-  // a key whose kid the authorization server never published
-  private val strangerKey = ECKeyGenerator(Curve.P_256).keyID("stranger").generate
-  private val attackerRsa = RSAKeyGenerator(2048).keyID("server").generate
+  private type Members = Map[String, String]
 
-  private val noSignature: Sign = _ => Array.emptyByteArray
-  // how to sign with an Ed25519 key, whose public key the authorization server never published
-  private val edSignature: Sign = ed25519("server")._1
+  private final class Target(
+      val server: TestResourceServer,
+      nonces: DpopNonceConfig,
+      log: ConcurrentLinkedQueue[(String, String, String)]
+  ) {
 
-  private def challenge(reply: Reply): String = reply.headers.getOrElse("www-authenticate", "")
+    def nonceMadeAt(offset: Long): UIO[String] =
+      Clock.instant.map(now => DpopNonceService.createAt(nonces.key, now.plusSeconds(offset)))
 
-  /**
-    * Asserts the attack is refused with the given status and OAuth error code, the fixed body, and
-    * `Cache-Control: no-store` so that no answer is kept.
-    */
-  private def refuses(name: String, status: Int, error: String)(
-      send: TestResourceServer => Task[Reply]
-  ) =
-    test(name) {
-      for {
-        client <- ZIO.service[TestResourceServer]
-        reply  <- send(client)
-      } yield assertTrue(
-        reply.status == status,
-        challenge(reply).contains(s"error=\"$error\""),
-        reply.body.contains(s"\"error\":\"$error\""),
-        reply.headers.get("cache-control").contains("no-store")
+    /**
+      * A proof that fits the token, with a nonce of the server.
+      */
+    def proofFor(
+        token: String,
+        claims: Members => Members = identity,
+        header: Members => Members = identity,
+        sign: Sign = with256(clientKey)
+    ): UIO[String] =
+      nonceMadeAt(0).flatMap(nonce =>
+        server.newProof(token, Some(nonce), claims = claims, header = header, sign = sign)
       )
+
+    /**
+      * The answer, and the lines that the server logged for this request.
+      */
+    def send(
+        headers: List[(String, String)],
+        path: String = "/me",
+        method: String = "GET",
+        body: String = ""
+    ): Task[Result] = {
+      val id = UUID.randomUUID.toString
+      TestHttpClient
+        .send(server.port, path, ("X-Request-Id" -> id) :: headers, method, body)
+        .map(reply =>
+          Result(
+            reply,
+            log.asScala.toList.collect { case (`id`, problem, line) => (problem, line) }
+          )
+        )
     }
 
-  /**
-    * Sends a forged access token. The token is checked before the proof, so a plain proof is
-    * enough: the request never reaches it.
-    */
-  private def forgedToken(
-      header: Map[String, String] => Map[String, String] = identity,
-      claims: Map[String, String] => Map[String, String] = identity,
-      sign: Sign = with256(serverKey)
-  ): TestResourceServer => Task[Reply] = client =>
-    for {
-      token <- client.newToken(claims = claims, header = header, sign = sign)
-      proof <- client.newProof(token, None)
-      reply <- client.get(token, proof)
-    } yield reply
+    def send(token: String, proof: String): Task[Result] =
+      send(List("Authorization" -> s"DPoP $token", "DPoP" -> proof))
 
-  /**
-    * Sends a valid token with a forged proof. Every forgery here is caught before the nonce is
-    * looked at, so the proof needs none.
-    */
-  private def forgedProof(
-      claims: Map[String, String] => Map[String, String] = identity,
-      header: Map[String, String] => Map[String, String] = identity,
-      sign: Sign = with256(clientKey)
-  ): TestResourceServer => Task[Reply] = client =>
-    for {
-      token <- client.newToken()
-      proof <- client.newProof(token, None, claims = claims, header = header, sign = sign)
-      reply <- client.get(token, proof)
-    } yield reply
+    def sendToken(
+        claims: Members => Members = identity,
+        header: Members => Members = identity,
+        sign: Sign = with256(serverKey)
+    ): Task[Result] =
+      for {
+        token  <- server.newToken(claims, header, sign)
+        proof  <- proofFor(token)
+        result <- send(token, proof)
+      } yield result
 
-  def spec = suite("ResourceServer under the FAPI 2.0 attacker model")(
-    suite("A1a - an attacker running its own authorization server (forged tokens)")(
-      refuses("the algorithm none", 401, "invalid_token")(
-        forgedToken(header = _.updated("alg", "\"none\""), sign = noSignature)
-      ),
-      refuses("a token re-signed with another key under the honest kid", 401, "invalid_token")(
-        forgedToken(sign = with256(attackerKey))
-      ),
-      refuses("a self-signed token with a kid we never published", 401, "invalid_token")(
-        forgedToken(header = _.updated("kid", "\"stranger\""), sign = with256(strangerKey))
-      ),
-      refuses("a token that carries its own key in the header", 401, "invalid_token")(
-        forgedToken(
-          header = _.updated("jwk", attackerKey.toPublicJWK.toJSONString),
-          sign = with256(attackerKey)
-        )
-      ),
-      refuses("a token with a jku to the attacker's keys", 401, "invalid_token")(
-        forgedToken(
-          header = _.updated("jku", "\"https://evil.example/jwks\""),
-          sign = with256(attackerKey)
-        )
-      ),
-      refuses("algorithm confusion: HS256 with a shared secret", 401, "invalid_token")(
-        forgedToken(
-          header = _.updated("alg", "\"HS256\""),
-          sign = withSecret("confusion".repeat(4).getBytes)
-        )
-      ),
-      refuses("RS256, which FAPI 2.0 does not allow", 401, "invalid_token")(
-        forgedToken(header = _.updated("alg", "\"RS256\""), sign = withRs256(attackerRsa))
-      ),
-      refuses("a crit header, naming an extension we must understand", 401, "invalid_token")(
-        forgedToken(header = _ ++ Map("crit" -> "[\"x\"]", "x" -> "1"), sign = with256(attackerKey))
-      ),
-      refuses("the wrong typ on an access token", 401, "invalid_token")(
-        forgedToken(header = _.updated("typ", "\"JWT\""))
-      ),
-      refuses("a token for another audience", 401, "invalid_token")(
-        forgedToken(claims = _.updated("aud", "\"https://other.example\""))
-      ),
-      refuses("a token from another issuer", 401, "invalid_token")(
-        forgedToken(claims = _.updated("iss", "\"https://evil.example\""))
-      ),
-      refuses("an aud array that does not name us", 401, "invalid_token")(
-        forgedToken(claims = _.updated("aud", "[\"https://other.example\",\"https://x.example\"]"))
-      ),
-      refuses("an Ed25519-signed token under a kid that is an EC key", 401, "invalid_token")(
-        forgedToken(header = _.updated("alg", "\"EdDSA\""), sign = edSignature)
-      ),
-      refuses("a token that is not yet valid (nbf)", 401, "invalid_token")(client =>
-        Clock.instant.flatMap(now =>
-          forgedToken(claims = _.updated("nbf", (now.getEpochSecond + 600).toString))(client)
-        )
-      ),
-      refuses("a token issued in the future (iat)", 401, "invalid_token")(client =>
-        Clock.instant.flatMap(now =>
-          forgedToken(claims = _.updated("iat", (now.getEpochSecond + 600).toString))(client)
-        )
-      ),
-      refuses("a token that is not a JWT", 401, "invalid_token")(client =>
-        client.newProof("not.a.jwt", None).flatMap(client.get("not.a.jwt", _))
-      )
-    ),
-    suite("A2 / A7 - DPoP: a leaked or tampered proof")(
-      refuses(
-        "a proof signed by the attacker but advertising the victim's key",
-        401,
-        "invalid_dpop_proof"
-      )(
-        forgedProof(sign = with256(attackerKey))
-      ),
-      refuses("a proof bound to the attacker's own key", 401, "invalid_token")(
-        forgedProof(
-          header = _.updated("jwk", attackerKey.toPublicJWK.toJSONString),
-          sign = with256(attackerKey)
-        )
-      ),
-      refuses("a proof without ath", 401, "invalid_dpop_proof")(forgedProof(claims = _ - "ath")),
-      refuses("a proof with the wrong ath", 401, "invalid_dpop_proof")(
-        forgedProof(claims = _.updated("ath", "\"" + "A" * 43 + "\""))
-      ),
-      refuses("a proof that carries the private key", 401, "invalid_dpop_proof")(
-        forgedProof(header = _.updated("jwk", clientKey.toJSONString))
-      ),
-      refuses("a proof with no key", 401, "invalid_dpop_proof")(forgedProof(header = _ - "jwk")),
-      refuses("a proof with the wrong typ", 401, "invalid_dpop_proof")(
-        forgedProof(header = _.updated("typ", "\"JWT\""))
-      ),
-      refuses("a proof whose algorithm FAPI 2.0 does not allow", 401, "invalid_dpop_proof")(
-        forgedProof(header = _.updated("alg", "\"RS256\""))
-      ),
-      refuses("a proof made in the future", 401, "invalid_dpop_proof")(client =>
-        Clock.instant.flatMap(now =>
-          forgedProof(claims = _.updated("iat", (now.getEpochSecond + 600).toString))(client)
-        )
-      ),
-      refuses("a proof that is too old", 401, "invalid_dpop_proof")(client =>
-        Clock.instant.flatMap(now =>
-          forgedProof(claims = _.updated("iat", (now.getEpochSecond - 600).toString))(client)
-        )
-      ),
-      refuses("a proof made for another method", 401, "invalid_dpop_proof")(
-        forgedProof(claims = _.updated("htm", "\"POST\""))
-      ),
-      refuses("a proof for another host", 401, "invalid_dpop_proof")(
-        forgedProof(claims = _.updated("htu", "\"https://evil.example/v1/me\""))
-      ),
-      refuses("a proof whose htu has a userinfo part", 401, "invalid_dpop_proof")(
-        forgedProof(claims = _.updated("htu", "\"https://a@api.example/v1/me\""))
-      ),
-      refuses("a crit header on the proof", 401, "invalid_dpop_proof")(
-        forgedProof(header = _ ++ Map("crit" -> "[\"x\"]", "x" -> "1"))
-      ),
-      refuses("a proof that is not a JWT", 401, "invalid_dpop_proof")(client =>
-        client.newToken().flatMap(token => client.get(token, "not-a-jwt"))
-      ),
-      refuses("a nonce that is not ours", 401, "use_dpop_nonce")(client =>
-        client
-          .newToken()
-          .flatMap(token =>
-            client
-              .newProof(token, Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
-              .flatMap(client.get(token, _))
+    def sendProof(
+        claims: Members => Members = identity,
+        header: Members => Members = identity,
+        sign: Sign = with256(clientKey)
+    ): Task[Result] =
+      for {
+        token  <- server.newToken()
+        proof  <- proofFor(token, claims, header, sign)
+        result <- send(token, proof)
+      } yield result
+
+  }
+
+  private final case class Result(reply: Reply, logged: List[(String, String)]) {
+
+    def problems: List[String] = logged.map((problem, _) => problem).filter(_.nonEmpty)
+    def challenge: String      = reply.headers.getOrElse("www-authenticate", "")
+    def lines: String          = logged.map((_, line) => line).mkString("\n")
+
+  }
+
+  private val target: ZLayer[Any, Throwable, Target] = {
+    val log    = ConcurrentLinkedQueue[(String, String, String)]()
+    val logger = new ZLogger[String, Any] {
+      def apply(
+          trace: Trace,
+          fiberId: FiberId,
+          logLevel: LogLevel,
+          message: () => String,
+          cause: Cause[Any],
+          context: FiberRefs,
+          spans: List[LogSpan],
+          annotations: Map[String, String]
+      ): Any = annotations
+        .get("requestId")
+        .foreach(id =>
+          log.add(
+            (
+              id,
+              annotations.getOrElse("problem", ""),
+              s"${message()} ${annotations.mkString(" ")} ${cause.prettyPrint}"
+            )
           )
+        )
+    }
+    val nonces = DpopNonceConfig(nonceKey())
+    Runtime.addLogger(logger) >>>
+      ZLayer.scoped(TestResourceServer.start(nonces).map(new Target(_, nonces, log)))
+  }
+
+  private def refused(result: Result, status: Int, error: String, problem: String) = {
+    // InvalidClaims also says which claim
+    val problems = result.problems.map(_.takeWhile(_ != '('))
+    assertTrue(
+      problems == List(problem),
+      result.reply.status == status,
+      result.challenge.contains(s"error=\"$error\""),
+      result.reply.body.contains(s"\"error\":\"$error\""),
+      result.reply.headers.get("cache-control").contains("no-store"),
+      // The client is not told which check failed, and the log has no token and no proof
+      !result.reply.body.contains(problem),
+      !result.challenge.contains(problem),
+      !result.lines.contains("eyJ")
+    )
+  }
+
+  private def refuses(name: String, status: Int, error: String, problem: String)(
+      attack: Target => Task[Result]
+  ) = test(s"refuses $name")(
+    ZIO.serviceWithZIO[Target](attack).map(refused(_, status, error, problem))
+  )
+
+  private def refusesToken(name: String, problem: String)(attack: Target => Task[Result]) =
+    refuses(name, 401, "invalid_token", problem)(attack)
+
+  private def refusesProof(name: String, problem: String)(attack: Target => Task[Result]) =
+    refuses(name, 401, "invalid_dpop_proof", problem)(attack)
+
+  private def accepts(name: String)(attack: Target => Task[Result]) =
+    test(s"accepts $name")(
+      ZIO
+        .serviceWithZIO[Target](attack)
+        .map(result =>
+          assertTrue(
+            result.reply.status == 200,
+            result.reply.body == """{"subject":"user-1","client":"client-1","scope":"profile:read"}"""
+          )
+        )
+    )
+
+  private def text(value: String): String = s"\"$value\""
+
+  private def publicJwk(key: JWK): String = key.toPublicJWK.toJSONString
+
+  private def at(offset: Long): UIO[String] =
+    Clock.instant.map(now => (now.getEpochSecond + offset).toString)
+
+  // [[otherKey]] and this one have the ids of the keys of the authorization server
+  private val attackerRsaKey = RSAKeyGenerator(2048).keyID("rsa").generate
+  private val weakRsaKey     = RSAKeyGenerator(1024, true).generate
+  private val p384Key        = ECKeyGenerator(Curve.P_384).generate
+  private val sharedKey      = OctetSequenceKeyGenerator(256).generate
+
+  private val curveOrder =
+    BigInteger("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551", 16)
+
+  private def withSignature(jwt: String)(change: Array[Byte] => Array[Byte]): String = {
+    val dot = jwt.lastIndexOf('.')
+    s"${jwt.take(dot)}.${base64(change(Base64.getUrlDecoder.decode(jwt.drop(dot + 1))))}"
+  }
+
+  /**
+    * An ES256 signature is a pair (r, s), and (r, n - s) is a valid one for the same text. Anybody
+    * can make it, without the key.
+    */
+  private def otherValidSignature(jwt: String): String = withSignature(jwt) { signature =>
+    val s     = curveOrder.subtract(BigInteger(1, signature.drop(32))).toByteArray.takeRight(32)
+    val zeros = new Array[Byte](32 - s.length)
+    signature.take(32) ++ zeros ++ s
+  }
+
+  /**
+    * The last character of a signature of 64 bytes has 4 bits that count for nothing.
+    */
+  private def sameSignatureWrittenDifferently(jwt: String): String = {
+    val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    jwt.init + alphabet.charAt(alphabet.indexOf(jwt.last.toInt) + 1)
+  }
+
+  private val baseline = suite("the request that every attack changes")(
+    accepts("it unchanged")(_.sendToken()),
+    accepts("the scheme in lower case")(target =>
+      for {
+        token  <- target.server.newToken()
+        proof  <- target.proofFor(token)
+        result <- target.send(List("Authorization" -> s"dpop $token", "DPoP" -> proof))
+      } yield result
+    ),
+    accepts("several audiences, when we are one")(
+      _.sendToken(_.updated("aud", """["https://other.example","https://api.example"]"""))
+    ),
+    accepts("the same address in capitals")(
+      _.sendProof(_.updated("htu", text("HTTPS://API.EXAMPLE/v1/me")))
+    ),
+    accepts("the same address with the default port")(
+      _.sendProof(_.updated("htu", text("https://api.example:443/v1/me")))
+    )
+  )
+
+  private val forgedTokens = suite("A1a: tokens of another authorization server")(
+    refusesToken("the algorithm none, without a signature", "Malformed")(
+      _.sendToken(header = _.updated("alg", text("none")), sign = _ => Array.emptyByteArray)
+    ),
+    refusesToken("the algorithm none, with a signature", "Malformed")(
+      _.sendToken(header = _.updated("alg", text("none")))
+    ),
+    refusesToken("the algorithm None, in another case", "AlgorithmNotAllowed")(
+      _.sendToken(header = _.updated("alg", text("None")))
+    ),
+    refusesToken("HS256 with our public key as the secret", "AlgorithmNotAllowed")(
+      _.sendToken(
+        header = _.updated("alg", text("HS256")),
+        sign = withSecret(publicJwk(serverKey).getBytes)
       )
     ),
-    suite("the Authorization header itself")(
-      test("an unknown scheme is refused without an error code, like no credentials") {
-        for {
-          client <- ZIO.service[TestResourceServer]
-          token  <- client.newToken()
-          proof  <- client.newProof(token, None)
-          reply  <- TestHttpClient.send(
-                     client.port,
-                     "/me",
-                     List("Authorization" -> s"Basic $token", "DPoP" -> proof)
-                   )
-        } yield assertTrue(reply.status == 401, !challenge(reply).contains("error"))
-      },
-      test("the DPoP scheme is matched without regard to case") {
-        for {
-          client <- ZIO.service[TestResourceServer]
-          token  <- client.newToken()
-          reply  <- client
-                     .nonce(token)
-                     .flatMap(nonce => client.newProof(token, Some(nonce)))
-                     .flatMap(proof =>
-                       TestHttpClient.send(
-                         client.port,
-                         "/me",
-                         List("Authorization" -> s"dpop $token", "DPoP" -> proof)
-                       )
-                     )
-        } yield assertTrue(reply.status == 200)
-      }
+    refusesToken("RS256, with the right key", "AlgorithmNotAllowed")(
+      _.sendToken(
+        header = _ ++ Map("alg" -> text("RS256"), "kid" -> text("rsa")),
+        sign = withRs256(serverRsaKey)
+      )
     ),
-    suite("the sender constraint (cnf) must be a DPoP key")(
-      refuses("a token with no cnf (a bearer token)", 401, "invalid_token")(
-        forgedToken(claims = _ - "cnf")
+    refusesToken("another EC key with the same kid", "BadSignature")(
+      _.sendToken(sign = with256(otherKey))
+    ),
+    refusesToken("another RSA key with the same kid", "BadSignature")(
+      _.sendToken(
+        header = _ ++ Map("alg" -> text("PS256"), "kid" -> text("rsa")),
+        sign = withPs256(attackerRsaKey)
+      )
+    ),
+    refusesToken("another key without a kid", "BadSignature")(
+      _.sendToken(header = _ - "kid", sign = with256(otherKey))
+    ),
+    refusesToken("the key of the client", "BadSignature")(_.sendToken(sign = with256(clientKey))),
+    refusesToken("a kid that does not exist", "UnknownKey")(
+      _.sendToken(header = _.updated("kid", text("../../jwks' OR '1'='1")))
+    ),
+    refusesToken("the kid of a key of another kind", "UnknownKey")(
+      _.sendToken(header = _.updated("kid", text("rsa")))
+    ),
+    refusesToken("Ed25519 with the kid of an EC key", "UnknownKey")(
+      _.sendToken(header = _.updated("alg", text("EdDSA")), sign = ed25519("server")._1)
+    ),
+    refusesToken("its own key in jwk", "BadSignature")(
+      _.sendToken(header = _.updated("jwk", publicJwk(otherKey)), sign = with256(otherKey))
+    ),
+    refusesToken("the address of its own keys in jku", "BadSignature")(
+      _.sendToken(
+        header = _.updated("jku", text("https://evil.example/jwks")),
+        sign = with256(otherKey)
+      )
+    ),
+    refusesToken("the address of its own certificate in x5u", "BadSignature")(
+      _.sendToken(
+        header = _.updated("x5u", text("https://evil.example/cert")),
+        sign = with256(otherKey)
+      )
+    ),
+    refusesToken("an extension in crit", "Malformed")(
+      _.sendToken(header = _ ++ Map("crit" -> """["x"]""", "x" -> "1"))
+    ),
+    refusesToken("another issuer", "WrongIssuer")(
+      _.sendToken(_.updated("iss", text("https://evil.example")))
+    ),
+    refusesToken("an issuer that starts like ours", "WrongIssuer")(
+      _.sendToken(_.updated("iss", text("https://as.example.evil.example")))
+    ),
+    refusesToken("a signature of zeros", "BadSignature")(target =>
+      for {
+        token <- target.server.newToken().map(withSignature(_)(_.map(_ => 0.toByte)))
+        proof <- target.proofFor(token)
+        found <- target.send(token, proof)
+      } yield found
+    ),
+    refusesToken("the claims of one token with the signature of another", "BadSignature")(target =>
+      for {
+        mine   <- target.server.newToken().map(_.split('.'))
+        others <- target.server.newToken(_.updated("sub", text("admin"))).map(_.split('.'))
+        token   = s"${mine(0)}.${others(1)}.${mine(2)}"
+        proof  <- target.proofFor(token)
+        found  <- target.send(token, proof)
+      } yield found
+    )
+  )
+
+  private val misusedTokens = suite("A1: tokens that are real, but not for this")(
+    refusesToken("an ID token", "WrongType")(_.sendToken(header = _.updated("typ", text("JWT")))),
+    refusesToken("a token without a type", "WrongType")(_.sendToken(header = _ - "typ")),
+    refusesToken("a proof as a token", "WrongType")(
+      _.sendToken(header = _.updated("typ", text("dpop+jwt")))
+    ),
+    refusesToken("a token for another API", "WrongAudience")(
+      _.sendToken(_.updated("aud", text("https://other.example")))
+    ),
+    refusesToken("a token for several others", "WrongAudience")(
+      _.sendToken(_.updated("aud", """["https://other.example","https://api.example.evil"]"""))
+    ),
+    refusesToken("an expired token", "Expired")(target =>
+      at(-12).flatMap(time => target.sendToken(_.updated("exp", time)))
+    ),
+    refusesToken("a token before its nbf", "NotYetValid")(target =>
+      at(60).flatMap(time => target.sendToken(_.updated("nbf", time)))
+    ),
+    refusesToken("a token from the future", "NotYetValid")(target =>
+      at(60).flatMap(time => target.sendToken(_.updated("iat", time)))
+    ),
+    suite("without a claim that has to be there")(
+      List("iss", "exp", "aud", "sub", "client_id", "iat", "jti").map(name =>
+        refusesToken(name, "InvalidClaims")(_.sendToken(_ - name))
+      )*
+    ),
+    suite("not bound to a DPoP key")(
+      refusesToken("a token without cnf", "NotBoundToDpopKey")(_.sendToken(_ - "cnf")),
+      refusesToken("an empty cnf", "NotBoundToDpopKey")(_.sendToken(_.updated("cnf", "{}"))),
+      refusesToken("a certificate", "NotBoundToDpopKey")(
+        _.sendToken(_.updated("cnf", s"""{"x5t#S256":"${"A" * 43}"}"""))
       ),
-      refuses("a token bound only to a client certificate", 401, "invalid_token")(
-        forgedToken(claims = _.updated("cnf", s"""{"x5t#S256":"${"A" * 43}"}"""))
-      ),
-      refuses("a token bound to both a DPoP key and a certificate", 401, "invalid_token")(
-        forgedToken(claims =
+      refusesToken("a certificate and a DPoP key", "NotBoundToDpopKey")(
+        _.sendToken(
           _.updated("cnf", s"""{"jkt":"${thumbprint(clientKey)}","x5t#S256":"${"A" * 43}"}""")
         )
       )
     ),
-    suite("htu normalization still accepts an equivalent address (RFC 3986)")(
-      test("an uppercase host") {
-        acceptsHtu("\"https://API.EXAMPLE/v1/me\"")
-      },
-      test("the default port written out") {
-        acceptsHtu("\"https://api.example:443/v1/me\"")
-      }
+    suite("with less scope than the route needs")(
+      List(
+        "none"               -> ((claims: Members) => claims - "scope"),
+        "a longer name"      -> ((claims: Members) => claims.updated("scope", text("profile:readonly"))),
+        "a shorter name"     -> ((claims: Members) => claims.updated("scope", text("profile"))),
+        "capitals"           -> ((claims: Members) => claims.updated("scope", text("PROFILE:READ"))),
+        "the name in pieces" -> ((claims: Members) =>
+          claims.updated("scope", text("profile: read"))
+        )
+      ).map((name, change) =>
+        refuses(name, 403, "insufficient_scope", "InsufficientScope")(_.sendToken(change))
+      )*
+    )
+  )
+
+  private val leakedRequests = suite("A2, A7: a request that somebody read")(
+    test("refuses a proof the second time, also with its signature changed to another valid one") {
+      for {
+        target   <- ZIO.service[Target]
+        token    <- target.server.newToken()
+        proof    <- target.proofFor(token)
+        first    <- target.send(token, proof)
+        again    <- target.send(token, proof)
+        other    <- target.send(token, otherValidSignature(proof))
+        rewritten = sameSignatureWrittenDifferently(proof)
+        written  <- target.send(token, rewritten)
+      } yield assertTrue(
+        first.reply.status == 200,
+        otherValidSignature(proof) != proof,
+        written.reply.status == 401
+      ) && refused(again, 401, "invalid_dpop_proof", "AlreadyUsed") &&
+        refused(other, 401, "invalid_dpop_proof", "AlreadyUsed")
+    },
+    test("the changed signature is a valid one, or the test above says nothing") {
+      for {
+        target <- ZIO.service[Target]
+        token  <- target.server.newToken()
+        proof  <- target.proofFor(token)
+        result <- target.send(token, otherValidSignature(proof))
+      } yield assertTrue(result.reply.status == 200)
+    },
+    refusesToken("the token with a proof of another key", "BoundToOtherKey")(
+      _.sendProof(header = _.updated("jwk", publicJwk(otherKey)), sign = with256(otherKey))
     ),
-    suite("a valid token in another shape is still accepted")(
-      test("an aud array that also names us") {
-        acceptsToken(_.updated("aud", "[\"https://other.example\",\"https://api.example\"]"))
+    refusesProof("a proof that names the right key, but is signed with another", "BadSignature")(
+      _.sendProof(sign = with256(otherKey))
+    ),
+    refusesProof("a proof for another token of the same client", "OtherToken")(target =>
+      for {
+        token  <- target.server.newToken()
+        other  <- target.server.newToken()
+        proof  <- target.proofFor(other)
+        result <- target.send(token, proof)
+      } yield result
+    ),
+    refusesToken("the token as Bearer, with its proof", "SentAsBearer")(target =>
+      for {
+        token  <- target.server.newToken()
+        proof  <- target.proofFor(token)
+        result <- target.send(List("Authorization" -> s"Bearer $token", "DPoP" -> proof))
+      } yield result
+    ),
+    refusesProof("the token alone", "Missing")(target =>
+      target.server
+        .newToken()
+        .flatMap(token => target.send(List("Authorization" -> s"DPoP $token")))
+    ),
+    refusesProof("a proof that is older than a minute", "TooOld")(target =>
+      at(-62).flatMap(time => target.sendProof(_.updated("iat", time)))
+    ),
+    refusesProof("a proof made for later", "InTheFuture")(target =>
+      at(60).flatMap(time => target.sendProof(_.updated("iat", time)))
+    ),
+    suite("a proof for another request")(
+      (List("POST", "get", "HEAD").map(method =>
+        refusesProof(s"the method $method", "OtherMethod")(
+          _.sendProof(_.updated("htm", text(method)))
+        )
+      ) ++ List(
+        "http://api.example/v1/me",
+        "https://api.example:8443/v1/me",
+        "https://evil.example/v1/me",
+        "https://api.example.evil.example/v1/me",
+        "https://api.example@evil.example/v1/me",
+        "https://user@api.example/v1/me",
+        "https://api.example/v1/me/",
+        "https://api.example/v1/ME",
+        "https://api.example/v1/other",
+        "https://api.example/v1%2Fme",
+        "https://api.example/me"
+      ).map(uri =>
+        refusesProof(s"the address $uri", "OtherUri")(_.sendProof(_.updated("htu", text(uri))))
+      ))*
+    ),
+    refusesProof("a proof for another host, that headers of a proxy name", "OtherUri")(target =>
+      for {
+        token  <- target.server.newToken()
+        proof  <- target.proofFor(token, _.updated("htu", text("https://evil.example/v1/me")))
+        result <- target.send(
+                    List(
+                      "Authorization"     -> s"DPoP $token",
+                      "DPoP"              -> proof,
+                      "X-Forwarded-Host"  -> "evil.example",
+                      "X-Forwarded-Proto" -> "https",
+                      "Forwarded"         -> "host=evil.example;proto=https"
+                    )
+                  )
+      } yield result
+    ),
+    test("a proof for GET is not good for HEAD, nor for the path with a slash at the end") {
+      for {
+        target <- ZIO.service[Target]
+        token  <- target.server.newToken()
+        headers = target
+                    .proofFor(token)
+                    .map(proof => List("Authorization" -> s"DPoP $token", "DPoP" -> proof))
+        head    <- headers.flatMap(target.send(_, method = "HEAD"))
+        slash   <- headers.flatMap(target.send(_, path = "/me/"))
+        changed <- headers.flatMap(sent =>
+                     target.send(("X-HTTP-Method-Override" -> "GET") :: sent, method = "POST")
+                   )
+      } yield assertTrue(
+        head.reply.status >= 400,
+        slash.reply.status >= 400,
+        changed.reply.status >= 400
+      )
+    }
+  )
+
+  private val nonces = suite("A2, A7: proofs made earlier, for their nonce")(
+    (List(
+      "no nonce"                   -> ((_: Target) => ZIO.succeed("")),
+      "a text that is not a nonce" -> ((_: Target) => ZIO.succeed("A" * 48)),
+      "a nonce of another server"  -> ((_: Target) =>
+        Clock.instant.map(now => DpopNonceService.createAt(nonceKey(), now): String)
+      ),
+      "a nonce that is too old"       -> ((target: Target) => target.nonceMadeAt(-302)),
+      "a nonce from the future"       -> ((target: Target) => target.nonceMadeAt(60)),
+      "a nonce with one letter other" -> ((target: Target) =>
+        target
+          .nonceMadeAt(0)
+          .map(nonce => nonce.updated(20, if (nonce.charAt(20) == 'A') 'B' else 'A'))
+      )
+    ): List[(String, Target => UIO[String])]).map((name, make) =>
+      test(s"refuses $name, and gives one that works") {
+        for {
+          target <- ZIO.service[Target]
+          nonce  <- make(target)
+          change  = (value: String) =>
+                     (claims: Members) =>
+                       if (value.isEmpty) claims - "nonce" else claims.updated("nonce", text(value))
+          token  <- target.server.newToken()
+          result <- target.proofFor(token, change(nonce)).flatMap(target.send(token, _))
+          fresh   = result.reply.headers.getOrElse("dpop-nonce", "")
+          next   <- target.proofFor(token, change(fresh)).flatMap(target.send(token, _))
+        } yield assertTrue(
+          result.reply.status == 401,
+          result.challenge.contains("error=\"use_dpop_nonce\""),
+          fresh.nonEmpty,
+          next.reply.status == 200
+        )
       }
+    )*
+  )
+
+  private val forgedProofs = suite("A1: proofs that are not made as they should be")(
+    refusesProof("a proof without ath", "OtherToken")(_.sendProof(_ - "ath")),
+    refusesProof("a proof without a key", "NoPublicKey")(_.sendProof(header = _ - "jwk")),
+    refusesProof("a proof with the private key", "Malformed")(
+      _.sendProof(header = _.updated("jwk", clientKey.toJSONString))
+    ),
+    refusesProof("a shared secret as the key", "Malformed")(
+      _.sendProof(
+        header = _ ++ Map("alg" -> text("HS256"), "jwk" -> sharedKey.toJSONString),
+        sign = withSecret(sharedKey.toByteArray)
+      )
+    ),
+    refusesProof("HS256 with the public key as the secret", "AlgorithmNotAllowed")(
+      _.sendProof(
+        header = _.updated("alg", text("HS256")),
+        sign = withSecret(publicJwk(clientKey).getBytes)
+      )
+    ),
+    refusesProof("RS256", "AlgorithmNotAllowed")(
+      _.sendProof(
+        header = _ ++ Map("alg" -> text("RS256"), "jwk" -> publicJwk(attackerRsaKey)),
+        sign = withRs256(attackerRsaKey)
+      )
+    ),
+    refusesProof("an RSA key of 1024 bits", "BadSignature")(
+      _.sendProof(
+        header = _ ++ Map("alg" -> text("PS256"), "jwk" -> publicJwk(weakRsaKey)),
+        sign = withPs256(weakRsaKey)
+      )
+    ),
+    refusesProof("a key on another curve", "BadSignature")(
+      _.sendProof(header = _.updated("jwk", publicJwk(p384Key)))
+    ),
+    refusesProof("the algorithm none", "Malformed")(
+      _.sendProof(header = _.updated("alg", text("none")), sign = _ => Array.emptyByteArray)
+    ),
+    refusesProof("a signature of zeros", "BadSignature")(
+      _.sendProof(sign = _ => new Array[Byte](64))
+    ),
+    refusesProof("an access token as a proof", "WrongType")(
+      _.sendProof(header = _.updated("typ", text("at+jwt")))
+    ),
+    refusesProof("a proof without a type", "WrongType")(_.sendProof(header = _ - "typ")),
+    refusesProof("an extension in crit", "Malformed")(
+      _.sendProof(header = _ ++ Map("crit" -> """["x"]""", "x" -> "1"))
+    ),
+    refusesProof("two proofs", "Several")(target =>
+      for {
+        token  <- target.server.newToken()
+        first  <- target.proofFor(token)
+        second <- target.proofFor(token)
+        result <- target.send(
+                    List("Authorization" -> s"DPoP $token", "DPoP" -> first, "DPoP" -> second)
+                  )
+      } yield result
+    ),
+    refusesProof("two proofs in one header", "Malformed")(target =>
+      for {
+        token  <- target.server.newToken()
+        first  <- target.proofFor(token)
+        second <- target.proofFor(token)
+        result <- target.send(token, s"$first, $second")
+      } yield result
+    ),
+    suite("without a claim that has to be there")(
+      List("jti", "htm", "htu", "iat").map(name =>
+        refusesProof(name, "InvalidClaims")(_.sendProof(_ - name))
+      )*
     )
-  ).provideShared(ZLayer.scoped(TestResourceServer.start()))
+  )
+
+  private val credentials = suite("A1: credentials in the wrong place or form")(
+    refuses("two Authorization headers", 400, "invalid_request", "InvalidRequest")(target =>
+      for {
+        token  <- target.server.newToken()
+        proof  <- target.proofFor(token)
+        result <- target.send(
+                    List(
+                      "Authorization" -> s"DPoP $token",
+                      "Authorization" -> s"Bearer $token",
+                      "DPoP"          -> proof
+                    )
+                  )
+      } yield result
+    ),
+    refuses("two tokens in one header", 400, "invalid_request", "InvalidRequest")(target =>
+      for {
+        token  <- target.server.newToken()
+        proof  <- target.proofFor(token)
+        result <- target.send(s"$token, DPoP $token", proof)
+      } yield result
+    ),
+    refuses("the scheme alone", 400, "invalid_request", "InvalidRequest")(
+      _.send(List("Authorization" -> "DPoP"))
+    ),
+    test("refuses a token in the address, the body, a cookie or under another scheme") {
+      for {
+        target <- ZIO.service[Target]
+        token  <- target.server.newToken()
+        proof   = target.proofFor(token).map("DPoP" -> _)
+        found  <-
+          ZIO.collectAll(
+            List(
+              proof.flatMap(sent => target.send(List(sent), path = s"/me?access_token=$token")),
+              proof.flatMap(sent => target.send(List(sent, "Cookie" -> s"access_token=$token"))),
+              proof.flatMap(sent =>
+                target.send(
+                  List(sent, "Content-Type" -> "application/x-www-form-urlencoded"),
+                  body = s"access_token=$token"
+                )
+              ),
+              proof.flatMap(sent => target.send(List(sent, "Authorization" -> s"Basic $token")))
+            )
+          )
+      } yield assertTrue(
+        found.map(_.reply.status) == List(401, 401, 401, 401),
+        found.map(_.problems) == List.fill(4)(List("NoCredentials")),
+        found.forall(!_.challenge.contains("error="))
+      )
+    }
+  )
+
+  /**
+    * A client can sign what it likes. Whatever that is, the answer is a refusal and not a failure
+    * of the server, which would also show an attacker where to look.
+    */
+  private val crashes = suite("A1: input that is meant to break the server")(
+    test("strange values in a signed proof") {
+      val values = List(
+        "null",
+        "-1",
+        "1e999",
+        "-1e999",
+        "1e-999",
+        "9" * 1000,
+        "NaN",
+        "true",
+        "[]",
+        "{}",
+        "\"\"",
+        "\"\\u0000\"",
+        "\"\\ud800\"",
+        "\"" + "a" * 1500 + "\"",
+        "[" * 1200 + "]" * 1200,
+        "{\"a\":" * 300 + "1" + "}" * 300,
+        "\"unclosed"
+      )
+      val changes = for {
+        name  <- List("jti", "iat", "htm", "htu", "ath", "nonce", "extra")
+        value <- values
+      } yield (name, value)
+      for {
+        target <- ZIO.service[Target]
+        found  <- ZIO.foreach(changes)((name, value) =>
+                   target
+                     .sendProof(_.updated(name, value))
+                     .map(result => (name, value.take(20), result.reply.status))
+                 )
+        // A claim that we do not know changes nothing, and a jti is only a name
+        wrong = found.filter((name, _, status) =>
+                  status != 401 && !(status == 200 && (name == "extra" || name == "jti"))
+                )
+        after <- target.sendToken()
+      } yield assertTrue(wrong.isEmpty, after.reply.status == 200)
+    },
+    test("strange headers of a token and a proof") {
+      val headers = List[Members => Members](
+        _.updated("alg", "null"),
+        _.updated("alg", "1"),
+        _.updated("alg", "[" * 1200 + "]" * 1200),
+        _.updated("jwk", "null"),
+        _.updated("jwk", "{}"),
+        _.updated("jwk", """{"kty":"EC","crv":"P-256","x":"AA","y":"AA"}"""),
+        _.updated("jwk", """{"kty":"RSA","n":"AA","e":"AA"}"""),
+        _.updated("jwk", """{"kty":"OKP","crv":"Ed25519","x":""}"""),
+        _.updated("typ", "{}"),
+        _.updated("b64", "false"),
+        _.updated("extra", "[" * 1200 + "]" * 1200)
+      )
+      for {
+        target <- ZIO.service[Target]
+        tokens <- ZIO.foreach(headers)(change =>
+                    target.sendToken(header = change, sign = with256(otherKey))
+                  )
+        proofs <- ZIO.foreach(headers)(change =>
+                    target.sendProof(header = change, sign = with256(otherKey))
+                  )
+        after <- target.sendToken()
+      } yield assertTrue(
+        tokens.map(_.reply.status).forall(_ == 401),
+        proofs.map(_.reply.status).forall(_ == 401),
+        after.reply.status == 200
+      )
+    },
+    test("texts that only look like a token or a proof") {
+      val texts =
+        List("a", "..", "...", "a.b.c", "a.b.c.d.e", "e30.e30.e30", "=.=.=", "%00", "A" * 10_000)
+      for {
+        target <- ZIO.service[Target]
+        valid  <- target.server.newToken()
+        proof  <- target.proofFor(valid)
+        tokens <- ZIO.foreach(texts)(target.send(_, proof))
+        proofs <- ZIO.foreach(texts)(target.send(valid, _))
+        // None of them has used up the proof
+        after <- target.send(valid, proof)
+      } yield assertTrue(
+        tokens.map(_.reply.status).forall(status => status == 400 || status == 401),
+        proofs.map(_.reply.status).forall(_ == 401),
+        after.reply.status == 200
+      )
+    }
+  )
+
+  def spec = suite("ResourceServer, attacked")(
+    baseline,
+    forgedTokens,
+    misusedTokens,
+    leakedRequests,
+    nonces,
+    forgedProofs,
+    credentials,
+    crashes
+  ).provideShared(target)
     @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
-
-  private def acceptsHtu(htu: String) =
-    for {
-      client <- ZIO.service[TestResourceServer]
-      token  <- client.newToken()
-      reply  <- client.getWithNonce(token, _.updated("htu", htu))
-    } yield assertTrue(
-      reply.status == 200,
-      reply.body == """{"subject":"user-1","client":"client-1","scope":"profile:read"}"""
-    )
-
-  private def acceptsToken(claims: Map[String, String] => Map[String, String]) =
-    for {
-      client <- ZIO.service[TestResourceServer]
-      token  <- client.newToken(claims = claims)
-      reply  <- client.getWithNonce(token)
-    } yield assertTrue(
-      reply.status == 200,
-      reply.body == """{"subject":"user-1","client":"client-1","scope":"profile:read"}"""
-    )
 
 }

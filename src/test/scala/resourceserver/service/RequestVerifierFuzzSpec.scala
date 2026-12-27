@@ -18,9 +18,10 @@ import resourceserver.testkit.TestCredentials.*
 
 /**
   * Property-based fuzzing of the request verifier. Instead of one named attack at a time, it
-  * generates thousands of random and mutated tokens and proofs and checks one invariant: a request
-  * is authorized only when it is a correctly signed, bound, fresh, in-scope token with its matching
-  * proof. Everything else is refused, and nothing makes the verifier fail with a defect.
+  * generates hundreds of random and changed tokens and proofs for each test and checks one
+  * invariant: a request is authorized only when it is a correctly signed, bound, fresh, in-scope
+  * token with its matching proof. Everything else is refused, and nothing makes the verifier fail
+  * with a defect.
   *
   * This covers shapes of input that no hand-written list would think of. It runs against the real
   * [[RequestVerifier]] with a fixed clock, so it is fast and needs no server or database.
@@ -75,12 +76,30 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
   /**
     * Changes one character of a string, guaranteed to differ.
     */
-  private def flip(text: String, at: Int): String =
-    if (text.isEmpty) "A"
-    else {
-      val i = Math.floorMod(at, text.length)
-      text.updated(i, if (text(i) == 'A') 'B' else 'A')
-    }
+  private def flip(text: String, at: Int): String = {
+    val i = Math.floorMod(at, text.length)
+    text.updated(i, if (text(i) == 'A') 'B' else 'A')
+  }
+
+  /**
+    * One character of a JWT changed, in its header, claims or signature. Not the last character of
+    * the signature: some of its bits count for nothing, so the signature could stay the same.
+    */
+  private def tampered(jwt: String): Gen[Any, String] =
+    Gen
+      .int(0, jwt.length - 2)
+      .filter(jwt.charAt(_) != '.')
+      .map(flip(jwt, _))
+
+  /**
+    * JSON of any kind, which is never what a claim or a header should have.
+    */
+  private val json: Gen[Any, String] = Gen.oneOf(
+    Gen.elements("null", "true", "{}", "[]", "[null]", "-1", "1e999", "\"\"", "\"\\u0000\""),
+    Gen.double.map(_.toString),
+    Gen.stringN(43)(b64char).map(text => s"\"$text\""),
+    Gen.int(1, 300).map(depth => "[" * depth + "]" * depth)
+  )
 
   def spec = suite("RequestVerifier (fuzzing)")(
     test(
@@ -89,18 +108,53 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
       val valid = token()
       authorized(dpop(valid), List(proof(valid))).map(ok => assertTrue(ok))
     },
-    test("random junk in the headers is never authorized, and never crashes the verifier") {
-      check(junk, junk, Gen.int(0, 2)) { (authJunk, proofJunk, proofCount) =>
-        authorized(List(s"DPoP $authJunk"), List.fill(proofCount)(proofJunk))
-          .map(ok => assertTrue(!ok))
+    test("random junk in place of the token or the proof is never authorized, and never crashes") {
+      val valid = token()
+      check(junk, Gen.int(0, 2)) { (text, count) =>
+        for {
+          asToken <- authorized(dpop(text), List(proof(valid)))
+          asProof <- authorized(dpop(valid), List.fill(count)(text))
+        } yield assertTrue(!asToken, !asProof)
       }
     },
-    test("tampering with any one character of a valid token is never authorized") {
+    test("a token with one character changed is never authorized, with a proof that fits it") {
+      check(tampered(token()))(broken =>
+        authorized(dpop(broken), List(proof(broken))).map(ok => assertTrue(!ok))
+      )
+    },
+    test("a proof with one character changed is never authorized") {
       val valid = token()
-      val parts = valid.split('.')
-      check(Gen.int(0, 2), Gen.int(0, 100_000)) { (segmentIndex, charIndex) =>
-        val broken = parts.updated(segmentIndex, flip(parts(segmentIndex), charIndex)).mkString(".")
-        authorized(dpop(broken), List(proof(valid))).map(ok => assertTrue(!ok))
+      check(tampered(proof(valid)))(broken =>
+        authorized(dpop(valid), List(broken)).map(ok => assertTrue(!ok))
+      )
+    },
+    test(
+      "a signed proof with any JSON in one of its parts is never authorized, and never crashes"
+    ) {
+      val valid = token()
+      check(Gen.elements("ath", "htm", "htu", "nonce"), Gen.elements("typ", "alg", "jwk"), json) {
+        (claim, header, value) =>
+          for {
+            inClaim <- authorized(
+                         dpop(valid),
+                         List(proof(valid, claims = _.updated(claim, value)))
+                       )
+            inHeader <- authorized(
+                          dpop(valid),
+                          List(proof(valid, header = _.updated(header, value)))
+                        )
+          } yield assertTrue(!inClaim, !inHeader)
+      }
+    },
+    test("a signed token with any JSON in one of its parts is never authorized, and never crashes") {
+      check(Gen.elements("iss", "aud", "cnf", "scope"), Gen.elements("typ", "alg"), json) {
+        (claim, header, value) =>
+          val badClaim  = token(claims = _.updated(claim, value))
+          val badHeader = token(header = _.updated(header, value))
+          for {
+            inClaim  <- authorized(dpop(badClaim), List(proof(badClaim)))
+            inHeader <- authorized(dpop(badHeader), List(proof(badHeader)))
+          } yield assertTrue(!inClaim, !inHeader)
       }
     },
     test("a token signed by any key other than the authorization server's is never authorized") {
