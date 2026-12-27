@@ -23,6 +23,7 @@ spec:
       app.kubernetes.io/component: api
   policyTypes: [Ingress, Egress]
   ingress:
+    # The gateway. ../haproxy puts the namespace of HAProxy here
     - from:
         - namespaceSelector:
             matchLabels:

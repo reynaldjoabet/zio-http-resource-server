@@ -122,20 +122,23 @@ then the old one removed.
 
 ### Kubernetes
 
-`deploy` has everything for a cluster with a shared [Envoy Gateway](https://gateway.envoyproxy.io).
+`deploy` has everything for a cluster with a shared gateway: [Envoy Gateway](https://gateway.envoyproxy.io),
+or [HAProxy Unified Gateway](https://github.com/haproxytech/haproxy-unified-gateway) in `deploy/haproxy`.
+Use one of them.
 
 | Folder | What is in it |
 |---|---|
-| `deploy` | The API and its route: 3 Pods, a limit for each client address, `/health` hidden from outside |
+| `deploy` | The API and its route, for Envoy: 3 Pods, a limit for each client address, `/health` hidden from outside |
 | `deploy/image` | Which version runs. The API and the migrations both use it |
 | `deploy/migrations` | A job that brings the tables up to date, with a database user of its own |
 | `deploy/database` | `setup.sql` makes the database and its two users |
 | `deploy/monitoring` | For the Prometheus Operator: where the metrics are, and alerts |
-| `deploy/platform` | The shared gateway. Once for each cluster, for all apps |
+| `deploy/platform` | The shared Envoy Gateway. Once for each cluster, for all apps |
+| `deploy/haproxy` | The same API behind HAProxy, with its own `platform` folder. The rest is shared |
 
 Change these before the first time:
 
-1. The host: `api.example.com` in `deploy/httproute.yaml`, and `PUBLIC_URL` and `AUDIENCE` in
+1. The host: `api.example.com` in the `httproute.yaml` of your gateway, and `PUBLIC_URL` and `AUDIENCE` in
    `deploy/base/deployment.yaml`.
 2. The addresses of the authorization server and the database in `deploy/base/deployment.yaml`, and that
    of the database in `deploy/migrations/job.yaml` too.
@@ -143,7 +146,8 @@ Change these before the first time:
    one (`.github/workflows/image.yml`), and the summary of that run has its digest. If the registry is
    private, the Pods need an `imagePullSecret`.
 4. `numTrustedHops` in `deploy/platform/clienttraffic.yaml`: how many proxies are in front of Envoy. Too
-   high, and clients can choose the address that their limit counts for.
+   high, and clients can choose the address that their limit counts for. HAProxy needs the PROXY protocol
+   instead: `deploy/haproxy/platform/values.yaml`.
 5. The namespace of your Prometheus, if it is not `monitoring`, in `deploy/base/networkpolicy.yaml`.
 
 Then once, in this order. The gateway also needs the secret `wildcard-example-com` with the TLS
@@ -172,6 +176,9 @@ kubectl apply -k deploy
 kubectl rollout status -n resource-server deployment/resource-server
 ```
 
+- With HAProxy, use `deploy/haproxy/platform` and `deploy/haproxy` in these commands. After a change, look
+  for `ERROR` and `WARN` in its log: when it refuses a configuration it goes on with the old one, and when a
+  namespace is not listed in `platform/hugconf.yaml` it leaves out the limit for each client.
 - The image is for amd64. For other nodes, build it there and change the two `nodeSelector`s.
 - A changed secret is only read by new Pods: `kubectl rollout restart -n resource-server deployment/resource-server`.
 - For a private certificate authority, mount a trust store and name it in `JAVA_OPTS`

@@ -1,0 +1,39 @@
+# How the Gateway treats clients, for every app behind it. hugconf.yaml names the policy, or it would have no effect.
+apiVersion: gate.v3.haproxy.org/v3
+kind: Frontend
+metadata:
+  name: public
+  namespace: haproxy-unified-gateway
+spec:
+  # Headers with underscores can be read as different headers by different software; refuse them
+  http_restrict_req_hdr_names: reject
+  # A client must finish sending its headers within this; a slow one can't hold a connection open. Milliseconds
+  http_request_timeout: 5000
+  http_request_rule_list:
+    # Always a new X-Request-Id, never the one a client sent, so that the id in the logs can be relied on
+    - type: set-header
+      hdr_name: X-Request-Id
+      hdr_format: "%[uuid()]"
+  http_after_response_rule_list:
+    # Browsers then use HTTPS only for these hosts, for a year. includeSubDomains covers every host under the domain: drop
+    # it unless all of them serve HTTPS
+    - type: set-header
+      hdr_name: Strict-Transport-Security
+      hdr_format: max-age=31536000;includeSubDomains # no space: HAProxy would refuse its whole configuration
+---
+apiVersion: gate.v3.haproxy.org/v3
+kind: FrontendPolicy
+metadata:
+  name: public
+  namespace: haproxy-unified-gateway
+spec:
+  rules:
+    - name: https
+      frontendRef:
+        name: public
+      targetRefs:
+        - group: gateway.networking.k8s.io
+          kind: Gateway
+          name: haproxy
+          namespace: infra
+          sectionName: https

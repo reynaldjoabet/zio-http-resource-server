@@ -1,0 +1,21 @@
+# The settings of the gateway itself, instead of the chart's own (values.yaml).
+apiVersion: gate.v3.haproxy.org/v3
+kind: HugConf
+metadata:
+  name: hugconf
+  namespace: haproxy-unified-gateway
+spec:
+  # The namespaces whose Backend may have rules of its own, such as a rate limit. For any other, HAProxy leaves the rules
+  # out, and only says so in its log. Such rules can change every request of the app, so list only those you trust
+  trustedBackendCRNamespaces:
+    - resource-server
+  globalRef: # global.yaml
+    group: gate.v3.haproxy.org
+    kind: Global
+    name: global
+    namespace: haproxy-unified-gateway
+  frontendPolicyRef: # frontend.yaml
+    name: public
+    namespace: haproxy-unified-gateway
+  logging:
+    defaultLevel: Info
