@@ -28,7 +28,34 @@ object JsonReader {
     * The document is an object, a list or a text. A number alone is refused.
     */
   def read[A](json: String)(using decoder: JsonDecoder[A]): Either[String, A] =
-    nothingAfter(decoder).decodeJson(json)
+    if (HugeNumber.findFirstIn(withoutTexts(json)).isDefined)
+      Left("A number is too large or too small")
+    else nothingAfter(decoder).decodeJson(json)
+
+  /**
+    * An exponent of three digits or more, zeros in front not counted. `1e1000000000` is short, but
+    * rounding it makes a number with a billion digits, which keeps a CPU busy for minutes, and a
+    * time limit cannot stop that.
+    */
+  private val HugeNumber = "[0-9.][eE][+-]?0*[1-9][0-9]{2}".r
+
+  /**
+    * Without the texts, where such a number means nothing.
+    */
+  private def withoutTexts(json: String): String = {
+    val kept   = StringBuilder(json.length)
+    var inText = false
+    var index  = 0
+    while (index < json.length) {
+      json.charAt(index) match {
+        case '"'            => inText = !inText
+        case '\\' if inText => index += 1
+        case char           => if (!inText) { val _ = kept.append(char) }
+      }
+      index += 1
+    }
+    kept.toString
+  }
 
   private def nothingAfter[A](decoder: JsonDecoder[A]): JsonDecoder[A] = new JsonDecoder[A] {
     def unsafeDecode(trace: List[JsonError], in: RetractReader): A = {
