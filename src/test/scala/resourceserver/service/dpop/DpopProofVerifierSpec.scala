@@ -6,10 +6,9 @@ import zio.*
 import zio.test.*
 
 import resourceserver.config.dpop.DpopProofConfig
-import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ProofProblem, TargetRequest}
-import resourceserver.model.error.AuthError
+import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, TargetRequest}
+import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.jose.JwkThumbprint
-import resourceserver.model.token.TokenProblem
 import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
 import resourceserver.testkit.TestCredentials.*
 
@@ -32,9 +31,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
   ): IO[AuthError, Option[DpopNonce]] =
     verifier.flatMap(_.verify(proofs, target, accessToken(valid), bound))
 
-  private def refuses(name: String, problem: ProofProblem)(proofs: => List[String]) =
+  private def refuses(name: String, error: DpopProofError)(proofs: => List[String]) =
     test(s"refuses $name") {
-      verify(proofs).either.map(found => assertTrue(found == Left(AuthError.InvalidProof(problem))))
+      verify(proofs).either.map(found => assertTrue(found == Left(AuthError.InvalidProof(error))))
     }
 
   private def isNonceNeeded(found: Either[AuthError, Any]): Boolean = found match {
@@ -73,7 +72,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
                    .verify(List(example), TargetRequest(HttpMethod("GET"), uri), sent, key)
                    .either
       } yield assertTrue(
-        found == Left(AuthError.InvalidProof(ProofProblem.OtherUri)),
+        found == Left(AuthError.InvalidProof(DpopProofError.OtherUri)),
         isNonceNeeded(right)
       )
     },
@@ -97,25 +96,25 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         )
       (check("Ed25519", key, sign) *> check("PS256", rsa, withPs256(rsa))).as(assertCompletes)
     },
-    refuses("a request without a proof", ProofProblem.Missing)(Nil),
-    refuses("two proofs", ProofProblem.Several)(List(proof(valid), proof(valid))),
-    refuses("a text that is not a JWT", ProofProblem.Malformed)(List("abc")),
-    refuses("two proofs in one header", ProofProblem.Malformed)(
+    refuses("a request without a proof", DpopProofError.Missing)(Nil),
+    refuses("two proofs", DpopProofError.Several)(List(proof(valid), proof(valid))),
+    refuses("a text that is not a JWT", DpopProofError.Malformed)(List("abc")),
+    refuses("two proofs in one header", DpopProofError.Malformed)(
       List(s"${proof(valid)}, ${proof(valid)}")
     ),
-    refuses("an access token as a proof", ProofProblem.WrongType)(
+    refuses("an access token as a proof", DpopProofError.WrongType)(
       List(proof(valid, _.updated("typ", "\"at+jwt\"")))
     ),
-    refuses("an algorithm with a shared secret", ProofProblem.AlgorithmNotAllowed)(
+    refuses("an algorithm with a shared secret", DpopProofError.AlgorithmNotAllowed)(
       List(proof(valid, _.updated("alg", "\"HS256\""), sign = withSecret(new Array[Byte](32))))
     ),
-    refuses("a proof without a key", ProofProblem.NoPublicKey)(List(proof(valid, _ - "jwk"))),
+    refuses("a proof without a key", DpopProofError.NoPublicKey)(List(proof(valid, _ - "jwk"))),
     test("refuses a proof that contains the private key") {
       verify(List(proof(valid, _.updated("jwk", clientKey.toJSONString)))).either.map(found =>
         assertTrue(found.isLeft)
       )
     },
-    refuses("a signature of another key than the one in the header", ProofProblem.BadSignature)(
+    refuses("a signature of another key than the one in the header", DpopProofError.BadSignature)(
       List(proof(valid, sign = with256(otherKey)))
     ),
     test("refuses a proof with another key than the one the token is bound to") {
@@ -129,15 +128,17 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         )
       ).either
         .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(TokenProblem.BoundToOtherKey)))
+          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)))
         )
     },
-    refuses("a proof for another token", ProofProblem.OtherToken)(List(proof("another-token"))),
-    refuses("a proof without ath", ProofProblem.OtherToken)(List(proof(valid, claims = _ - "ath"))),
-    refuses("a proof for another method", ProofProblem.OtherMethod)(
+    refuses("a proof for another token", DpopProofError.OtherToken)(List(proof("another-token"))),
+    refuses("a proof without ath", DpopProofError.OtherToken)(
+      List(proof(valid, claims = _ - "ath"))
+    ),
+    refuses("a proof for another method", DpopProofError.OtherMethod)(
       List(proof(valid, claims = _.updated("htm", "\"POST\"")))
     ),
-    refuses("a method in lower case", ProofProblem.OtherMethod)(
+    refuses("a method in lower case", DpopProofError.OtherMethod)(
       List(proof(valid, claims = _.updated("htm", "\"get\"")))
     ),
     test("refuses a proof for another address") {
@@ -156,7 +157,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))).either)
         .map(found =>
-          assertTrue(found.forall(_ == Left(AuthError.InvalidProof(ProofProblem.OtherUri))))
+          assertTrue(found.forall(_ == Left(AuthError.InvalidProof(DpopProofError.OtherUri))))
         )
     },
     test("accepts the same address in another form") {
@@ -170,10 +171,10 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))))
         .as(assertCompletes)
     },
-    refuses("a proof that is too old", ProofProblem.TooOld)(
+    refuses("a proof that is too old", DpopProofError.TooOld)(
       List(proof(valid, claims = _.updated("iat", seconds(-61))))
     ),
-    refuses("a proof from the future", ProofProblem.InTheFuture)(
+    refuses("a proof from the future", DpopProofError.InTheFuture)(
       List(proof(valid, claims = _.updated("iat", seconds(11))))
     ),
     test("accepts a proof at both ends of its time") {
@@ -187,7 +188,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       ZIO
         .foreach(List("jti", "htm", "htu", "iat")) { name =>
           verify(List(proof(valid, claims = _ - name))).either.map {
-            case Left(AuthError.InvalidProof(ProofProblem.InvalidClaims(message))) =>
+            case Left(AuthError.InvalidProof(DpopProofError.InvalidClaims(message))) =>
               message.contains(name)
             case _ => false
           }
@@ -205,9 +206,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         _        <- TestClock.setTime(now.plusSeconds(61))
         after    <- once.either
       } yield assertTrue(
-        again == Left(AuthError.InvalidProof(ProofProblem.AlreadyUsed)),
-        atTheEnd == Left(AuthError.InvalidProof(ProofProblem.AlreadyUsed)),
-        after == Left(AuthError.InvalidProof(ProofProblem.TooOld))
+        again == Left(AuthError.InvalidProof(DpopProofError.AlreadyUsed)),
+        atTheEnd == Left(AuthError.InvalidProof(DpopProofError.AlreadyUsed)),
+        after == Left(AuthError.InvalidProof(DpopProofError.TooOld))
       )
     },
     test("asks for a nonce when there is none, or one of another server, and gives a fresh one") {

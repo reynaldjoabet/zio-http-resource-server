@@ -1,9 +1,9 @@
-package resourceserver.model.dpop
+package resourceserver.model.error
 
 /**
   * What is wrong with a DPoP proof: the checks of RFC 9449 section 4.3.
   */
-enum ProofProblem derives CanEqual {
+enum DpopProofError derives CanEqual {
 
   case Missing
   case Several

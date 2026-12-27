@@ -16,12 +16,11 @@ import resourceserver.model.dpop.{
   DpopProofClaims,
   HttpTargetUri,
   ProofId,
-  ProofProblem,
   TargetRequest
 }
-import resourceserver.model.error.AuthError
+import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.jose.{JwkThumbprint, JwtType, SignedMessage}
-import resourceserver.model.token.{AccessToken, TokenProblem}
+import resourceserver.model.token.AccessToken
 import resourceserver.repository.dpop.UsedProofRepository
 import com.nimbusds.jose.jwk.JWK
 
@@ -84,7 +83,7 @@ object DpopProofVerifier {
                      }
         // Last, so that a proof that is refused does not use up its `jti`
         isFirstUse <- usedProofs.useOnce(ProofId(boundTo, claims.jti), until = lastMoment(claims))
-        _          <- ZIO.fail(AuthError.InvalidProof(ProofProblem.AlreadyUsed)).unless(isFirstUse)
+        _          <- ZIO.fail(AuthError.InvalidProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
       } yield nextNonce
 
     private def check(
@@ -96,37 +95,37 @@ object DpopProofVerifier {
     ): Either[AuthError, DpopProofClaims] =
       for {
         proof   <- singleProof(proofHeaders)
-        message <- SignedMessage.read(proof.value).toRight(invalid(ProofProblem.Malformed))
-        _       <- require(message.hasType(JwtType.DpopProof), ProofProblem.WrongType)
-        _       <- require(message.algorithm.isDefined, ProofProblem.AlgorithmNotAllowed)
-        key     <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(ProofProblem.NoPublicKey))
-        _       <- require(message.isSignedBy(key), ProofProblem.BadSignature)
+        message <- SignedMessage.read(proof.value).toRight(invalid(DpopProofError.Malformed))
+        _       <- require(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
+        _       <- require(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
+        key     <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
+        _       <- require(message.isSignedBy(key), DpopProofError.BadSignature)
         _       <- Either.cond(
                thumbprint(key) == boundTo,
                (),
-               AuthError.InvalidToken(TokenProblem.BoundToOtherKey)
+               AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
              )
         claims <-
           message
             .claims[DpopProofClaims]
             .left
-            .map(text => invalid(ProofProblem.InvalidClaims(text)))
-        _ <- require(claims.ath.contains(hash(token)), ProofProblem.OtherToken)
-        _ <- require(claims.htm == target.method, ProofProblem.OtherMethod)
-        _ <- require(isSameUri(claims.htu, target.uri), ProofProblem.OtherUri)
-        _ <- require(!now.isAfter(lastMoment(claims)), ProofProblem.TooOld)
+            .map(text => invalid(DpopProofError.InvalidClaims(text)))
+        _ <- require(claims.ath.contains(hash(token)), DpopProofError.OtherToken)
+        _ <- require(claims.htm == target.method, DpopProofError.OtherMethod)
+        _ <- require(isSameUri(claims.htu, target.uri), DpopProofError.OtherUri)
+        _ <- require(!now.isAfter(lastMoment(claims)), DpopProofError.TooOld)
         _ <- require(
                !claims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
-               ProofProblem.InTheFuture
+               DpopProofError.InTheFuture
              )
       } yield claims
 
     private def singleProof(proofHeaders: List[String]): Either[AuthError, DpopProof] =
       proofHeaders match {
-        case Nil           => Left(invalid(ProofProblem.Missing))
+        case Nil           => Left(invalid(DpopProofError.Missing))
         case header :: Nil =>
-          DpopProof.either(header).left.map(_ => invalid(ProofProblem.Malformed))
-        case _ => Left(invalid(ProofProblem.Several))
+          DpopProof.either(header).left.map(_ => invalid(DpopProofError.Malformed))
+        case _ => Left(invalid(DpopProofError.Several))
       }
 
     /**
@@ -135,10 +134,10 @@ object DpopProofVerifier {
     private def lastMoment(claims: DpopProofClaims): Instant =
       claims.iat.plusNanos(config.maxAge.toNanos)
 
-    private def require(valid: Boolean, problem: ProofProblem): Either[AuthError, Unit] =
-      Either.cond(valid, (), invalid(problem))
+    private def require(valid: Boolean, error: DpopProofError): Either[AuthError, Unit] =
+      Either.cond(valid, (), invalid(error))
 
-    private def invalid(problem: ProofProblem): AuthError = AuthError.InvalidProof(problem)
+    private def invalid(error: DpopProofError): AuthError = AuthError.InvalidProof(error)
 
     // Both are SHA-256 as base64url text without padding, which is the rule of the two types
 

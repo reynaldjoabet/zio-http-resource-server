@@ -8,9 +8,9 @@ import zio.cache.{Cache, Lookup}
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
-import resourceserver.model.error.AuthError
+import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
-import resourceserver.model.token.{AccessToken, TokenProblem}
+import resourceserver.model.token.AccessToken
 
 /**
   * Refuses tokens that the authorization server has revoked. When it cannot be asked, every token
@@ -47,7 +47,7 @@ object RevocationService {
         .forkIn(scope)
         .flatMap(_.join)
         .mapError(_ => AuthError.Unavailable("introspection"))
-        .filterOrFail(identity)(AuthError.InvalidToken(TokenProblem.Revoked))
+        .filterOrFail(identity)(AuthError.InvalidToken(AccessTokenError.Revoked))
         .unit
 
   }

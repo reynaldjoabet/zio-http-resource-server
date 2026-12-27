@@ -3,9 +3,8 @@ package resourceserver.http.error
 import zio.test.*
 
 import resourceserver.model.{Scope, ScopeToken}
-import resourceserver.model.dpop.{DpopNonce, ProofProblem}
-import resourceserver.model.error.AuthError
-import resourceserver.model.token.TokenProblem
+import resourceserver.model.dpop.DpopNonce
+import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 
 object ApiErrorSpec extends ZIOSpecDefault {
 
@@ -20,9 +19,9 @@ object ApiErrorSpec extends ZIOSpecDefault {
           400,
           Some(s"DPoP error=\"invalid_request\", $algs")
         ),
-        answer(AuthError.InvalidToken(TokenProblem.Expired)) ==
+        answer(AuthError.InvalidToken(AccessTokenError.Expired)) ==
           (401, Some(s"DPoP error=\"invalid_token\", $algs")),
-        answer(AuthError.InvalidProof(ProofProblem.TooOld)) ==
+        answer(AuthError.InvalidProof(DpopProofError.TooOld)) ==
           (401, Some(s"DPoP error=\"invalid_dpop_proof\", $algs")),
         answer(AuthError.NonceNeeded(DpopNonce("a"))) ==
           (401, Some(s"DPoP error=\"use_dpop_nonce\", $algs")),

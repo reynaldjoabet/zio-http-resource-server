@@ -1,11 +1,10 @@
 package resourceserver.model.error
 
-import resourceserver.model.dpop.{DpopNonce, ProofProblem}
-import resourceserver.model.token.TokenProblem
+import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.Scope
 
 /**
-  * Why a request is refused. The problem inside is for the logs: the caller is only told which kind
+  * Why a request is refused. The error inside is for the logs: the caller is only told which kind
   * of thing was wrong. What it is told is in `http/error/ApiError`.
   */
 enum AuthError derives CanEqual {
@@ -20,9 +19,9 @@ enum AuthError derives CanEqual {
     */
   case InvalidRequest
 
-  case InvalidToken(problem: TokenProblem)
+  case InvalidToken(error: AccessTokenError)
 
-  case InvalidProof(problem: ProofProblem)
+  case InvalidProof(error: DpopProofError)
 
   /**
     * The proof is right, but has no nonce of ours, or one that is too old. The client makes another

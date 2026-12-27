@@ -92,16 +92,16 @@ final class AuthMiddleware(
     nonce.fold(response)(value => response.addHeader("DPoP-Nonce", value: String))
 
   /**
-    * The problem goes to the logs only. It names claims, but never a value of the token or proof.
+    * The error goes to the logs only. It names claims, but never a value of the token or proof.
     */
   private def log(request: Request, error: AuthError): UIO[Unit] = {
     val message = error match {
       // Part of the normal start of a client
-      case AuthError.NonceNeeded(_)        => ZIO.logDebug("Nonce sent")
-      case AuthError.InvalidToken(problem) =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> problem)
-      case AuthError.InvalidProof(problem) =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> problem)
+      case AuthError.NonceNeeded(_)           => ZIO.logDebug("Nonce sent")
+      case AuthError.InvalidToken(tokenError) =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> tokenError)
+      case AuthError.InvalidProof(proofError) =>
+        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> proofError)
       case AuthError.NoCredentials =>
         ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "NoCredentials")
       case AuthError.InvalidRequest =>

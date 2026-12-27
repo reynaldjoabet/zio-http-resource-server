@@ -6,10 +6,8 @@ import zio.test.*
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.dpop.*
 import resourceserver.model.{Scope, ScopeToken, VerifiedRequest}
-import resourceserver.model.dpop.*
-import resourceserver.model.error.AuthError
+import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.introspection.IntrospectionResponse
-import resourceserver.model.token.TokenProblem
 import resourceserver.repository.dpop.*
 import resourceserver.service.dpop.*
 import resourceserver.service.introspection.RevocationService
@@ -58,7 +56,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       val changed = token(claims = claims => cnf.fold(claims - "cnf")(claims.updated("cnf", _)))
       verify(List(s"DPoP $changed"), List(proof(changed))).either
         .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(TokenProblem.NotBoundToDpopKey)))
+          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)))
         )
     }
 
@@ -77,7 +75,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     refuses("another scheme", AuthError.NoCredentials)(List("Basic YTpi")),
     refuses(
       "a bound token that is sent as Bearer",
-      AuthError.InvalidToken(TokenProblem.SentAsBearer)
+      AuthError.InvalidToken(AccessTokenError.SentAsBearer)
     )(
       List(s"Bearer ${token()}")
     ),
@@ -101,7 +99,9 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         List(s"DPoP $valid"),
         List(proof(valid)),
         ask = ZIO.succeed(IntrospectionResponse(active = false))
-      ).either.map(found => assertTrue(found == Left(AuthError.InvalidToken(TokenProblem.Revoked))))
+      ).either.map(found =>
+        assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
+      )
     },
     test("refuses every token when the authorization server cannot be asked") {
       val valid = token()
@@ -124,7 +124,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     },
     test("refuses a request without a proof") {
       verify(List(s"DPoP ${token()}"), Nil).either
-        .map(found => assertTrue(found == Left(AuthError.InvalidProof(ProofProblem.Missing))))
+        .map(found => assertTrue(found == Left(AuthError.InvalidProof(DpopProofError.Missing))))
     },
     test("refuses a scope that the token does not have, or not completely") {
       val valid = token()

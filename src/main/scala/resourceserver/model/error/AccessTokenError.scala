@@ -1,9 +1,9 @@
-package resourceserver.model.token
+package resourceserver.model.error
 
 /**
   * What is wrong with an access token.
   */
-enum TokenProblem derives CanEqual {
+enum AccessTokenError derives CanEqual {
 
   /**
     * It was sent as `Bearer`. A token that is bound to a key must not be accepted that way (RFC

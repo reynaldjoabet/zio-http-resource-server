@@ -4,15 +4,9 @@ import zio.{IO, URLayer, ZIO, ZLayer}
 
 import resourceserver.model.{AuthScheme, Scope, VerifiedRequest}
 import resourceserver.model.dpop.TargetRequest
-import resourceserver.model.error.AuthError
+import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.JwkThumbprint
-import resourceserver.model.token.{
-  AccessToken,
-  AccessTokenClaims,
-  SenderConstraint,
-  Token68,
-  TokenProblem
-}
+import resourceserver.model.token.{AccessToken, AccessTokenClaims, SenderConstraint, Token68}
 import resourceserver.service.dpop.DpopProofVerifier
 import resourceserver.service.introspection.RevocationService
 import resourceserver.service.token.AccessTokenVerifier
@@ -99,7 +93,7 @@ object RequestVerifier {
                 .left
                 .map(_ => AuthError.InvalidRequest)
             case Right(scheme) if scheme.sameAs(AuthScheme.Bearer) =>
-              Left(AuthError.InvalidToken(TokenProblem.SentAsBearer))
+              Left(AuthError.InvalidToken(AccessTokenError.SentAsBearer))
             case Right(_) => Left(AuthError.NoCredentials)
           }
         case _ => Left(AuthError.InvalidRequest)
@@ -110,7 +104,7 @@ object RequestVerifier {
         case Some(SenderConstraint.Dpop(key)) => Right(key)
         case None | Some(SenderConstraint.Certificate(_)) |
             Some(SenderConstraint.DpopAndCertificate(_, _)) | Some(SenderConstraint.Other) =>
-          Left(AuthError.InvalidToken(TokenProblem.NotBoundToDpopKey))
+          Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey))
       }
 
   }

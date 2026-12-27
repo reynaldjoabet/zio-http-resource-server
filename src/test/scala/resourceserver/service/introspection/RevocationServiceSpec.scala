@@ -6,9 +6,8 @@ import zio.test.*
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.model.{ClientId, HttpsUrl}
-import resourceserver.model.error.AuthError
+import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.{ClientSigningKey, IntrospectionResponse}
-import resourceserver.model.token.TokenProblem
 import resourceserver.testkit.TestCredentials.{accessToken, clientKey, valueOf}
 
 object RevocationServiceSpec extends ZIOSpecDefault {
@@ -33,7 +32,7 @@ object RevocationServiceSpec extends ZIOSpecDefault {
         _       <- service.check(token)
         _       <- TestClock.adjust(2.seconds)
         found   <- service.check(token).either
-      } yield assertTrue(found == Left(AuthError.InvalidToken(TokenProblem.Revoked)))
+      } yield assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
     },
     test("asks for every request when nothing is to be kept") {
       for {
