@@ -3,6 +3,7 @@ package resourceserver.repository.dpop
 import zio.*
 import zio.test.*
 
+import com.augustnagro.magnum.*
 import resourceserver.infra.CommonDatabase
 import resourceserver.model.database.PoolSize
 import resourceserver.model.dpop.ProofId
@@ -39,8 +40,10 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         used     <- connect(database)
         until    <- inAMinute
         _        <- used.useOnce(proof, until)
-        _        <- database.execute("UPDATE used_proof SET expires_at = now() - interval '1 second'")
-        found    <- ZIO.foreachPar(1 to 50)(_ => used.useOnce(proof, until))
+        _        <- database.transact(
+               sql"UPDATE used_proof SET expires_at = now() - interval '1 second'".update.run()
+             )
+        found <- ZIO.foreachPar(1 to 50)(_ => used.useOnce(proof, until))
       } yield assertTrue(found.count(identity) == 1)
     },
     test("keeps a proof a minute longer than it is valid, by the clock of the database") {
@@ -50,7 +53,12 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         until    <- inAMinute
         _        <- used.useOnce(proof, until)
         seconds  <-
-          database.number("SELECT extract(epoch FROM expires_at - now())::bigint FROM used_proof")
+          database.transact(
+            sql"SELECT extract(epoch FROM expires_at - now())::bigint FROM used_proof"
+              .query[Long]
+              .run()
+              .head
+          )
       } yield assertTrue(seconds >= 110L, seconds <= 120L)
     },
     test("deletes expired proofs in batches, and only those") {
@@ -59,12 +67,13 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         used     <- connect(database)
         until    <- inAMinute
         _        <-
-          database.execute(
-            "INSERT INTO used_proof SELECT sha256(n::text::bytea), now() - interval '1 second' FROM generate_series(1, 12000) n"
+          database.transact(
+            sql"INSERT INTO used_proof SELECT sha256(n::text::bytea), now() - interval '1 second' FROM generate_series(1, 12000) n".update
+              .run()
           )
         _       <- used.useOnce(proof, until)
         deleted <- used.deleteExpired
-        left    <- database.number("SELECT count(*) FROM used_proof")
+        left    <- database.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
         again   <- used.useOnce(proof, until)
       } yield assertTrue(deleted == 12000, left == 1L, !again)
     },
@@ -95,9 +104,10 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         _      <- used.useOnce(proof, until)
         locked <- Promise.make[Nothing, Unit]
         lock   <-
-          (locked.succeed(()) *> database.execute(
-            "BEGIN; LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(4); COMMIT"
-          )).fork
+          (locked.succeed(()) *> database.transact {
+            val _ = sql"LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE".update.run()
+            sql"SELECT pg_sleep(4)::text".query[String].run()
+          }).fork
         _             <- locked.await *> ZIO.sleep(500.millis)
         (time, found) <- used.useOnce(proof, until).either.timed
         _             <- lock.join

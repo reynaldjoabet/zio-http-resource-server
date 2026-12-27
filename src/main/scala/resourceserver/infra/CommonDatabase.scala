@@ -1,12 +1,13 @@
 package resourceserver.infra
 
-import java.sql.{Connection, SQLException}
+import java.sql.SQLException
 import java.util.concurrent.TimeoutException
-
-import scala.util.Using
 
 import zio.*
 
+import javax.sql.DataSource
+import com.augustnagro.magnum.magzio.TransactorZIO
+import com.augustnagro.magnum.DbCon
 import resourceserver.config.database.DatabaseConfig
 import resourceserver.model.database.DatabaseTls
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
@@ -18,16 +19,14 @@ import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
   * and PostgreSQL ends the statement at the same limit (`statement_timeout`), which gives the
   * connection back. Callers without a connection wait as fibers and not on blocked threads.
   */
-final class CommonDatabase private (dataSource: HikariDataSource, permits: Semaphore) {
+final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphore) {
 
   /**
     * Each statement of the work is committed on its own.
     */
-  def run[A](work: Connection => A): Task[A] =
+  def connect[A](work: DbCon ?=> A): Task[A] =
     permits
-      .withPermit(
-        ZIO.attemptBlocking(Using.resource(dataSource.getConnection)(work))
-      )
+      .withPermit(transactor.connect(work))
       .disconnect
       .timeoutFail(TimeoutException("The database did not answer in time"))(
         CommonDatabase.CallTimeout
@@ -50,8 +49,9 @@ object CommonDatabase {
                         .attemptBlocking(HikariDataSource(settings(config)))
                         .retry(CommonRetry.untilUp.whileInput[Throwable](isUnreachable))
                     )
-      permits <- Semaphore.make(config.poolSize.toLong)
-    } yield new CommonDatabase(dataSource, permits)
+      transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
+      permits    <- Semaphore.make(config.poolSize.toLong)
+    } yield new CommonDatabase(transactor.get, permits)
 
   private def settings(config: DatabaseConfig): HikariConfig = {
     val hikari = HikariConfig()

@@ -6,8 +6,11 @@ import java.util.UUID
 
 import scala.util.Using
 
-import zio.{Config, Scope, UIO, URIO, ZIO}
+import zio.{Config, Scope, UIO, URIO, ZIO, ZLayer}
 
+import javax.sql.DataSource
+import com.augustnagro.magnum.magzio.TransactorZIO
+import com.augustnagro.magnum.DbTx
 import resourceserver.config.database.*
 import resourceserver.model.*
 import resourceserver.model.database.*
@@ -21,21 +24,11 @@ import org.testcontainers.utility.DockerImageName
   */
 final class TestDatabase private (val config: DatabaseConfig) {
 
-  def execute(sql: String): UIO[Unit] =
-    ZIO.succeedBlocking(TestDatabase.execute(config.name, sql))
-
-  /**
-    * The number in the first column of the first row.
-    */
-  def number(sql: String): UIO[Long] = ZIO.succeedBlocking(
-    Using.resource(TestDatabase.source(config.name).getConnection) { connection =>
-      Using.resource(connection.createStatement()) { statement =>
-        val rows = statement.executeQuery(sql)
-        val _    = rows.next()
-        rows.getLong(1)
-      }
-    }
-  )
+  def transact[A](work: DbTx ?=> A): UIO[A] =
+    ZIO
+      .serviceWithZIO[TransactorZIO](_.transact(work))
+      .provide(ZLayer.succeed[DataSource](TestDatabase.source(config.name)), TransactorZIO.layer)
+      .orDie
 
 }
 
@@ -114,6 +107,9 @@ object TestDatabase {
     source
   }
 
+  /**
+    * With JDBC, for the text of the migration and for statements that cannot run in a transaction.
+    */
   private def execute(database: String, sql: String): Unit =
     Using.resource(source(database).getConnection) { connection =>
       Using.resource(connection.createStatement()) { statement =>
