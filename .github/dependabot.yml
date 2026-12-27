@@ -1,0 +1,8 @@
+# New major versions of the actions. It does not read build.sbt: the libraries are updated by hand, and
+# dependency-graph.yml makes GitHub warn about those with known vulnerabilities
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
