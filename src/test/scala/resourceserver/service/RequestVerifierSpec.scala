@@ -35,7 +35,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
                    DpopProofVerifier(DpopProofConfig(), nonceService, used),
                    revocation
                  )
-      verified <- verifier.verify(authorization, proofs, target, required)
+      verified <- verifier.verify(authorization, proofs, request, required)
     } yield verified)
 
   private def refuses(

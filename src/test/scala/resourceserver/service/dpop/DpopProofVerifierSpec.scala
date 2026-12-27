@@ -6,7 +6,7 @@ import zio.*
 import zio.test.*
 
 import resourceserver.config.dpop.DpopProofConfig
-import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, TargetRequest}
+import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.jose.JwkThumbprint
 import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
@@ -27,9 +27,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
 
   private def verify(
       proofs: List[String],
-      target: TargetRequest = target
+      request: ReceivedRequest = request
   ): IO[AuthError, Option[DpopNonce]] =
-    verifier.flatMap(_.verify(proofs, target, accessToken(valid), bound))
+    verifier.flatMap(_.verify(proofs, request, accessToken(valid), bound))
 
   private def refuses(name: String, error: DpopProofError)(proofs: => List[String]) =
     test(s"refuses $name") {
@@ -62,14 +62,14 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           verifier
             .verify(
               List(example),
-              TargetRequest(HttpMethod("GET"), HttpTargetUri("https://resource.example.org/x")),
+              ReceivedRequest(HttpMethod("GET"), HttpTargetUri("https://resource.example.org/x")),
               sent,
               key
             )
             .either
         // The nonce is checked after everything else
         right <- verifier
-                   .verify(List(example), TargetRequest(HttpMethod("GET"), uri), sent, key)
+                   .verify(List(example), ReceivedRequest(HttpMethod("GET"), uri), sent, key)
                    .either
       } yield assertTrue(
         found == Left(AuthError.InvalidProof(DpopProofError.OtherUri)),
@@ -89,7 +89,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
                 sign = sign
               )
             ),
-            target,
+            request,
             accessToken(valid),
             JwkThumbprint.assume(thumbprint(jwk))
           )
@@ -198,7 +198,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     test("refuses a proof that was used, until the last moment at which it is valid") {
       for {
         verifier <- verifier
-        once      = verifier.verify(List(proof(valid)), target, accessToken(valid), bound)
+        once      = verifier.verify(List(proof(valid)), request, accessToken(valid), bound)
         _        <- once
         again    <- once.either
         _        <- TestClock.setTime(now.plusSeconds(60))
@@ -217,16 +217,16 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         verifier <- verifier
         send      = (claims: Map[String, String] => Map[String, String]) =>
                  verifier
-                   .verify(List(proof(valid, claims = claims)), target, accessToken(valid), bound)
+                   .verify(List(proof(valid, claims = claims)), request, accessToken(valid), bound)
                    .either
-        none  <- send(_ - "nonce")
-        other <- send(_.updated("nonce", s"\"$foreign\""))
-        fresh  = none match {
-                  case Left(AuthError.NonceNeeded(nonce)) => nonce
-                  case _                                  => ""
-                }
+        none      <- send(_ - "nonce")
+        other     <- send(_.updated("nonce", s"\"$foreign\""))
+        freshNonce = none match {
+                       case Left(AuthError.NonceNeeded(nonce)) => nonce
+                       case _                                  => ""
+                     }
         // With the same jti, which was not used up
-        again <- send(_.updated("nonce", s"\"$fresh\""))
+        again <- send(_.updated("nonce", s"\"$freshNonce\""))
       } yield assertTrue(isNonceNeeded(none), isNonceNeeded(other), again == Right(None))
     },
     test("gives a new nonce with the answer when the client's is getting old") {
@@ -241,12 +241,12 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         refused  <- verifier
                      .verify(
                        List(proof(valid, claims = _.updated("htm", "\"POST\""))),
-                       target,
+                       request,
                        accessToken(valid),
                        bound
                      )
                      .either
-        _ <- verifier.verify(List(proof(valid)), target, accessToken(valid), bound)
+        _ <- verifier.verify(List(proof(valid)), request, accessToken(valid), bound)
       } yield assertTrue(refused.isLeft)
     },
     test("of many requests with the same proof at once, one is accepted") {
@@ -254,7 +254,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         verifier <- verifier
         sent      = proof(valid)
         found    <- ZIO.foreachPar(1 to 200)(_ =>
-                   verifier.verify(List(sent), target, accessToken(valid), bound).either
+                   verifier.verify(List(sent), request, accessToken(valid), bound).either
                  )
       } yield assertTrue(found.count(_.isRight) == 1)
     },
@@ -262,7 +262,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       val down: UsedProofRepository = (_, _) => ZIO.fail(AuthError.Unavailable("used proofs"))
       TestClock.setTime(now) *>
         DpopProofVerifier(DpopProofConfig(), nonceService, down)
-          .verify(List(proof(valid)), target, accessToken(valid), bound)
+          .verify(List(proof(valid)), request, accessToken(valid), bound)
           .either
           .map(found => assertTrue(found == Left(AuthError.Unavailable("used proofs"))))
     }

@@ -16,7 +16,7 @@ import resourceserver.model.dpop.{
   DpopProofClaims,
   HttpTargetUri,
   ProofId,
-  TargetRequest
+  ReceivedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.jose.{JwkThumbprint, JwtType, SignedMessage}
@@ -40,7 +40,7 @@ trait DpopProofVerifier {
     */
   def verify(
       proofHeaders: List[String],
-      target: TargetRequest,
+      request: ReceivedRequest,
       token: AccessToken,
       boundTo: JwkThumbprint
   ): IO[AuthError, Option[DpopNonce]]
@@ -68,18 +68,18 @@ object DpopProofVerifier {
 
     def verify(
         proofHeaders: List[String],
-        target: TargetRequest,
+        request: ReceivedRequest,
         token: AccessToken,
         boundTo: JwkThumbprint
     ): IO[AuthError, Option[DpopNonce]] =
       for {
         now       <- Clock.instant
-        claims    <- ZIO.fromEither(check(proofHeaders, target, token, boundTo, now))
+        claims    <- ZIO.fromEither(check(proofHeaders, request, token, boundTo, now))
         nextNonce <- nonceService.check(claims.nonce).flatMap {
                        case DpopNonceService.CheckResult.Accepted(nextNonce) =>
                          ZIO.succeed(nextNonce)
-                       case DpopNonceService.CheckResult.Refused(fresh) =>
-                         ZIO.fail(AuthError.NonceNeeded(fresh))
+                       case DpopNonceService.CheckResult.Refused(freshNonce) =>
+                         ZIO.fail(AuthError.NonceNeeded(freshNonce))
                      }
         // Last, so that a proof that is refused does not use up its `jti`
         isFirstUse <- usedProofs.useOnce(ProofId(boundTo, claims.jti), until = lastMoment(claims))
@@ -88,7 +88,7 @@ object DpopProofVerifier {
 
     private def check(
         proofHeaders: List[String],
-        target: TargetRequest,
+        request: ReceivedRequest,
         token: AccessToken,
         boundTo: JwkThumbprint,
         now: Instant
@@ -111,8 +111,8 @@ object DpopProofVerifier {
             .left
             .map(text => invalid(DpopProofError.InvalidClaims(text)))
         _ <- require(claims.ath.contains(hash(token)), DpopProofError.OtherToken)
-        _ <- require(claims.htm == target.method, DpopProofError.OtherMethod)
-        _ <- require(isSameUri(claims.htu, target.uri), DpopProofError.OtherUri)
+        _ <- require(claims.htm == request.method, DpopProofError.OtherMethod)
+        _ <- require(isSameUri(claims.htu, request.uri), DpopProofError.OtherUri)
         _ <- require(!now.isAfter(lastMoment(claims)), DpopProofError.TooOld)
         _ <- require(
                !claims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),

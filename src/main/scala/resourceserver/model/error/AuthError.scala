@@ -27,7 +27,7 @@ enum AuthError derives CanEqual {
     * The proof is right, but has no nonce of ours, or one that is too old. The client makes another
     * proof with the fresh one, which goes in the `DPoP-Nonce` header (RFC 9449 section 9).
     */
-  case NonceNeeded(fresh: DpopNonce)
+  case NonceNeeded(freshNonce: DpopNonce)
 
   /**
     * The token is valid, but does not have all of this scope.

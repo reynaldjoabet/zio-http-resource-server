@@ -15,7 +15,13 @@ import com.nimbusds.jose.jwk.gen.{ECKeyGenerator, RSAKeyGenerator}
 import com.nimbusds.jose.util.Base64URL
 import resourceserver.config.dpop.DpopNonceConfig
 import resourceserver.model.*
-import resourceserver.model.dpop.{DpopNonce, DpopNonceKey, HttpMethod, HttpTargetUri, TargetRequest}
+import resourceserver.model.dpop.{
+  DpopNonce,
+  DpopNonceKey,
+  HttpMethod,
+  HttpTargetUri,
+  ReceivedRequest
+}
 import resourceserver.model.jose.AudienceMember
 import resourceserver.model.token.*
 import resourceserver.service.dpop.DpopNonceService
@@ -31,8 +37,8 @@ object TestCredentials {
   val config: AccessTokenConfig =
     AccessTokenConfig(Issuer("https://as.example"), AudienceMember("https://api.example"))
 
-  val target: TargetRequest =
-    TargetRequest(HttpMethod("GET"), HttpTargetUri("https://api.example/accounts"))
+  val request: ReceivedRequest =
+    ReceivedRequest(HttpMethod("GET"), HttpTargetUri("https://api.example/accounts"))
 
   def valueOf[A](result: Either[String, A]): A =
     result.fold(message => throw AssertionError(message), identity)

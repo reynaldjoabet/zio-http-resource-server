@@ -3,7 +3,7 @@ package resourceserver.service
 import zio.{IO, URLayer, ZIO, ZLayer}
 
 import resourceserver.model.{AuthScheme, Scope, VerifiedRequest}
-import resourceserver.model.dpop.TargetRequest
+import resourceserver.model.dpop.ReceivedRequest
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.JwkThumbprint
 import resourceserver.model.token.{AccessToken, AccessTokenClaims, SenderConstraint, Token68}
@@ -33,7 +33,7 @@ trait RequestVerifier {
   def verify(
       authorizationHeaders: List[String],
       proofHeaders: List[String],
-      target: TargetRequest,
+      request: ReceivedRequest,
       requiredScope: Option[Scope]
   ): IO[AuthError, VerifiedRequest]
 
@@ -61,14 +61,14 @@ object RequestVerifier {
     def verify(
         authorizationHeaders: List[String],
         proofHeaders: List[String],
-        target: TargetRequest,
+        request: ReceivedRequest,
         requiredScope: Option[Scope]
     ): IO[AuthError, VerifiedRequest] =
       for {
         token     <- ZIO.fromEither(accessToken(authorizationHeaders))
         claims    <- tokenVerifier.verify(token)
         key       <- ZIO.fromEither(boundKey(claims))
-        nextNonce <- proofVerifier.verify(proofHeaders, target, token, key)
+        nextNonce <- proofVerifier.verify(proofHeaders, request, token, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
         _ <- revocationService.check(token)
         _ <- ZIO.foreachDiscard(requiredScope)(scope =>

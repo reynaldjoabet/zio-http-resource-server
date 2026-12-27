@@ -56,15 +56,15 @@ object DpopNonceServiceSpec extends ZIOSpecDefault {
     test("accepts a nonce of the previous key, and makes new ones with the new key") {
       val changed = DpopNonceService(DpopNonceConfig(nonceKey(), previousKey = Some(key)))
       for {
-        _     <- TestClock.setTime(now)
-        old   <- changed.check(Some(DpopNonceService.createAt(key, now)))
-        fresh <- changed.check(None).map {
-                   case CheckResult.Refused(nonce) => Some(nonce)
-                   case CheckResult.Accepted(next) => next
-                 }
-        found <- service.check(fresh)
-        again <- changed.check(fresh)
-      } yield assertTrue(!isRefused(old), fresh.isDefined, isRefused(found), !isRefused(again))
+        _          <- TestClock.setTime(now)
+        old        <- changed.check(Some(DpopNonceService.createAt(key, now)))
+        freshNonce <- changed.check(None).map {
+                        case CheckResult.Refused(nonce) => Some(nonce)
+                        case CheckResult.Accepted(next) => next
+                      }
+        found <- service.check(freshNonce)
+        again <- changed.check(freshNonce)
+      } yield assertTrue(!isRefused(old), freshNonce.isDefined, isRefused(found), !isRefused(again))
     },
     test("refuses no nonce, another text and one with any byte changed") {
       val bytes   = Base64.getUrlDecoder.decode(DpopNonceService.createAt(key, now))
@@ -85,8 +85,8 @@ object DpopNonceServiceSpec extends ZIOSpecDefault {
         _     <- TestClock.setTime(now)
         found <- service.check(None)
         again <- found match {
-                   case CheckResult.Refused(fresh) => service.check(Some(fresh))
-                   case other                      => zio.ZIO.succeed(other)
+                   case CheckResult.Refused(freshNonce) => service.check(Some(freshNonce))
+                   case other                           => zio.ZIO.succeed(other)
                  }
       } yield assertTrue(isRefused(found), again == CheckResult.Accepted(None))
     },

@@ -6,7 +6,7 @@ import zio.http.{Handler, HandlerAspect, Header, Request, Response}
 import resourceserver.http.error.ApiError
 import resourceserver.infra.LogContext
 import resourceserver.model.{HttpsUrl, PublicUrl, Scope as OAuthScope, VerifiedRequest}
-import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, TargetRequest}
+import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.AuthError
 import resourceserver.model.token.AccessTokenClaims
 import resourceserver.service.RequestVerifier
@@ -50,11 +50,11 @@ final class AuthMiddleware(
 
   private def verify(request: Request, scope: OAuthScope): IO[AuthError, VerifiedRequest] =
     for {
-      target <- ZIO.fromEither(targetOf(request)).orElseFail(AuthError.InvalidRequest)
-      found  <- requestVerifier.verify(
+      received <- ZIO.fromEither(readRequest(request)).orElseFail(AuthError.InvalidRequest)
+      found    <- requestVerifier.verify(
                  headerValues(request, "Authorization"),
                  headerValues(request, "DPoP"),
-                 target,
+                 received,
                  Some(scope)
                )
     } yield found
@@ -65,16 +65,16 @@ final class AuthMiddleware(
   private def headerValues(request: Request, name: String): List[String] =
     request.headers.rawHeaders(name).toList
 
-  private def targetOf(request: Request): Either[String, TargetRequest] =
+  private def readRequest(request: Request): Either[String, ReceivedRequest] =
     for {
       method <- HttpMethod.either(request.method.name)
       uri    <- HttpTargetUri.either(s"$publicUrl${AuthMiddleware.path(request)}")
-    } yield TargetRequest(method, uri)
+    } yield ReceivedRequest(method, uri)
 
   private def refuse(request: Request, error: AuthError): IO[Response, Nothing] = {
     val nonce = error match {
-      case AuthError.NonceNeeded(fresh) => Some(fresh)
-      case _                            => None
+      case AuthError.NonceNeeded(freshNonce) => Some(freshNonce)
+      case _                                 => None
     }
     val response = ApiError.Refused(error).response
     val answer   = ApiError

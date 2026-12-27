@@ -43,7 +43,7 @@ object DpopNonceService {
     /**
       * There was none, or it is not ours or too old.
       */
-    case Refused(fresh: DpopNonce)
+    case Refused(freshNonce: DpopNonce)
 
   }
 
