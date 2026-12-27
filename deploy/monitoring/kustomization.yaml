@@ -1,0 +1,10 @@
+# For the Prometheus Operator, which has to be in the cluster already. If your Prometheus only looks at objects with a
+# certain label (often `release: <name>`), add it here under `labels`.
+#
+#   kubectl apply -k deploy/monitoring
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: resource-server
+resources:
+  - podmonitor.yaml
+  - prometheusrule.yaml

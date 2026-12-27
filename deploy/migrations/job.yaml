@@ -1,0 +1,90 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: resource-server-migrations
+  namespace: resource-server
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: resource-server
+        app.kubernetes.io/component: migrations
+    spec:
+      restartPolicy: Never
+      serviceAccountName: default
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        # The migrations of exactly the version that will run
+        - name: copy-migrations
+          image: resource-server # set in ../image
+          command: ["cp", "-r", "/opt/docker/migrations/.", "/sql/"]
+          resources: &resources
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              memory: 384Mi
+          securityContext: &security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+      containers:
+        - name: flyway
+          image: flyway/flyway:13.15.0-alpine@sha256:56ecd1448d433845255ef64c7f467bc549c6ede036dcdd25761e8b1f6598662d
+          args: ["migrate"]
+          env:
+            # The certificate of the database is checked, with the authorities that Java trusts
+            - name: FLYWAY_URL
+              value: "jdbc:postgresql://db.internal.example.com:5432/resource_server?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory"
+            # The owner of the tables, and not the user of the API
+            - name: FLYWAY_USER
+              value: resource_server_owner
+            - name: FLYWAY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: resource-server-migrations
+                  key: database-password
+            - name: FLYWAY_LOCATIONS
+              value: filesystem:/sql,filesystem:/callbacks
+            - name: FLYWAY_CONNECT_RETRIES
+              value: "5"
+            - name: FLYWAY_PLACEHOLDERS_API_USER
+              value: resource_server
+            - name: REDGATE_DISABLE_TELEMETRY
+              value: "true"
+          resources: *resources
+          securityContext: *security
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+            - name: callbacks
+              mountPath: /callbacks
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: sql
+          emptyDir:
+            sizeLimit: 8Mi
+        - name: callbacks
+          configMap:
+            name: resource-server-migrations
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

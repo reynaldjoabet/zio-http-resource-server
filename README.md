@@ -104,12 +104,11 @@ then the old one removed.
 - The certificates of the authorization server and the database must be trusted by the JVM. For a
   private authority, use `-Djavax.net.ssl.trustStore`.
 - ES256 and PS256 signatures are checked by Amazon's native crypto library. Its jar holds the library
-  of one platform, and `project/Dependencies.scala` takes that of the computer that builds: build on
-  the platform that the server runs on. The library is unpacked into the temporary folder, which must
-  be writable. If it cannot be loaded, the server logs a warning and uses Java's own crypto, which is
-  slower. That is always so on Alpine, where loading it would end the JVM: use an image with glibc,
-  such as `eclipse-temurin:25-jre-noble`.
-- Start Java with `--enable-native-access=ALL-UNNAMED`. Without it, Java 25 logs a warning about that
+  of one platform: that of the computer that builds and, on a Mac, also that of Linux on the same
+  processor, for the image. The library is unpacked into the temporary folder, which must be writable.
+  If it cannot be loaded, the server logs a warning and uses Java's own crypto, which is slower. That
+  is always so on Alpine, where loading it would end the JVM.
+- The image starts Java with `--enable-native-access=ALL-UNNAMED`. Without it, Java 25 logs a warning about that
   library, and a later version will refuse to load it.
 - The proxy should also limit how many requests each client can send. The server only limits all
   requests together (`MAX_CONCURRENT_REQUESTS`), so a single client can take every place.
@@ -120,6 +119,66 @@ then the old one removed.
   old. Synchronous replication prevents that.
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
+
+### Kubernetes
+
+`deploy` has everything for a cluster with a shared [Envoy Gateway](https://gateway.envoyproxy.io).
+
+| Folder | What is in it |
+|---|---|
+| `deploy` | The API and its route: 3 Pods, a limit for each client address, `/health` hidden from outside |
+| `deploy/image` | Which version runs. The API and the migrations both use it |
+| `deploy/migrations` | A job that brings the tables up to date, with a database user of its own |
+| `deploy/database` | `setup.sql` makes the database and its two users |
+| `deploy/monitoring` | For the Prometheus Operator: where the metrics are, and alerts |
+| `deploy/platform` | The shared gateway. Once for each cluster, for all apps |
+
+Change these before the first time:
+
+1. The host: `api.example.com` in `deploy/httproute.yaml`, and `PUBLIC_URL` and `AUDIENCE` in
+   `deploy/base/deployment.yaml`.
+2. The addresses of the authorization server and the database in `deploy/base/deployment.yaml`, and that
+   of the database in `deploy/migrations/job.yaml` too.
+3. The image in `deploy/image/kustomization.yaml`. A tag such as `v1.2.0` makes GitHub build and publish
+   one (`.github/workflows/image.yml`), and the summary of that run has its digest. If the registry is
+   private, the Pods need an `imagePullSecret`.
+4. `numTrustedHops` in `deploy/platform/clienttraffic.yaml`: how many proxies are in front of Envoy. Too
+   high, and clients can choose the address that their limit counts for.
+5. The namespace of your Prometheus, if it is not `monitoring`, in `deploy/base/networkpolicy.yaml`.
+
+Then once, in this order. The gateway also needs the secret `wildcard-example-com` with the TLS
+certificate, in the namespace `infra`:
+
+```
+kubectl apply -k deploy/platform            # after installing Envoy Gateway, see its kustomization.yaml
+psql -h <database> -U postgres -f deploy/database/setup.sql
+kubectl apply -f deploy/base/namespace.yaml
+kubectl create secret generic resource-server -n resource-server \
+  --from-file=client-private-key=<file with the private JWK> \
+  --from-literal=dpop-nonce-key="$(openssl rand -base64 32)" \
+  --from-literal=database-password=<password of resource_server>
+kubectl create secret generic resource-server-migrations -n resource-server \
+  --from-literal=database-password=<password of resource_server_owner>
+kubectl apply -k deploy/monitoring          # with the Prometheus Operator
+```
+
+And for each version, after changing the image:
+
+```
+kubectl delete job resource-server-migrations -n resource-server --ignore-not-found
+kubectl apply -k deploy/migrations
+kubectl wait -n resource-server --for=condition=complete --timeout=5m job/resource-server-migrations
+kubectl apply -k deploy
+kubectl rollout status -n resource-server deployment/resource-server
+```
+
+- The image is for amd64. For other nodes, build it there and change the two `nodeSelector`s.
+- A changed secret is only read by new Pods: `kubectl rollout restart -n resource-server deployment/resource-server`.
+- For a private certificate authority, mount a trust store and name it in `JAVA_OPTS`
+  (`-Djavax.net.ssl.trustStore=...`), and for the job in `JAVA_ARGS`.
+- Between the gateway and the Pods requests are not encrypted. If others share the cluster's network, turn
+  on the encryption of your network plugin or use a service mesh.
+- Each Pod opens up to `DATABASE_POOL_SIZE` connections, and `setup.sql` allows 48 together.
 
 ## Metrics
 
@@ -137,15 +196,8 @@ tokens, and nothing that a client sent. They can still be read while the server 
 | `database_connections_active`, `_max` | | Use of the connection pool. Only with PostgreSQL |
 | `jvm_*`, `process_*` | | Memory, garbage collection, threads and open files |
 
-Alerts to start with. The limits are not measured, so adjust them to your traffic:
-
-| Alert | Expression |
-|---|---|
-| Requests cannot be decided | `sum by (problem) (rate(requests_refused_total{error="Unavailable"}[5m])) > 0` |
-| The server is too busy | `rate(requests_refused_total{error=~"Busy\|TookTooLong"}[5m]) > 0` |
-| A mistake of ours | `rate(requests_refused_total{error="Internal"}[5m]) > 0` |
-| Proofs are used twice, maybe stolen | `rate(requests_refused_total{problem="AlreadyUsed"}[5m]) > 0.1` |
-| The signing keys are getting old. They are loaded every 5 minutes, and after an hour every request is refused | `time() - signing_keys_loaded_timestamp_seconds > 900` |
+Alerts to start with are in `deploy/monitoring/prometheusrule.yaml`. Their limits are not measured, so
+adjust them to your traffic.
 
 The slowest 1% of the requests of each route:
 `histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))`.
@@ -155,6 +207,7 @@ The slowest 1% of the requests of each route:
 ```
 sbt --client test
 sbt --client run
+sbt --client Docker/publishLocal   # the image zio-http-resource-server
 ```
 
 The tests need Docker, for PostgreSQL.

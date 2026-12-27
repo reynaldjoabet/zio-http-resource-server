@@ -1,0 +1,10 @@
+# The one place that says which version runs. The API and the migrations both use it, so they always fit together.
+#
+# Use the digest of the image: unlike a tag, it can never mean another image tomorrow.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+images:
+  - name: resource-server
+    newName: registry.example.com/zio-http-resource-server
+    newTag: 0.1.0
+    # digest: sha256:...

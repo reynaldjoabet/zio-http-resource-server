@@ -1,0 +1,14 @@
+# Emptying a node or upgrading the cluster takes at most one Pod at a time.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: resource-server
+  namespace: resource-server
+spec:
+  maxUnavailable: 1
+  # A Pod that is not ready must not stop a node from being emptied
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: resource-server
+      app.kubernetes.io/component: api

@@ -1,0 +1,39 @@
+# api.example.com -> the API, on the shared Gateway, where TLS ends.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: resource-server
+  namespace: resource-server
+spec:
+  parentRefs:
+    - name: public
+      namespace: infra
+      sectionName: https # HTTPS only; the platform's to-https route has port 80
+  hostnames:
+    - api.example.com
+  rules:
+    # The health routes are for the cluster only. The Gateway API cannot refuse a request, so it gets a path that the
+    # server answers with 404
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /health
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplaceFullPath
+              replaceFullPath: /not-found
+      backendRefs:
+        - name: resource-server
+          port: 80
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      # Longer than the server's own 10 seconds, so that its answer comes first. This one is for a Pod that hangs
+      timeouts:
+        request: 15s
+      backendRefs:
+        - name: resource-server
+          port: 80

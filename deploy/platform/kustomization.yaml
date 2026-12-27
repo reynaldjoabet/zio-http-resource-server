@@ -1,0 +1,12 @@
+# The shared part: one Gateway for all apps, and how its proxies run. Once for each cluster. It has the same names as
+# moneystack's deploy/platform, so in a cluster that has that one, compare the two and keep only one.
+#
+#   helm install eg oci://docker.io/envoyproxy/gateway-helm --version v1.10.1 \
+#     -n envoy-gateway-system --create-namespace
+#   kubectl apply -k deploy/platform
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - gateway.yaml
+  - envoyproxy.yaml
+  - clienttraffic.yaml

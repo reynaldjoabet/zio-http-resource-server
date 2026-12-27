@@ -55,16 +55,19 @@ object Dependencies {
   // Reads signed JWTs and keys, and checks PS256 and ES256 signatures. Security relevant: keep it up to date
   lazy val nimbusJoseJwt = "com.nimbusds" % "nimbus-jose-jwt" % Version.nimbus
 
-  // Checks ES256 and PS256 signatures in native code. Security relevant: keep it up to date. The jar holds the library
-  // of one platform, that of the computer that builds
+  // Checks ES256 and PS256 signatures in native code. Security relevant: keep it up to date. A jar holds the library
+  // of one platform. On a Mac there are two: its own for the tests, and that of Linux for the Docker image, which has
+  // the same processor
   lazy val nativeCrypto = {
-    val platform = (sys.props("os.name"), sys.props("os.arch")) match {
-      case (os, "aarch64") if os.startsWith("Mac") => "osx-aarch_64"
-      case (_, "aarch64")                          => "linux-aarch_64"
-      case _                                       => "linux-x86_64"
+    val platforms = (sys.props("os.name"), sys.props("os.arch")) match {
+      case (os, "aarch64") if os.startsWith("Mac") => Seq("osx-aarch_64", "linux-aarch_64")
+      case (_, "aarch64")                          => Seq("linux-aarch_64")
+      case _                                       => Seq("linux-x86_64")
     }
-    ("software.amazon.cryptools" % "AmazonCorrettoCryptoProvider" % Version.accp).classifier(
-      platform
+    platforms.map(platform =>
+      ("software.amazon.cryptools" % "AmazonCorrettoCryptoProvider" % Version.accp).classifier(
+        platform
+      )
     )
   }
 

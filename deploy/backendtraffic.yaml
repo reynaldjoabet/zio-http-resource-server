@@ -1,0 +1,56 @@
+# How Envoy calls the Pods, and how much a single client can ask for.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: resource-server
+  namespace: resource-server
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: resource-server
+  # For each client address. The server itself only limits all requests together, so without this one client could take
+  # every place. Each Envoy replica counts on its own, so the real limit is this times the replicas. It needs the real
+  # addresses of the clients: see clientIPDetection in platform/clienttraffic.yaml. A starting value, not measured
+  rateLimit:
+    local:
+      rules:
+        - clientSelectors:
+            - sourceCIDR:
+                type: Distinct
+                value: 0.0.0.0/0
+          limit:
+            requests: 50
+            unit: Second
+        - clientSelectors:
+            - sourceCIDR:
+                type: Distinct
+                value: ::/0
+          limit:
+            requests: 50
+            unit: Second
+  # Only what never reached the server. A request that did has used its DPoP proof, so a second try is always refused
+  retry:
+    numRetries: 2
+    retryOn:
+      triggers: [connect-failure, refused-stream]
+    perRetry:
+      backOff:
+        baseInterval: 100ms
+        maxInterval: 1s
+  # A Pod that cannot be connected to gets no requests for a while. Its answers do not count: 503 means that it is busy,
+  # or that the authorization server or the database is down, which is the same for every Pod
+  healthCheck:
+    passive:
+      splitExternalLocalOriginErrors: true
+      consecutiveLocalOriginFailures: 5
+      consecutive5XxErrors: 0
+      consecutiveGatewayErrors: 0
+      interval: 10s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+  # Beyond this Envoy answers 503 at once
+  circuitBreaker:
+    maxConnections: 1024
+    maxPendingRequests: 256
+    maxParallelRequests: 1024
