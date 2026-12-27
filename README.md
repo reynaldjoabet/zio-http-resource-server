@@ -29,13 +29,126 @@ val routes: ApiRoutes = authMiddleware.protect(Scope(ScopeToken("accounts:read")
 The server only takes `ApiRoutes`, so a route without `protect` does not compile. For one that needs no
 token, write `ApiRoutes.public(Routes(...))` and say why.
 
-`protect` checks who sends the request and the scope. Whether an account belongs to that user is for the
-route to check, and so is what `authorization_details` in the token allows, if your authorization server
-uses it.
+`protect` checks who sends the request and the scope. It does not check whose data is asked for: each route
+does that itself, see [Whose data is it](#whose-data-is-it).
 
 `ProfileRoutes` (`GET /me`) is a complete example. A new feature gets a folder with its name in each
 package that it needs, such as `http/accounts` for its routes, `service/accounts` and
 `model/accounts`. Add its routes and scopes in `ResourceServer`.
+
+### Whose data is it
+
+A token with `accounts:read` says that the caller may read accounts, not which ones. It is like the key card
+of a hotel: it proves that you are a guest, but something still has to check that it opens only your room.
+
+Say that Anna owns account 1 and Ben owns account 2. Anna's token is valid, with `sub` `anna` and the scope
+`accounts:read`:
+
+| Anna sends | `protect` | What has to happen |
+|---|---|---|
+| `GET /accounts/1` | Lets it through | She gets her account |
+| `GET /accounts/2` | Lets it through too | 404, because it is Ben's |
+
+She only changed the number in the address. Nothing is stolen or forged, so the checks of the token and the
+proof cannot stop her, and the compiler cannot know whose account it is.
+
+`accounts` is an example here and not in this project. Wrong, because it never looks at who is asking:
+
+```scala
+accounts.find(accountId) // SELECT id, balance FROM account WHERE id = ?
+```
+
+Right, because the user is part of the search:
+
+```scala
+ZIO.serviceWithZIO[AccessTokenClaims](claims =>
+  accounts.find(accountId, owner = claims.sub) // ... WHERE id = ? AND owner = ?
+)
+```
+
+The number of the account may come from the address: it only says what she wants. Who she is has to come from
+the token. The authorization server signed that, so she cannot change it, but she can type anything in the
+address and the body:
+
+```
+GET /accounts/2?owner=ben
+```
+
+```scala
+accounts.find(accountId, owner = ownerFromAddress) // wrong: finds Ben's account, because Anna typed "ben"
+accounts.find(accountId, owner = claims.sub)       // right: account 2 is not Anna's, so nothing is found
+```
+
+- The same goes for changes: `UPDATE` and `DELETE` need the owner in their `WHERE` too.
+- Answer 404 when no row is found, so that nobody learns which accounts exist.
+- Test it for each route with an id: Anna asks for Ben's account and gets 404.
+
+#### What you need besides `sub`
+
+`sub` says who is asking, but not which accounts they may use: only your own database knows that. How much it
+has to know depends on the case. Start with the first, and add the others only when you need them.
+
+**1. Each account has one owner.** `sub` and an `owner` column are enough, as above:
+
+| id | owner |
+|---|---|
+| 1 | anna |
+| 2 | ben |
+
+**2. Several people use one account.** Anna and Ben share account 3. The `owner` column holds only one name, so
+one of them would be refused. The names go in a table of their own, `account_access`, with a row for each
+person and what they may do:
+
+| account_id | user_id | can_view | can_pay |
+|---|---|---|---|
+| 1 | anna | yes | yes |
+| 2 | ben | yes | yes |
+| 3 | anna | yes | yes |
+| 3 | ben | yes | no |
+
+`sub` is still what you search with, but in this table:
+
+```sql
+SELECT a.id, a.balance
+FROM account a
+JOIN account_access x ON x.account_id = a.id
+WHERE a.id = ?       -- from the address: what she wants
+  AND x.user_id = ?  -- from the token: who she is
+  AND x.can_view     -- what she may do with it
+```
+
+**3. An app may see only some of a user's accounts.** Anna uses a budgeting app. Its token also has her
+`sub`, because it acts for her, and names the app in `client_id`. With only `sub` and the scope, the app could
+read all her accounts. If she allowed only account 1, the route has to find that choice in one of these:
+
+| Where | When |
+|---|---|
+| Your own database: a table with `sub`, `client_id` and the account | Your own system asks her which accounts to share. Works with every authorization server |
+| `authorization_details` in the token ([RFC 9396](https://www.rfc-editor.org/rfc/rfc9396), section 9.1) | The authorization server asks her, and supports it |
+| `authorization_details` in the answer of the introspection (section 9.2) | The same |
+
+It looks like this. Which fields it has, such as `accounts`, is up to you and your authorization server:
+
+```json
+"authorization_details": [{ "type": "account_information", "accounts": ["1"] }]
+```
+
+This server skips it in both places. To use it, add it to `AccessTokenClaims` or `IntrospectionResponse`, and
+check both in the route: Anna may use the account, and the app may see it. Keycloak 26.8.2 refuses it, so there
+it has to be your own database.
+
+If only your own apps use the API, and may see all that their user can see, you need none of this.
+
+Some other cases:
+
+| Case | What it also needs |
+|---|---|
+| Several ids in one request: a transfer from account 1 to 2 | A check for each id. Anna must be allowed to pay from account 1, but 2 may be somebody else's |
+| Support staff | A scope and routes of their own, and a record of who looked at what |
+| A program without a user | `sub` is then the program, so decide what each one may see |
+
+So the whole rule is: take who is asking from the token, and look up in your own database what they may do
+with exactly this item. If an app may see less than its user, look that up too.
 
 ## Where things are
 
@@ -127,6 +240,30 @@ then the old one removed.
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
 
+### Keycloak
+
+Tested with Keycloak 26.8.2. This server refuses the tokens that it makes by default, so set this:
+
+| Where | Setting | Without it |
+|---|---|---|
+| Realm | A client policy with the profile `fapi-2-dpop-security-profile`, for every client | Tokens are signed with RS256, which FAPI 2.0 does not allow: `AlgorithmNotAllowed` |
+| Each app | Attribute `access.token.header.type.rfc9068` = `true` | `typ` is `JWT` and not `at+jwt`: `WrongType` |
+| Each app | A mapper "Hardcoded claim": `client_id` with the id of this app, in the access token | The claim is missing from the tokens of users: `InvalidClaims` |
+| Each app | A mapper "Audience" with your `AUDIENCE` as custom audience | `WrongAudience` |
+| Each app | A mapper "Audience" with the client of this API (`CLIENT_ID`) as client audience | The introspection answers `active: false`: `Revoked` |
+| The client of this API | Login with a signed JWT, and the public key of `CLIENT_PRIVATE_KEY` | The introspection is refused: 503 |
+| Realm | A client scope for each scope of the routes, such as `profile:read` | 403 |
+
+A name such as `WrongType` is the `problem` in the log of this server. For a realm called `bank`:
+
+```
+ISSUER=https://auth.example.com/realms/bank
+JWKS_URI=https://auth.example.com/realms/bank/protocol/openid-connect/certs
+INTROSPECTION_URI=https://auth.example.com/realms/bank/protocol/openid-connect/token/introspect
+```
+
+`sub` is Keycloak's id of the user, not the user name, so store that id as the owner of the data.
+
 ### Image
 
 `Dockerfile` describes the image, and sbt builds it, because sbt has the jars:
@@ -217,9 +354,74 @@ kubectl rollout status -n resource-server deployment/resource-server
 - A changed secret is only read by new Pods: `kubectl rollout restart -n resource-server deployment/resource-server`.
 - For a private certificate authority, mount a trust store and name it in `JDK_JAVA_OPTIONS`
   (`-Djavax.net.ssl.trustStore=...`), and for the job in `JAVA_ARGS`.
-- Between the gateway and the Pods requests are not encrypted. If others share the cluster's network, turn
-  on the encryption of your network plugin or use a service mesh.
+- Between the gateway and the Pods requests are not encrypted: see [What is encrypted](#what-is-encrypted).
 - Each Pod opens up to `DATABASE_POOL_SIZE` connections, and `setup.sql` allows 48 together.
+
+### What is encrypted
+
+With the files in `deploy`, everything that leaves the cluster is encrypted. Inside it, 2 to 5 are not:
+
+```
+                                  ┌────────────────────────┐
+                                  │ Client                 │
+                                  └────────────────────────┘
+                                              │
+                                              │ 1  ENCRYPTED  TLS 1.2/1.3
+                                              ▼
+                                  ┌────────────────────────┐
+                                  │ Load balancer          │
+                                  │ passes TLS through     │
+                                  └────────────────────────┘
+                                              │
+                                              │ 1  the same TLS connection
+                                              ▼
+                                  ┌────────────────────────┐
+                                  │ Gateway                │
+                                  │ Envoy or HAProxy       │
+                                  │ TLS ends here          │
+                                  └────────────────────────┘
+                                              │
+                                              │ 2  PLAIN  HTTP, port 8080
+                                              ▼
+┌──────────────┐ 3  PLAIN  9464   ┌────────────────────────┐              ┌──────────────────┐
+│ Prometheus   │─────────────────►│ API Pod                │ 6 ENCRYPTED  │ Authorization    │
+└──────────────┘                  │                        │─────────────►│ server           │
+                                  │                        │              └──────────────────┘
+                                  │                        │
+┌──────────────┐ 4  PLAIN  8080   │                        │
+│ kubelet      │─────────────────►│                        │ 7 ENCRYPTED  ┌──────────────────┐
+│ same node    │                  │                        │─────────────►│ PostgreSQL       │
+└──────────────┘                  │                        │              └──────────────────┘
+                                  │                        │                        ▲
+┌──────────────┐ 5  PLAIN  53     │                        │      8 ENCRYPTED       │
+│ Cluster DNS  │◄─────────────────│                        │              ┌──────────────────┐
+└──────────────┘                  └────────────────────────┘              │ Migration job    │
+                                                                          └──────────────────┘
+```
+
+| | What it carries | Encrypted | Notes |
+|---|---|---|---|
+| 1 | Tokens, proofs, customer data | Yes | The load balancer must pass TLS through. Port 80 only redirects to HTTPS |
+| 2 | Tokens, proofs, customer data | **No** | Encrypt it if you do not fully trust the cluster's network |
+| 3 | Metrics, no tokens | No | The network policy lets in only the namespace of Prometheus |
+| 4 | Health checks, no secrets | No | Stays on one machine |
+| 5 | Names of hosts | No | 6, 7 and 8 check certificates, so a false answer cannot impersonate those servers |
+| 6 | Tokens to check, signing keys | Yes | The certificate is checked |
+| 7 | Used proofs, database password | Yes | The certificate is checked, unless `DATABASE_TLS` is `disabled` |
+| 8 | Tables, password of their owner | Yes | The certificate is checked |
+
+Someone who can read 2 sees customer data. A stolen token alone is of little use, because each new request
+needs a proof signed with the client's key. Someone who can also change the traffic could alter bodies and
+answers, which DPoP does not protect, or stop a request and send it once themselves. The network policy
+limits who may connect, but it encrypts nothing.
+
+To encrypt 2, use one of these:
+
+- **The encryption of your network plugin**, such as WireGuard in Cilium. A setting of the cluster, without a
+  change here. It covers traffic between machines, not between two Pods on the same one.
+- **A service mesh.** It also makes both sides prove who they are, but is one more system to run.
+- **TLS in the Pod.** The server cannot do this yet. It needs code, a certificate and its renewal, probes over
+  HTTPS, and settings in the gateway.
 
 ## Metrics
 
