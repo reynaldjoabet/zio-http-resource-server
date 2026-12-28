@@ -107,4 +107,16 @@ lazy val root = (project in file("."))
     Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )
 
+// Measures single steps of a request with JMH. Not part of the library: `sbt --client "bench/Jmh/run"`
+lazy val bench = (project in file("bench"))
+  // The test kit makes the tokens and proofs
+  .dependsOn(root % "compile->test")
+  .enablePlugins(JmhPlugin)
+  .settings(
+    name           := "zio-http-resource-server-bench",
+    publish / skip := true,
+    // The native crypto library, as in the server
+    Jmh / javaOptions += "--enable-native-access=ALL-UNNAMED"
+  )
+
 // See https://www.scala-sbt.org/1.x/docs/Using-Sonatype.html for instructions on how to publish to Sonatype.

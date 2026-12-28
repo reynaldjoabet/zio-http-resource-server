@@ -22,8 +22,9 @@ import resourceserver.testkit.TestHttpClient.Reply
   * The whole server under the attackers of the
   * [[https://openid.net/specs/fapi-attacker-model-2_0-final.html FAPI 2.0 Attacker Model]] that can
   * reach a resource server: those who send it what they like (A1), who run an authorization server
-  * of their own (A1a), who control the network (A2) and who read requests that it has answered
-  * (A7). A client with a valid token that tries to get more than it may is here as well.
+  * of their own (A1a), who control the network (A2) and who read requests that it has answered (A5,
+  * which was A7 in earlier versions of the model). A client with a valid token that tries to get
+  * more than it may is here as well.
   *
   * Each attack is a valid request with one thing wrong, and the test checks the reason in the log
   * of the server. So a test fails when its check is missing, even if another check would refuse the
@@ -380,7 +381,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     )
   )
 
-  private val leakedRequests = suite("A2, A7: a request that somebody read")(
+  private val leakedRequests = suite("A2, A5: a request that somebody read")(
     test("refuses a proof the second time, also with its signature changed to another valid one") {
       for {
         target   <- ZIO.service[Target]
@@ -494,7 +495,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     }
   )
 
-  private val nonces = suite("A2, A7: proofs made earlier, for their nonce")(
+  private val nonces = suite("A2, A5: proofs made earlier, for their nonce")(
     (List(
       "no nonce"                   -> ((_: Target) => ZIO.succeed("")),
       "a text that is not a nonce" -> ((_: Target) => ZIO.succeed("A" * 48)),
