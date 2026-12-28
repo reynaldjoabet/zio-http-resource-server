@@ -24,7 +24,20 @@ final case class TestHttpsServer(port: Int, trust: ClientSSLConfig) {
 
 object TestHttpsServer {
 
-  final case class Received(method: String, path: String, contentType: String, body: String)
+  /**
+    * @param query
+    *   without the question mark, and empty without a query
+    * @param headers
+    *   with their names in lower case, and only the first of several with one name
+    */
+  final case class Received(
+      method: String,
+      path: String,
+      contentType: String,
+      body: String,
+      query: String = "",
+      headers: Map[String, String] = Map.empty
+  )
 
   final case class Answer(status: Int, body: String, headers: Map[String, String] = Map.empty)
 
@@ -77,7 +90,9 @@ object TestHttpsServer {
       exchange.getRequestMethod,
       exchange.getRequestURI.getPath,
       Option(exchange.getRequestHeaders.getFirst("Content-Type")).getOrElse(""),
-      String(exchange.getRequestBody.readAllBytes(), UTF_8)
+      String(exchange.getRequestBody.readAllBytes(), UTF_8),
+      Option(exchange.getRequestURI.getRawQuery).getOrElse(""),
+      headers(exchange)
     )
     try
       answer(received).foreach { foundAnswer =>
@@ -90,6 +105,14 @@ object TestHttpsServer {
         exchange.getResponseBody.write(bytes)
       }
     finally exchange.close()
+  }
+
+  private def headers(exchange: com.sun.net.httpserver.HttpExchange): Map[String, String] = {
+    val found = scala.collection.mutable.Map.empty[String, String]
+    exchange.getRequestHeaders.forEach((name, values) =>
+      found.update(name.toLowerCase(java.util.Locale.ROOT), values.getFirst)
+    )
+    found.toMap
   }
 
   private def delete(directory: Path): Task[Unit] = ZIO.attemptBlocking {

@@ -11,6 +11,7 @@ import zio.http.{
   ConnectionPoolConfig,
   DnsResolver,
   Header,
+  Headers,
   MediaType,
   Method,
   Request,
@@ -42,9 +43,12 @@ final class CommonHttpClient(
   /**
     * Sent again at most twice when the server closed the connection before it answered. Servers
     * close unused connections, sometimes just as one is used.
+    *
+    * @param headers
+    *   credentials belong here and never in `url`, because addresses end up in logs
     */
-  def get(url: HttpsUrl): IO[Failure, Answer] =
-    call(url, request(Method.GET, _), _.retry(closedConnection))
+  def get(url: HttpsUrl, headers: Headers = Headers.empty): IO[Failure, Answer] =
+    call(url, request(Method.GET, _, headers), _.retry(closedConnection))
 
   /**
     * Never sent again, because the server may have acted on it already.
@@ -53,16 +57,45 @@ final class CommonHttpClient(
     *   as `application/x-www-form-urlencoded`
     */
   def postForm(url: HttpsUrl, form: String): IO[Failure, Answer] =
-    call(
+    post(
       url,
-      request(Method.POST, _)
-        .copy(body = Body.fromString(form))
-        .addHeader(Header.ContentType(MediaType.application.`x-www-form-urlencoded`)),
-      identity
+      Body.fromString(form),
+      Headers(Header.ContentType(MediaType.application.`x-www-form-urlencoded`))
     )
 
-  private def request(method: Method, url: URL): Request =
-    Request(method = method, url = url).addHeader(Header.Accept(MediaType.application.json))
+  /**
+    * Never sent again, as [[postForm]].
+    *
+    * @param headers
+    *   with the `Content-Type` of the body
+    */
+  def post(url: HttpsUrl, body: Body, headers: Headers = Headers.empty): IO[Failure, Answer] =
+    call(url, request(Method.POST, _, headers).copy(body = body), identity)
+
+  /**
+    * Sent again as [[get]] is, because doing it twice has the same result. Only for a server where
+    * that is so.
+    *
+    * @param headers
+    *   with the `Content-Type` of the body
+    */
+  def put(url: HttpsUrl, body: Body, headers: Headers = Headers.empty): IO[Failure, Answer] =
+    call(url, request(Method.PUT, _, headers).copy(body = body), _.retry(closedConnection))
+
+  /**
+    * Sent again as [[put]] is.
+    */
+  def delete(url: HttpsUrl, headers: Headers = Headers.empty): IO[Failure, Answer] =
+    call(url, request(Method.DELETE, _, headers), _.retry(closedConnection))
+
+  private def request(method: Method, url: URL, headers: Headers): Request =
+    Request(
+      method = method,
+      url = url,
+      headers =
+        if (headers.contains(Header.Accept.name)) headers
+        else headers.addHeader(Header.Accept(MediaType.application.json))
+    )
 
   private def call(
       url: HttpsUrl,
@@ -84,7 +117,7 @@ final class CommonHttpClient(
             // One byte more than allowed, to tell a full answer from one that is too long
             .take(maxResponseBytes.toLong + 1L)
             .runCollect
-            .map(Answer(response.status.code, _))
+            .map(Answer(response.status.code, _, retryAfter(response.headers)))
         )
       )
       .mapError(Failure.NoAnswer(_))
@@ -94,7 +127,12 @@ final class CommonHttpClient(
 
 object CommonHttpClient {
 
-  final case class Answer(status: Int, body: Chunk[Byte])
+  /**
+    * @param retryAfter
+    *   how long the server asks us to wait, if it says so in seconds. The other form of
+    *   `Retry-After`, a date, is left out
+    */
+  final case class Answer(status: Int, body: Chunk[Byte], retryAfter: Option[Duration] = None)
 
   enum Failure derives CanEqual {
 
@@ -103,6 +141,13 @@ object CommonHttpClient {
     case TooLarge
 
   }
+
+  private def retryAfter(headers: Headers): Option[Duration] =
+    headers
+      .get("Retry-After")
+      .flatMap(_.trim.toLongOption)
+      .filter(_ >= 0L)
+      .map(Duration.fromSeconds)
 
   private val closedConnection: Schedule[Any, Failure, Any] =
     Schedule.recurs(2).whileInput {
@@ -125,9 +170,13 @@ object CommonHttpClient {
     * @param trustedCertificates
     *   the certificates to trust: those of the JVM, or `FromCertFile` for a private authority.
     *   Never `ClientSSLConfig.Default`, which trusts all
+    * @param outgoingAddresses
+    *   `PublicOnly` or `PrivateNetworksAllowed` for a client whose addresses somebody else can
+    *   choose, such as a user. Without a check for the addresses in our own configuration
     */
   def verifying(
-      trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore
+      trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore,
+      outgoingAddresses: OutgoingAddresses = OutgoingAddresses.Unrestricted
   ): TaskLayer[Client] =
     (ZLayer.succeed(
       Client.Config.default
@@ -135,6 +184,7 @@ object CommonHttpClient {
         // Not a minimum of 0, with which closing the client can hang
         .copy(connectionPool = ConnectionPoolConfig.Dynamic(1, 64, 30.seconds))
         .connectionTimeout(5.seconds)
-    ) ++ ZLayer.succeed(NettyConfig.defaultWithFastShutdown) ++ DnsResolver.default) >>> Client.live
+    ) ++ ZLayer.succeed(NettyConfig.defaultWithFastShutdown) ++
+      OutgoingAddressResolver.layer(outgoingAddresses)) >>> Client.live
 
 }

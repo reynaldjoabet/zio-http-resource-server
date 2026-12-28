@@ -4,7 +4,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit.SECONDS
 
 import zio.*
-import zio.http.{Client, ClientSSLConfig}
+import zio.http.{Body, Client, ClientSSLConfig, Header, Headers}
 import zio.test.*
 
 import resourceserver.infra.CommonHttpClient.Failure
@@ -45,6 +45,76 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
         String(answer.body.toArray, "UTF-8") == "POST application/x-www-form-urlencoded a=1&b=%26"
       )
     },
+    test("sends a PUT with its body, and a DELETE") {
+      for {
+        (httpClient, url) <- connected(got => Some(Answer(200, s"${got.method} ${got.body}")))
+        put               <- httpClient.put(url, Body.fromString("text"))
+        delete            <- httpClient.delete(url)
+      } yield assertTrue(
+        String(put.body.toArray, "UTF-8") == "PUT text",
+        String(delete.body.toArray, "UTF-8") == "DELETE "
+      )
+    },
+    test("sends the headers and the query, and asks for JSON unless told otherwise") {
+      for {
+        (httpClient, url) <- connected(got =>
+                               Some(
+                                 Answer(
+                                   200,
+                                   List("x-api-key", "accept", "content-type")
+                                     .flatMap(got.headers.get)
+                                     .mkString(" ") + s" ${got.query} ${got.body}"
+                                 )
+                               )
+                             )
+        query = HttpsUrl.assume(s"$url?q=1")
+        get  <- httpClient.get(query, Headers("X-Api-Key" -> "secret"))
+        post <- httpClient.post(
+                  query,
+                  Body.fromString("text"),
+                  Headers(
+                    Header.Accept(zio.http.MediaType.text.plain),
+                    Header.ContentType(zio.http.MediaType.text.plain)
+                  )
+                )
+      } yield assertTrue(
+        String(get.body.toArray, "UTF-8").startsWith("secret application/json"),
+        String(get.body.toArray, "UTF-8").endsWith(" q=1 "),
+        String(post.body.toArray, "UTF-8") == "text/plain text/plain q=1 text"
+      )
+    },
+    test("reads how long to wait after too many requests, only when it is in seconds") {
+      def wait(text: String) =
+        connected(_ => Some(Answer(429, "", Map("Retry-After" -> text)))).flatMap(
+          (httpClient, url) => httpClient.get(url).map(_.retryAfter)
+        )
+      for {
+        seconds  <- wait("30")
+        date     <- wait("Fri, 31 Dec 2027 23:59:59 GMT")
+        negative <- wait("-1")
+      } yield assertTrue(seconds.contains(30.seconds), date.isEmpty, negative.isEmpty)
+    },
+    test("does not connect to an address inside our network when somebody else chose it") {
+      val count = AtomicInteger()
+      for {
+        testHttpsServer <- TestHttpsServer.start() { _ =>
+                             val _ = count.incrementAndGet()
+                             Some(Answer(200, "{}"))
+                           }
+        clients <- ZIO.foreach(
+                     List(OutgoingAddresses.PublicOnly, OutgoingAddresses.PrivateNetworksAllowed)
+                   )(rule => CommonHttpClient.verifying(testHttpsServer.trust, rule).build)
+        found <-
+          ZIO.foreach(
+            clients.flatMap(client =>
+              List("localhost", "127.0.0.1").map(host =>
+                CommonHttpClient(client.get[Client], PositiveDuration(2, SECONDS), ByteLimit(1000))
+                  .get(HttpsUrl.assume(s"https://$host:${testHttpsServer.port}/a"))
+              )
+            )
+          )(_.either)
+      } yield assertTrue(found.size == 4, found.forall(isNoAnswer), count.get == 0)
+    },
     test("refuses a server whose certificate is not trusted") {
       for {
         testHttpsServer <- TestHttpsServer.start()(_ => Some(Answer(200, "{}")))
@@ -77,18 +147,29 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
         answer <- httpClient.get(url)
       } yield assertTrue(answer.status == 302)
     },
-    test("sends a GET again when the connection was closed, but only twice, and never a POST") {
+    test("sends all but a POST again when the connection was closed, but only twice") {
       val count = AtomicInteger()
       for {
         (httpClient, url) <- connected { _ =>
                                val _ = count.incrementAndGet()
                                None
                              }
-        get  <- httpClient.get(url).either
-        gets  = count.getAndSet(0)
-        post <- httpClient.postForm(url, "").either
-        posts = count.get
-      } yield assertTrue(isNoAnswer(get), gets == 3, isNoAnswer(post), posts == 1)
+        get    <- httpClient.get(url).either
+        gets    = count.getAndSet(0)
+        post   <- httpClient.postForm(url, "").either
+        posts   = count.getAndSet(0)
+        put    <- httpClient.put(url, Body.fromString("a")).either
+        delete <- httpClient.delete(url).either
+      } yield assertTrue(
+        isNoAnswer(get),
+        gets == 3,
+        isNoAnswer(post),
+        posts == 1,
+        isNoAnswer(put),
+        isNoAnswer(delete),
+        // Twice the same is once
+        count.get == 6
+      )
     },
     test("gives up a slow server in time") {
       for {
