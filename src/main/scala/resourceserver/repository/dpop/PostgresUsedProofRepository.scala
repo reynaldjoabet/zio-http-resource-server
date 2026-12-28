@@ -27,11 +27,11 @@ final class PostgresUsedProofRepository private (database: CommonDatabase)
     * The database adds the remaining time to its own clock, so it does not matter how far that
     * clock is from ours.
     */
-  def useOnce(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
+  def markUsed(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
     Clock.instant.flatMap { now =>
       val seconds = JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
       database
-        .connect(use(hash(proofId), seconds).run() == 1)
+        .connect(insertUnlessUsed(hash(proofId), seconds).run() == 1)
         .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
         .mapError(_ => AuthError.Unavailable("used proofs"))
     }
@@ -61,7 +61,7 @@ object PostgresUsedProofRepository {
 
   private val BatchSize = 5000
 
-  private def use(proofHash: Array[Byte], seconds: Double): Update =
+  private def insertUnlessUsed(proofHash: Array[Byte], seconds: Double): Update =
     sql"""INSERT INTO used_proof (proof_hash, expires_at)
       |VALUES ($proofHash, now() + make_interval(secs => $seconds))
       |ON CONFLICT (proof_hash) DO UPDATE SET expires_at = excluded.expires_at

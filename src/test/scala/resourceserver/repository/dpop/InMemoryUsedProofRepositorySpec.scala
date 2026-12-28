@@ -18,21 +18,21 @@ object InMemoryUsedProofRepositorySpec extends ZIOSpecDefault {
       for {
         _                           <- TestClock.setTime(now)
         inMemoryUsedProofRepository <- InMemoryUsedProofRepository.make
-        first                       <- inMemoryUsedProofRepository.useOnce(proof, now)
-        second                      <- inMemoryUsedProofRepository.useOnce(proof.copy(key = other), now)
-        again                       <- inMemoryUsedProofRepository.useOnce(proof, now)
+        first                       <- inMemoryUsedProofRepository.markUsed(proof, now)
+        second                      <- inMemoryUsedProofRepository.markUsed(proof.copy(key = other), now)
+        again                       <- inMemoryUsedProofRepository.markUsed(proof, now)
       } yield assertTrue(first, second, !again)
     },
     test("forgets proofs after their time, and only those") {
       for {
         _                           <- TestClock.setTime(now)
         inMemoryUsedProofRepository <- InMemoryUsedProofRepository.make
-        _                           <- inMemoryUsedProofRepository.useOnce(proof, now.plusSeconds(1))
-        _                           <- inMemoryUsedProofRepository.useOnce(proof.copy(jti = JwtId("b")), now.plusSeconds(1))
-        _                           <- inMemoryUsedProofRepository.useOnce(proof.copy(jti = JwtId("c")), now.plusSeconds(3))
+        _                           <- inMemoryUsedProofRepository.markUsed(proof, now.plusSeconds(1))
+        _                           <- inMemoryUsedProofRepository.markUsed(proof.copy(jti = JwtId("b")), now.plusSeconds(1))
+        _                           <- inMemoryUsedProofRepository.markUsed(proof.copy(jti = JwtId("c")), now.plusSeconds(3))
         _                           <- TestClock.setTime(now.plusSeconds(2))
         again                       <-
-          inMemoryUsedProofRepository.useOnce(proof.copy(jti = JwtId("c")), now.plusSeconds(3))
+          inMemoryUsedProofRepository.markUsed(proof.copy(jti = JwtId("c")), now.plusSeconds(3))
         size <- inMemoryUsedProofRepository.size
       } yield assertTrue(!again, size == 1)
     }

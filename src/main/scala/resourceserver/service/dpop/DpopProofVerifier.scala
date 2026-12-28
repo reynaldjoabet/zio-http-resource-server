@@ -83,7 +83,7 @@ object DpopProofVerifier {
                          ZIO.fail(AuthError.UseDpopNonce(freshNonce))
                      }
         // Last, so that a proof that is refused does not use up its `jti`
-        isFirstUse <- usedProofs.useOnce(
+        isFirstUse <- usedProofs.markUsed(
                         ProofId(boundTo, dpopProofClaims.jti),
                         until = lastMoment(dpopProofClaims)
                       )

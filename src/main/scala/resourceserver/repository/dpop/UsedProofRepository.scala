@@ -13,8 +13,9 @@ import resourceserver.model.error.AuthError
 trait UsedProofRepository {
 
   /**
-    * Records the proof until this time, that moment included, and says whether this was its first
-    * use. Both in one step: of several calls at the same moment, exactly one gets `true`.
+    * Marks the proof as used until this time, that moment included. `true` when this was its first
+    * use, `false` when it was used before (a replay). Both in one step: of several calls at the
+    * same moment, exactly one gets `true`.
     */
-  def useOnce(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean]
+  def markUsed(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean]
 }

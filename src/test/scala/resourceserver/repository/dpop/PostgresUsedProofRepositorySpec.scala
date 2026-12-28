@@ -33,7 +33,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         until        <- inAMinute
         rounds       <- ZIO.foreach(1 to 20)(round =>
                     ZIO.foreachPar(1 to 30)(n =>
-                      servers(n % 3).useOnce(proof.copy(jti = JwtId.assume(s"$round")), until)
+                      servers(n % 3).markUsed(proof.copy(jti = JwtId.assume(s"$round")), until)
                     )
                   )
       } yield assertTrue(rounds.forall(_.count(identity) == 1))
@@ -43,11 +43,11 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         testDatabase                <- TestDatabase.scoped()
         postgresUsedProofRepository <- connect(testDatabase)
         until                       <- inAMinute
-        _                           <- postgresUsedProofRepository.useOnce(proof, until)
+        _                           <- postgresUsedProofRepository.markUsed(proof, until)
         _                           <- testDatabase.transact(
                sql"UPDATE used_proof SET expires_at = now() - interval '1 second'".update.run()
              )
-        found <- ZIO.foreachPar(1 to 50)(_ => postgresUsedProofRepository.useOnce(proof, until))
+        found <- ZIO.foreachPar(1 to 50)(_ => postgresUsedProofRepository.markUsed(proof, until))
       } yield assertTrue(found.count(identity) == 1)
     },
     test("keeps a proof a minute longer than it is valid, by the clock of the database") {
@@ -55,7 +55,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         testDatabase                <- TestDatabase.scoped()
         postgresUsedProofRepository <- connect(testDatabase)
         until                       <- inAMinute
-        _                           <- postgresUsedProofRepository.useOnce(proof, until)
+        _                           <- postgresUsedProofRepository.markUsed(proof, until)
         seconds                     <-
           testDatabase.transact(
             sql"SELECT extract(epoch FROM expires_at - now())::bigint FROM used_proof"
@@ -75,10 +75,10 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
             sql"INSERT INTO used_proof SELECT sha256(n::text::bytea), now() - interval '1 second' FROM generate_series(1, 12000) n".update
               .run()
           )
-        _       <- postgresUsedProofRepository.useOnce(proof, until)
+        _       <- postgresUsedProofRepository.markUsed(proof, until)
         deleted <- postgresUsedProofRepository.deleteExpired
         left    <- testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
-        again   <- postgresUsedProofRepository.useOnce(proof, until)
+        again   <- postgresUsedProofRepository.markUsed(proof, until)
       } yield assertTrue(deleted == 12000, left == 1L, !again)
     },
     test("does not start without its table") {
@@ -109,8 +109,8 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         testDatabase                <- TestDatabase.scoped()
         until                       <- inAMinute
         postgresUsedProofRepository <- startsWith(testDatabase, rights)
-        first                       <- postgresUsedProofRepository.useOnce(proof, until)
-        again                       <- postgresUsedProofRepository.useOnce(proof, until)
+        first                       <- postgresUsedProofRepository.markUsed(proof, until)
+        again                       <- postgresUsedProofRepository.markUsed(proof, until)
         deleted                     <- postgresUsedProofRepository.deleteExpired
         without                     <- startsWith(testDatabase, rights.init).either
       } yield assertTrue(
@@ -150,7 +150,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
                                          .scoped(testDatabase.config.copy(poolSize = PoolSize(1)))
                                          .flatMap(PostgresUsedProofRepository.scoped)
         until  <- inAMinute
-        _      <- postgresUsedProofRepository.useOnce(proof, until)
+        _      <- postgresUsedProofRepository.markUsed(proof, until)
         locked <- Promise.make[Nothing, Unit]
         lock   <-
           (locked.succeed(()) *> testDatabase.transact {
@@ -158,9 +158,9 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
             sql"SELECT pg_sleep(4)::text".query[String].run()
           }).fork
         _             <- locked.await *> ZIO.sleep(500.millis)
-        (time, found) <- postgresUsedProofRepository.useOnce(proof, until).either.timed
+        (time, found) <- postgresUsedProofRepository.markUsed(proof, until).either.timed
         _             <- lock.join
-        again         <- postgresUsedProofRepository.useOnce(proof, until)
+        again         <- postgresUsedProofRepository.markUsed(proof, until)
       } yield assertTrue(
         found == Left(AuthError.Unavailable("used proofs")),
         time.toMillis < 3500L,

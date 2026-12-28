@@ -31,17 +31,17 @@ object UsedProofRepositorySpec extends ZIOSpecDefault {
         for {
           usedProofRepository <- make
           until               <- Clock.instant.map(_.plusSeconds(60))
-          first               <- usedProofRepository.useOnce(proof, until)
-          again               <- usedProofRepository.useOnce(proof, until)
-          client              <- usedProofRepository.useOnce(proof.copy(key = other), until)
-          jti                 <- usedProofRepository.useOnce(proof.copy(jti = JwtId("b")), until)
+          first               <- usedProofRepository.markUsed(proof, until)
+          again               <- usedProofRepository.markUsed(proof, until)
+          client              <- usedProofRepository.markUsed(proof.copy(key = other), until)
+          jti                 <- usedProofRepository.markUsed(proof.copy(jti = JwtId("b")), until)
         } yield assertTrue(first, !again, client, jti)
       },
       test("of many calls at the same moment, one is the first") {
         for {
           usedProofRepository <- make
           until               <- Clock.instant.map(_.plusSeconds(60))
-          found               <- ZIO.foreachPar(1 to 100)(_ => usedProofRepository.useOnce(proof, until))
+          found               <- ZIO.foreachPar(1 to 100)(_ => usedProofRepository.markUsed(proof, until))
         } yield assertTrue(found.count(identity) == 1)
       }
     )
