@@ -27,14 +27,14 @@ class FormsSuite extends FunSuite {
   }
 
   test("IntrospectionRequest: the example of RFC 7662 section 2.1, with private_key_jwt") {
-    val request =
+    val introspectionRequest =
       IntrospectionRequest(
         valueOf(AccessToken.either("mF_9.B5f-4.1JqM")),
         TokenTypeHint.AccessToken
       )
-    val client = ClientAuthentication(valueOf(ClientAssertion.either("a.b.c")))
+    val clientAuthentication = ClientAuthentication(valueOf(ClientAssertion.either("a.b.c")))
     assertEquals(
-      (request.parameters ++ client.parameters).render,
+      (introspectionRequest.parameters ++ clientAuthentication.parameters).render,
       "token=mF_9.B5f-4.1JqM&token_type_hint=access_token" +
         "&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer" +
         "&client_assertion=a.b.c"

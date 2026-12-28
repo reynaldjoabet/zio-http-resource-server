@@ -46,24 +46,25 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         ZIO.succeed(IntrospectionResponse(active = true))
   ): IO[RefusedRequest, VerifiedRequest] =
     ZIO.scoped(for {
-      _          <- TestClock.setTime(now)
-      used       <- InMemoryUsedProofRepository.make
-      revocation <- IntrospectionService.scoped(_ => ask, introspection)
-      verifier    = RequestVerifier(
-                   AccessTokenVerifier(config, signingKeys),
-                   DpopProofVerifier(DpopProofConfig(), nonceService, used),
-                   revocation
-                 )
-      verified <- verifier.verify(authorization, proofs, request, required)
+      _                           <- TestClock.setTime(now)
+      inMemoryUsedProofRepository <- InMemoryUsedProofRepository.make
+      revocation                  <- IntrospectionService.scoped(_ => ask, introspection)
+      requestVerifier              =
+        RequestVerifier(
+          AccessTokenVerifier(config, signingKeys),
+          DpopProofVerifier(DpopProofConfig(), nonceService, inMemoryUsedProofRepository),
+          revocation
+        )
+      verified <- requestVerifier.verify(authorization, proofs, request, required)
     } yield verified)
 
   private def refuses(
       name: String,
-      error: AuthError
-  )(authorization: => List[String], required: Scope = read) =
+      authError: AuthError
+  )(authorization: => List[String], requiredScope: Scope = read) =
     test(s"refuses $name") {
-      verify(authorization, List(proof(token())), AccessRequirement(required)).either.map(found =>
-        assertTrue(found == Left(error))
+      verify(authorization, List(proof(token())), AccessRequirement(requiredScope)).either.map(
+        found => assertTrue(found == Left(authError))
       )
     }
 
@@ -84,12 +85,15 @@ object RequestVerifierSpec extends ZIOSpecDefault {
   /**
     * For a route that needs this login, with a valid token that has these claims about it.
     */
-  private def login(required: AuthenticationRequirements, claims: (String, String)*) = {
+  private def login(
+      authenticationRequirements: AuthenticationRequirements,
+      claims: (String, String)*
+  ) = {
     val changed = token(claims = _ ++ claims)
     verify(
       List(s"DPoP $changed"),
       List(proof(changed)),
-      AccessRequirement(read, Some(required))
+      AccessRequirement(read, Some(authenticationRequirements))
     ).either
   }
 
@@ -200,8 +204,12 @@ object RequestVerifierSpec extends ZIOSpecDefault {
               IntrospectionResponse(active = true, authorizationDetails = Some(UnreadMember)),
             "act" -> IntrospectionResponse(active = true, act = Some(UnreadMember))
           )
-        )((name, answer) =>
-          verify(List(s"DPoP $valid"), List(proof(valid)), ask = ZIO.succeed(answer)).either
+        )((name, introspectionResponse) =>
+          verify(
+            List(s"DPoP $valid"),
+            List(proof(valid)),
+            ask = ZIO.succeed(introspectionResponse)
+          ).either
             .map(found =>
               assertTrue(
                 found == Left(AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name)))
@@ -223,34 +231,35 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       } yield assertTrue(stolen.contains("user-1"), fake.isEmpty, late.isEmpty)
     },
     test("a route can need a login of just before") {
-      val required = AuthenticationRequirements(fiveMinutes)
+      val authenticationRequirements = AuthenticationRequirements(fiveMinutes)
       for {
-        fresh    <- login(required, secondsAgo(300))
-        old      <- login(required, secondsAgo(301))
-        without  <- login(required)
-        withName <- login(required, "acr" -> "\"1\"")
+        fresh    <- login(authenticationRequirements, secondsAgo(300))
+        old      <- login(authenticationRequirements, secondsAgo(301))
+        without  <- login(authenticationRequirements)
+        withName <- login(authenticationRequirements, "acr" -> "\"1\"")
       } yield assertTrue(
         fresh.isRight,
-        old == Left(AuthError.InsufficientUserAuthentication(required)),
-        without == Left(AuthError.InsufficientUserAuthentication(required)),
+        old == Left(AuthError.InsufficientUserAuthentication(authenticationRequirements)),
+        without == Left(AuthError.InsufficientUserAuthentication(authenticationRequirements)),
         // Keycloak gives this to a program without a user as well
-        withName == Left(AuthError.InsufficientUserAuthentication(required))
+        withName == Left(AuthError.InsufficientUserAuthentication(authenticationRequirements))
       )
     },
     test("a route can need one of several ways to log in, and that it was just before") {
-      val required = AuthenticationRequirements(fiveMinutes, List(Acr("passkey"), Acr("otp")))
+      val authenticationRequirements =
+        AuthenticationRequirements(fiveMinutes, List(Acr("passkey"), Acr("otp")))
       for {
-        first  <- login(required, secondsAgo(1), "acr" -> "\"passkey\"")
-        second <- login(required, secondsAgo(1), "acr" -> "\"otp\"")
-        other  <- login(required, secondsAgo(1), "acr" -> "\"password\"")
-        both   <- login(required, secondsAgo(1), "acr" -> "\"passkey otp\"")
-        none   <- login(required, secondsAgo(1))
-        old    <- login(required, secondsAgo(301), "acr" -> "\"passkey\"")
+        first  <- login(authenticationRequirements, secondsAgo(1), "acr" -> "\"passkey\"")
+        second <- login(authenticationRequirements, secondsAgo(1), "acr" -> "\"otp\"")
+        other  <- login(authenticationRequirements, secondsAgo(1), "acr" -> "\"password\"")
+        both   <- login(authenticationRequirements, secondsAgo(1), "acr" -> "\"passkey otp\"")
+        none   <- login(authenticationRequirements, secondsAgo(1))
+        old    <- login(authenticationRequirements, secondsAgo(301), "acr" -> "\"passkey\"")
       } yield assertTrue(
         first.isRight,
         second.isRight,
         List(other, both, none, old).forall(
-          _ == Left(AuthError.InsufficientUserAuthentication(required))
+          _ == Left(AuthError.InsufficientUserAuthentication(authenticationRequirements))
         )
       )
     },

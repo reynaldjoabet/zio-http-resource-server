@@ -7,7 +7,7 @@ import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 
 object RefusalCounterSpec extends ZIOSpecDefault {
 
-  private def labels(error: AuthError) = RefusalCounter.labels(ApiError.Refused(error))
+  private def labels(authError: AuthError) = RefusalCounter.labels(ApiError.Refused(authError))
 
   def spec = suite("RefusalCounter")(
     test("names the error and the problem") {

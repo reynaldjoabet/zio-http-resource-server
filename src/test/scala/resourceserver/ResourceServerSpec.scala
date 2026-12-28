@@ -31,8 +31,8 @@ object ResourceServerSpec extends ZIOSpecDefault {
   ) =
     test(s"refuses $name") {
       for {
-        client <- start()
-        reply  <- send(client)
+        testResourceServer <- start()
+        reply              <- send(testResourceServer)
       } yield assertTrue(
         reply.status == status,
         challenge(reply).contains(s"error=\"$error\""),
@@ -44,14 +44,16 @@ object ResourceServerSpec extends ZIOSpecDefault {
   def spec = suite("ResourceServer")(
     test("asks for a nonce, and then answers the owner of the token") {
       for {
-        client <- start()
-        token  <- client.newToken()
-        first  <- client.newProof(token, None).flatMap(client.get(token, _))
-        nonce   = first.headers.getOrElse("dpop-nonce", "")
-        reply  <- client.newProof(token, Some(nonce)).flatMap(client.get(token, _))
+        testResourceServer <- start()
+        token              <- testResourceServer.newToken()
+        firstReply         <-
+          testResourceServer.newProof(token, None).flatMap(testResourceServer.get(token, _))
+        nonce  = firstReply.headers.getOrElse("dpop-nonce", "")
+        reply <-
+          testResourceServer.newProof(token, Some(nonce)).flatMap(testResourceServer.get(token, _))
       } yield assertTrue(
-        first.status == 401,
-        challenge(first).contains("error=\"use_dpop_nonce\""),
+        firstReply.status == 401,
+        challenge(firstReply).contains("error=\"use_dpop_nonce\""),
         reply.status == 200,
         reply.body == """{"subject":"user-1","client":"client-1","scope":"profile:read"}""",
         reply.headers.get("cache-control").contains("no-store")
@@ -59,12 +61,15 @@ object ResourceServerSpec extends ZIOSpecDefault {
     },
     test("a request without credentials is told where to get a token, and without an error code") {
       for {
-        client <- start()
-        reply  <- TestHttpClient.send(client.port, "/me")
-        inUrl  <- client
+        testResourceServer <- start()
+        reply              <- TestHttpClient.send(testResourceServer.port, "/me")
+        inUrl              <- testResourceServer
                    .newToken()
-                   .flatMap(token => TestHttpClient.send(client.port, s"/me?access_token=$token"))
-        metadata <- TestHttpClient.send(client.port, "/.well-known/oauth-protected-resource/v1")
+                   .flatMap(token =>
+                     TestHttpClient.send(testResourceServer.port, s"/me?access_token=$token")
+                   )
+        metadata <-
+          TestHttpClient.send(testResourceServer.port, "/.well-known/oauth-protected-resource/v1")
       } yield assertTrue(
         reply.status == 401,
         inUrl.status == 401,
@@ -78,19 +83,20 @@ object ResourceServerSpec extends ZIOSpecDefault {
         metadata.body.contains("\"dpop_bound_access_tokens_required\":true")
       )
     },
-    refuses("a bound token sent as Bearer", 401, "invalid_token")(client =>
-      client
+    refuses("a bound token sent as Bearer", 401, "invalid_token")(testResourceServer =>
+      testResourceServer
         .newToken()
         .flatMap(token =>
-          TestHttpClient.send(client.port, "/me", List("Authorization" -> s"Bearer $token"))
+          TestHttpClient
+            .send(testResourceServer.port, "/me", List("Authorization" -> s"Bearer $token"))
         )
     ),
-    refuses("two Authorization headers", 400, "invalid_request")(client =>
+    refuses("two Authorization headers", 400, "invalid_request")(testResourceServer =>
       for {
-        token <- client.newToken()
-        proof <- client.newProof(token, None)
+        token <- testResourceServer.newToken()
+        proof <- testResourceServer.newProof(token, None)
         reply <- TestHttpClient.send(
-                   client.port,
+                   testResourceServer.port,
                    "/me",
                    List(
                      "Authorization" -> s"DPoP $token",
@@ -100,41 +106,47 @@ object ResourceServerSpec extends ZIOSpecDefault {
                  )
       } yield reply
     ),
-    refuses("two proofs", 401, "invalid_dpop_proof")(client =>
+    refuses("two proofs", 401, "invalid_dpop_proof")(testResourceServer =>
       for {
-        token  <- client.newToken()
-        nonce  <- client.nonce(token)
-        first  <- client.newProof(token, Some(nonce))
-        second <- client.newProof(token, Some(nonce))
-        reply  <- client.get(token, first, second)
+        token  <- testResourceServer.newToken()
+        nonce  <- testResourceServer.nonce(token)
+        first  <- testResourceServer.newProof(token, Some(nonce))
+        second <- testResourceServer.newProof(token, Some(nonce))
+        reply  <- testResourceServer.get(token, first, second)
       } yield reply
     ),
-    refuses("a token without a proof", 401, "invalid_dpop_proof")(client =>
-      client.newToken().flatMap(client.get(_))
+    refuses("a token without a proof", 401, "invalid_dpop_proof")(testResourceServer =>
+      testResourceServer.newToken().flatMap(testResourceServer.get(_))
     ),
-    refuses("a proof for the address behind the proxy", 401, "invalid_dpop_proof")(client =>
-      client
-        .newToken()
-        .flatMap(
-          client.getWithNonce(_, _.updated("htu", s"\"http://localhost:${client.port}/me\""))
-        )
+    refuses("a proof for the address behind the proxy", 401, "invalid_dpop_proof")(
+      testResourceServer =>
+        testResourceServer
+          .newToken()
+          .flatMap(
+            testResourceServer.getWithNonce(
+              _,
+              _.updated("htu", s"\"http://localhost:${testResourceServer.port}/me\"")
+            )
+          )
     ),
-    refuses("an expired token", 401, "invalid_token")(client =>
-      client
+    refuses("an expired token", 401, "invalid_token")(testResourceServer =>
+      testResourceServer
         .newToken(_.updated("exp", Instant.now.minusSeconds(11).getEpochSecond.toString))
-        .flatMap(client.getWithNonce(_))
+        .flatMap(testResourceServer.getWithNonce(_))
     ),
-    refuses("a token without the scope", 403, "insufficient_scope")(client =>
-      client.newToken(_.updated("scope", "\"other\"")).flatMap(client.getWithNonce(_))
+    refuses("a token without the scope", 403, "insufficient_scope")(testResourceServer =>
+      testResourceServer
+        .newToken(_.updated("scope", "\"other\""))
+        .flatMap(testResourceServer.getWithNonce(_))
     ),
-    refuses("a revoked token", 401, "invalid_token")(client =>
+    refuses("a revoked token", 401, "invalid_token")(testResourceServer =>
       for {
-        token  <- client.newToken()
-        before <- client.getWithNonce(token)
-        _      <- ZIO.succeed(client.authorizationServer.revoke(token))
-        after  <- client.getWithNonce(token)
-        _      <- ZIO.fail(IllegalStateException("Refused before")).unless(before.status == 200)
-      } yield after
+        token      <- testResourceServer.newToken()
+        before     <- testResourceServer.getWithNonce(token)
+        _          <- ZIO.succeed(testResourceServer.authorizationServer.revoke(token))
+        afterReply <- testResourceServer.getWithNonce(token)
+        _          <- ZIO.fail(IllegalStateException("Refused before")).unless(before.status == 200)
+      } yield afterReply
     ),
     test("asks for a new login when the last one is too long ago, and says how long is allowed") {
       val api = ApiDefinition(
@@ -149,30 +161,34 @@ object ResourceServerSpec extends ZIOSpecDefault {
       def loggedIn(secondsAgo: Long) = (claims: Map[String, String]) =>
         claims.updated("auth_time", Instant.now.minusSeconds(secondsAgo).getEpochSecond.toString)
       for {
-        client  <- start(api = _ => ZIO.succeed(api))
-        old     <- client.newToken(loggedIn(400)).flatMap(client.getWithNonce(_))
-        without <- client.newToken().flatMap(client.getWithNonce(_))
-        fresh   <- client.newToken(loggedIn(10)).flatMap(client.getWithNonce(_))
+        testResourceServer <- start(api = _ => ZIO.succeed(api))
+        oldReply           <-
+          testResourceServer.newToken(loggedIn(400)).flatMap(testResourceServer.getWithNonce(_))
+        without    <- testResourceServer.newToken().flatMap(testResourceServer.getWithNonce(_))
+        freshReply <-
+          testResourceServer.newToken(loggedIn(10)).flatMap(testResourceServer.getWithNonce(_))
       } yield assertTrue(
-        List(old, without).forall(reply =>
+        List(oldReply, without).forall(reply =>
           reply.status == 401 &&
             challenge(reply).contains("error=\"insufficient_user_authentication\"") &&
             challenge(reply).contains("max_age=\"300\"")
         ),
-        fresh.status == 200
+        freshReply.status == 200
       )
     },
     test("two servers with the same database and nonce key accept a proof once") {
       for {
-        database   <- TestDatabase.scoped()
-        nonceConfig = DpopNonceConfig(nonceKey())
-        first      <- start(nonceConfig, Some(database))
-        second     <- start(nonceConfig, Some(database))
-        token      <- first.newToken()
-        nonce      <- first.nonce(token)
-        proof      <- first.newProof(token, Some(nonce))
-        replies    <-
-          ZIO.foreachPar(1 to 20)(n => (if (n % 2 == 0) first else second).get(token, proof))
+        testDatabase            <- TestDatabase.scoped()
+        nonceConfig              = DpopNonceConfig(nonceKey())
+        firstTestResourceServer <- start(nonceConfig, Some(testDatabase))
+        second                  <- start(nonceConfig, Some(testDatabase))
+        token                   <- firstTestResourceServer.newToken()
+        nonce                   <- firstTestResourceServer.nonce(token)
+        proof                   <- firstTestResourceServer.newProof(token, Some(nonce))
+        replies                 <-
+          ZIO.foreachPar(1 to 20)(n =>
+            (if (n % 2 == 0) firstTestResourceServer else second).get(token, proof)
+          )
       } yield assertTrue(
         replies.count(_.status == 200) == 1,
         replies.count(challenge(_).contains("invalid_dpop_proof")) == 19
@@ -180,35 +196,38 @@ object ResourceServerSpec extends ZIOSpecDefault {
     },
     test("refuses every request while the authorization server is down, and works again later") {
       for {
-        client <- start()
-        token  <- client.newToken()
-        nonce  <- client.nonce(token)
-        send    = client.newProof(token, Some(nonce)).flatMap(client.get(token, _))
-        _      <- ZIO.succeed(client.authorizationServer.setDown(true))
-        down   <- send
-        live   <- TestHttpClient.send(client.port, "/health/live")
-        _      <- ZIO.succeed(client.authorizationServer.setDown(false))
-        up     <- send
+        testResourceServer <- start()
+        token              <- testResourceServer.newToken()
+        nonce              <- testResourceServer.nonce(token)
+        send                =
+          testResourceServer.newProof(token, Some(nonce)).flatMap(testResourceServer.get(token, _))
+        _         <- ZIO.succeed(testResourceServer.authorizationServer.setDown(true))
+        downReply <- send
+        live      <- TestHttpClient.send(testResourceServer.port, "/health/live")
+        _         <- ZIO.succeed(testResourceServer.authorizationServer.setDown(false))
+        up        <- send
       } yield assertTrue(
-        down.status == 503,
-        down.headers.get("retry-after").contains("1"),
-        challenge(down).isEmpty,
+        downReply.status == 503,
+        downReply.headers.get("retry-after").contains("1"),
+        challenge(downReply).isEmpty,
         live.status == 200,
         up.status == 200
       )
     },
     test("shows metrics to Prometheus on a port of their own, without anything a client sent") {
       for {
-        client  <- start()
-        token   <- client.newToken()
-        _       <- client.getWithNonce(token)
-        _       <- client.newToken(_.updated("scope", "\"other\"")).flatMap(client.getWithNonce(_))
-        _       <- TestHttpClient.send(client.port, "/secret-path")
-        _       <- ZIO.succeed(client.authorizationServer.setDown(true))
-        _       <- client.getWithNonce(token)
-        public  <- TestHttpClient.send(client.port, "/metrics")
-        other   <- TestHttpClient.send(client.metricsPort, "/me")
-        expected = List(
+        testResourceServer <- start()
+        token              <- testResourceServer.newToken()
+        _                  <- testResourceServer.getWithNonce(token)
+        _                  <- testResourceServer
+               .newToken(_.updated("scope", "\"other\""))
+               .flatMap(testResourceServer.getWithNonce(_))
+        _          <- TestHttpClient.send(testResourceServer.port, "/secret-path")
+        _          <- ZIO.succeed(testResourceServer.authorizationServer.setDown(true))
+        _          <- testResourceServer.getWithNonce(token)
+        public     <- TestHttpClient.send(testResourceServer.port, "/metrics")
+        otherReply <- TestHttpClient.send(testResourceServer.metricsPort, "/me")
+        expected    = List(
                      List(
                        "http_request_duration_seconds_count{",
                        "route=\"/me\"",
@@ -229,38 +248,42 @@ object ResourceServerSpec extends ZIOSpecDefault {
                       reply.body.linesIterator.exists(line => parts.forall(line.contains(_)))
                     )
         // They are published every second, but a busy computer can take much longer
-        metrics <-
+        metricsReply <-
           TestHttpClient
-            .send(client.metricsPort, "/metrics")
+            .send(testResourceServer.metricsPort, "/metrics")
             .repeat(
               Schedule.spaced(200.millis) *> Schedule.recurUntil[Reply](missing(_).isEmpty) <*
                 Schedule.upTo(30.seconds)
             )
       } yield assertTrue(
-        missing(metrics).isEmpty,
+        missing(metricsReply).isEmpty,
         public.status == 404,
-        other.status == 404,
-        metrics.status == 200,
-        metrics.headers.get("content-type").contains("text/plain; version=0.0.4; charset=utf-8"),
-        metrics.body.endsWith("\n"),
-        !metrics.body.contains("secret-path"),
-        !metrics.body.contains("user-1"),
-        !metrics.body.contains("client-1"),
-        !metrics.body.contains(token)
+        otherReply.status == 404,
+        metricsReply.status == 200,
+        metricsReply.headers
+          .get("content-type")
+          .contains("text/plain; version=0.0.4; charset=utf-8"),
+        metricsReply.body.endsWith("\n"),
+        !metricsReply.body.contains("secret-path"),
+        !metricsReply.body.contains("user-1"),
+        !metricsReply.body.contains("client-1"),
+        !metricsReply.body.contains(token)
       )
     },
     test("refuses bodies and headers that are too large, and answers other paths with 404") {
       for {
-        client <- start()
-        body   <- TestHttpClient.send(client.port, "/me", method = "POST", body = "a" * 70_000)
-        header <- TestHttpClient.send(client.port, "/me", List("X-Large" -> "a" * 50_000))
+        testResourceServer <- start()
+        body               <-
+          TestHttpClient.send(testResourceServer.port, "/me", method = "POST", body = "a" * 70_000)
+        header <-
+          TestHttpClient.send(testResourceServer.port, "/me", List("X-Large" -> "a" * 50_000))
         // On the same connection, which has to work still
-        other <- TestHttpClient.send(client.port, "/other")
+        otherReply <- TestHttpClient.send(testResourceServer.port, "/other")
       } yield assertTrue(
         body.status == 413,
         header.status == 431,
-        other.status == 404,
-        other.body.contains("not_found")
+        otherReply.status == 404,
+        otherReply.body.contains("not_found")
       )
     },
     test("the address in the proof is that of the path the routes see") {

@@ -41,17 +41,17 @@ object ServerConfigSpec extends ZIOSpecDefault {
 
   def spec = suite("ServerConfig")(
     test("reads the settings, with safe defaults") {
-      load(valid).map(config =>
+      load(valid).map(serverConfig =>
         assertTrue(
-          config.port == 8080,
-          config.metrics.port == 9464,
-          config.drainTime.toSeconds == 5L,
-          config.environment == Environment.Production,
-          config.accessToken.issuer == "https://as.example",
-          config.introspection.cacheTime.toSeconds == 10L,
-          config.proofStore match {
-            case ProofStoreConfig.Postgres(database) =>
-              database.tls == DatabaseTls.Verified && database.password.stringValue == "correct, horse"
+          serverConfig.port == 8080,
+          serverConfig.metrics.port == 9464,
+          serverConfig.drainTime.toSeconds == 5L,
+          serverConfig.environment == Environment.Production,
+          serverConfig.accessToken.issuer == "https://as.example",
+          serverConfig.introspection.cacheTime.toSeconds == 10L,
+          serverConfig.proofStore match {
+            case ProofStoreConfig.Postgres(databaseConfig) =>
+              databaseConfig.tls == DatabaseTls.Verified && databaseConfig.password.stringValue == "correct, horse"
             case ProofStoreConfig.Memory => false
           }
         )
@@ -71,16 +71,16 @@ object ServerConfigSpec extends ZIOSpecDefault {
           "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
           "DATABASE_TLS"                -> "disabled"
         )
-      ).map(config =>
+      ).map(serverConfig =>
         assertTrue(
-          config.port == 9000,
-          config.metrics.host == "127.0.0.1",
-          config.metrics.port == 9001,
-          config.drainTime.toSeconds == 0L,
-          config.introspection.cacheTime.toSeconds == 0L,
-          config.requestLimit == 5,
-          config.unsentLimit == 6,
-          config.dpopNonce.previousKey.isDefined
+          serverConfig.port == 9000,
+          serverConfig.metrics.host == "127.0.0.1",
+          serverConfig.metrics.port == 9001,
+          serverConfig.drainTime.toSeconds == 0L,
+          serverConfig.introspection.cacheTime.toSeconds == 0L,
+          serverConfig.requestLimit == 5,
+          serverConfig.unsentLimit == 6,
+          serverConfig.dpopNonce.previousKey.isDefined
         )
       )
     },
@@ -151,8 +151,8 @@ object ServerConfigSpec extends ZIOSpecDefault {
       )
     },
     test("does not print secrets") {
-      load(valid).map { config =>
-        val text = config.toString
+      load(valid).map { serverConfig =>
+        val text = serverConfig.toString
         assertTrue(
           !text.contains(nonceKey),
           !text.contains("horse"),

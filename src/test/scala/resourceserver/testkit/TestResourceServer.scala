@@ -122,12 +122,12 @@ final class TestResourceServer private (
       body
     )
     for {
-      token <- newToken(_ ++ Map("scope" -> s"\"$scope\"", "sub" -> s"\"$user\""))
-      first <- proof(token, None).flatMap(send(token, _))
-      reply <-
-        first.headers
+      token      <- newToken(_ ++ Map("scope" -> s"\"$scope\"", "sub" -> s"\"$user\""))
+      firstReply <- proof(token, None).flatMap(send(token, _))
+      reply      <-
+        firstReply.headers
           .get("dpop-nonce")
-          .fold(ZIO.succeed(first))(nonce => proof(token, Some(nonce)).flatMap(send(token, _)))
+          .fold(ZIO.succeed(firstReply))(nonce => proof(token, Some(nonce)).flatMap(send(token, _)))
     } yield reply
   }
 
@@ -151,7 +151,7 @@ object TestResourceServer {
 
   def start(
       nonceConfig: DpopNonceConfig = DpopNonceConfig(nonceKey()),
-      database: Option[TestDatabase] = None,
+      testDatabase: Option[TestDatabase] = None,
       requestLimit: ConcurrentRequestLimit = ConcurrentRequestLimit(50),
       cacheTime: PositiveDuration = PositiveDuration(0, SECONDS),
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
@@ -162,36 +162,36 @@ object TestResourceServer {
                          JWKSet(java.util.List.of(serverKey, serverRsaKey)),
                          apiKey
                        )
-      store <- database.fold(TestDatabase.scoped())(ZIO.succeed(_))
-      config = ServerConfig(
-                 HostName("127.0.0.1"),
-                 // The system chooses one. One chosen here could be taken before the server has it
-                 Port(0),
-                 PublicUrl("https://api.example/v1"),
-                 requestLimit,
-                 ByteLimit(64 * 1024 * 1024),
-                 PositiveDuration(0, SECONDS),
-                 MetricsConfig(HostName("127.0.0.1"), Port(0)),
-                 AccessTokenConfig(
-                   Issuer("https://as.example"),
-                   AudienceMember("https://api.example")
-                 ),
-                 SigningKeyConfig(authorization.jwksUri),
-                 IntrospectionConfig(
-                   authorization.introspectionUri,
-                   ClientId("api"),
-                   valueOf(ClientSigningKey.either(apiKey.toJSONString)),
-                   cacheTime = cacheTime
-                 ),
-                 nonceConfig,
-                 ProofStoreConfig.Postgres(store.config),
-                 Environment.Production
-               )
+      openTestDatabase <- testDatabase.fold(TestDatabase.scoped())(ZIO.succeed(_))
+      serverConfig      = ServerConfig(
+                       HostName("127.0.0.1"),
+                       // The system chooses one. One chosen here could be taken before the server has it
+                       Port(0),
+                       PublicUrl("https://api.example/v1"),
+                       requestLimit,
+                       ByteLimit(64 * 1024 * 1024),
+                       PositiveDuration(0, SECONDS),
+                       MetricsConfig(HostName("127.0.0.1"), Port(0)),
+                       AccessTokenConfig(
+                         Issuer("https://as.example"),
+                         AudienceMember("https://api.example")
+                       ),
+                       SigningKeyConfig(authorization.jwksUri),
+                       IntrospectionConfig(
+                         authorization.introspectionUri,
+                         ClientId("api"),
+                         valueOf(ClientSigningKey.either(apiKey.toJSONString)),
+                         cacheTime = cacheTime
+                       ),
+                       nonceConfig,
+                       ProofStoreConfig.Postgres(openTestDatabase.config),
+                       Environment.Production
+                     )
       listening        <- Promise.make[Nothing, Port]
       metricsListening <- Promise.make[Nothing, Port]
       running          <- ResourceServer
                    .run(
-                     config,
+                     serverConfig,
                      api,
                      authorization.trust,
                      listening.succeed(_).unit,

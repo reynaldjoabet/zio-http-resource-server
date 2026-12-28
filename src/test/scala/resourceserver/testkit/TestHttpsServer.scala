@@ -80,10 +80,13 @@ object TestHttpsServer {
       String(exchange.getRequestBody.readAllBytes(), UTF_8)
     )
     try
-      answer(received).foreach { found =>
-        found.headers.foreach((name, value) => exchange.getResponseHeaders.set(name, value))
-        val bytes = found.body.getBytes(UTF_8)
-        exchange.sendResponseHeaders(found.status, if (bytes.isEmpty) -1L else bytes.length.toLong)
+      answer(received).foreach { foundAnswer =>
+        foundAnswer.headers.foreach((name, value) => exchange.getResponseHeaders.set(name, value))
+        val bytes = foundAnswer.body.getBytes(UTF_8)
+        exchange.sendResponseHeaders(
+          foundAnswer.status,
+          if (bytes.isEmpty) -1L else bytes.length.toLong
+        )
         exchange.getResponseBody.write(bytes)
       }
     finally exchange.close()

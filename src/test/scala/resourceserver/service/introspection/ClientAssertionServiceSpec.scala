@@ -22,18 +22,20 @@ object ClientAssertionServiceSpec extends ZIOSpecDefault {
       zio.ZIO
         .foreach(List[JWK](serverKey, serverRsaKey)) { key =>
           for {
-            _      <- TestClock.setTime(now)
-            text   <- service(key).create.map(_.clientAssertion.value)
-            message = SignedJwt.read(text)
-            claims  = message.flatMap(_.claims[ClientAssertionClaims].toOption)
+            _                    <- TestClock.setTime(now)
+            text                 <- service(key).create.map(_.clientAssertion.value)
+            message               = SignedJwt.read(text)
+            clientAssertionClaims = message.flatMap(_.claims[ClientAssertionClaims].toOption)
           } yield assertTrue(
             message.exists(_.isSignedBy(key.toPublicJWK)),
             message.exists(_.hasType(JwtType.ClientAuthentication)),
             message.flatMap(_.keyId).contains(key.getKeyID.nn),
-            claims.exists(found =>
-              found.iss == "api" && found.sub == "api" &&
-                found.aud.members == Set(AudienceMember("https://as.example")) &&
-                found.exp.getEpochSecond == now.getEpochSecond + 60
+            clientAssertionClaims.exists(foundClientAssertionClaims =>
+              foundClientAssertionClaims.iss == "api" && foundClientAssertionClaims.sub == "api" &&
+                foundClientAssertionClaims.aud.members == Set(
+                  AudienceMember("https://as.example")
+                ) &&
+                foundClientAssertionClaims.exp.getEpochSecond == now.getEpochSecond + 60
             )
           )
         }

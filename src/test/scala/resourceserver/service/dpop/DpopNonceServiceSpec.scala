@@ -30,14 +30,14 @@ object DpopNonceServiceSpec extends ZIOSpecDefault {
   def spec = suite("DpopNonceService")(
     test("accepts a nonce, and gives another one after half of its lifetime") {
       for {
-        fresh <- after(0)
-        half  <- after(149)
-        older <- after(150)
-        last  <- after(300)
+        freshCheckResult <- after(0)
+        half             <- after(149)
+        older            <- after(150)
+        lastCheckResult  <- after(300)
       } yield assertTrue(
-        fresh == CheckResult.Accepted(None),
+        freshCheckResult == CheckResult.Accepted(None),
         half == CheckResult.Accepted(None),
-        List(older, last).forall {
+        List(older, lastCheckResult).forall {
           case CheckResult.Accepted(Some(_)) => true
           case _                             => false
         }
@@ -54,17 +54,23 @@ object DpopNonceServiceSpec extends ZIOSpecDefault {
         .map(checked => assertTrue(isRefused(checked)))
     },
     test("accepts a nonce of the previous key, and makes new ones with the new key") {
-      val changed = DpopNonceService(DpopNonceConfig(nonceKey(), previousKey = Some(key)))
+      val changedDpopNonceService =
+        DpopNonceService(DpopNonceConfig(nonceKey(), previousKey = Some(key)))
       for {
-        _          <- TestClock.setTime(now)
-        old        <- changed.check(Some(DpopNonceService.createAt(key, now)))
-        freshNonce <- changed.check(None).map {
+        _              <- TestClock.setTime(now)
+        oldCheckResult <- changedDpopNonceService.check(Some(DpopNonceService.createAt(key, now)))
+        freshNonce     <- changedDpopNonceService.check(None).map {
                         case CheckResult.Refused(nonce) => Some(nonce)
                         case CheckResult.Accepted(next) => next
                       }
-        found <- service.check(freshNonce)
-        again <- changed.check(freshNonce)
-      } yield assertTrue(!isRefused(old), freshNonce.isDefined, isRefused(found), !isRefused(again))
+        foundCheckResult <- service.check(freshNonce)
+        again            <- changedDpopNonceService.check(freshNonce)
+      } yield assertTrue(
+        !isRefused(oldCheckResult),
+        freshNonce.isDefined,
+        isRefused(foundCheckResult),
+        !isRefused(again)
+      )
     },
     test("refuses no nonce, another text and one with any byte changed") {
       val bytes   = Base64.getUrlDecoder.decode(DpopNonceService.createAt(key, now))
@@ -76,19 +82,19 @@ object DpopNonceServiceSpec extends ZIOSpecDefault {
       )
       val sent = None :: (DpopNonce("a") :: DpopNonce("&&") :: changed.toList).map(Some(_))
       for {
-        _     <- TestClock.setTime(now)
-        found <- zio.ZIO.foreach(sent)(service.check)
-      } yield assertTrue(found.size == 39, found.forall(isRefused))
+        _                 <- TestClock.setTime(now)
+        foundCheckResults <- zio.ZIO.foreach(sent)(service.check)
+      } yield assertTrue(foundCheckResults.size == 39, foundCheckResults.forall(isRefused))
     },
     test("what it gives after a refusal is accepted") {
       for {
-        _     <- TestClock.setTime(now)
-        found <- service.check(None)
-        again <- found match {
+        _                <- TestClock.setTime(now)
+        foundCheckResult <- service.check(None)
+        again            <- foundCheckResult match {
                    case CheckResult.Refused(freshNonce) => service.check(Some(freshNonce))
                    case other                           => zio.ZIO.succeed(other)
                  }
-      } yield assertTrue(isRefused(found), again == CheckResult.Accepted(None))
+      } yield assertTrue(isRefused(foundCheckResult), again == CheckResult.Accepted(None))
     },
     test("refuses a key that is too short or not random, and never prints one") {
       def read(bytes: Array[Byte]) =

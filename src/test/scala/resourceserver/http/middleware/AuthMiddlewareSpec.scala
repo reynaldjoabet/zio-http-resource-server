@@ -34,8 +34,11 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
   private val accepts: RequestVerifier =
     (_, _, _, _) => ZIO.succeed(VerifiedRequest(claims, None))
 
-  private def refuses(error: AuthError, token: Option[AccessTokenClaims]): RequestVerifier =
-    (_, _, _, _) => ZIO.fail(RefusedRequest(error, token))
+  private def refuses(
+      authError: AuthError,
+      accessTokenClaims: Option[AccessTokenClaims]
+  ): RequestVerifier =
+    (_, _, _, _) => ZIO.fail(RefusedRequest(authError, accessTokenClaims))
 
   private val sender = Map("subject" -> "user-1", "clientId" -> "client-1", "tokenId" -> "token-1")
 
@@ -44,12 +47,12 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     *   a request for `/accounts/slow` is worked on, and never answered
     */
   private def protect(
-      verifier: RequestVerifier,
+      requestVerifier: RequestVerifier,
       begun: Option[Promise[Nothing, Unit]] = None
   ): UIO[ApiRoutes] =
     RefusalLog.make.map(refusalLog =>
       AuthMiddleware(
-        verifier,
+        requestVerifier,
         PublicUrl("https://api.example"),
         HttpsUrl("https://api.example/.well-known/oauth-protected-resource"),
         refusalLog
@@ -139,8 +142,8 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
       for {
         refusalLog <- RefusalLog.make
         before     <- count
-        write       = (error: AuthError, token: Option[AccessTokenClaims]) =>
-                  refusalLog.write("GET", "/accounts", RefusedRequest(error, token))
+        write       = (authError: AuthError, accessTokenClaims: Option[AccessTokenClaims]) =>
+                  refusalLog.write("GET", "/accounts", RefusedRequest(authError, accessTokenClaims))
         _      <- write(AuthError.NoCredentials, None).repeatN(999)
         flood  <- lines(before)
         _      <- write(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims))

@@ -99,8 +99,8 @@ object TestDatabase {
     *   false for a database without tables
     */
   def scoped(migrated: Boolean = true): URIO[Scope, TestDatabase] =
-    ZIO.acquireRelease(ZIO.succeedBlocking(create(migrated)))(database =>
-      ZIO.succeedBlocking(execute(User, s"DROP DATABASE ${database.config.name} WITH (FORCE)"))
+    ZIO.acquireRelease(ZIO.succeedBlocking(create(migrated)))(testDatabase =>
+      ZIO.succeedBlocking(execute(User, s"DROP DATABASE ${testDatabase.config.name} WITH (FORCE)"))
     )
 
   private def create(migrated: Boolean): TestDatabase = synchronized {

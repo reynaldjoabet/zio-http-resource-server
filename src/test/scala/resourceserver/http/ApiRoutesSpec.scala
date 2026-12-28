@@ -26,7 +26,7 @@ object ApiRoutesSpec extends ZIOSpecDefault {
     def verify(
         authorizationHeaders: List[String],
         proofHeaders: List[String],
-        request: ReceivedRequest,
+        receivedRequest: ReceivedRequest,
         required: AccessRequirement
     ): IO[RefusedRequest, VerifiedRequest] = ZIO.fail(RefusedRequest(AuthError.NoCredentials, None))
   }
@@ -38,7 +38,7 @@ object ApiRoutesSpec extends ZIOSpecDefault {
     def verify(
         authorizationHeaders: List[String],
         proofHeaders: List[String],
-        request: ReceivedRequest,
+        receivedRequest: ReceivedRequest,
         required: AccessRequirement
     ): IO[RefusedRequest, VerifiedRequest] =
       ZIO.fail(RefusedRequest(AuthError.InsufficientScope(required.scope), None))

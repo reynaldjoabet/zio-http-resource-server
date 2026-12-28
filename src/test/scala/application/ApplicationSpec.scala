@@ -32,9 +32,9 @@ object ApplicationSpec extends ZIOSpecDefault {
         Routes(
           Method.GET / "notes" -> handler { (_: Request) =>
             for {
-              claims <- ZIO.service[AccessTokenClaims]
-              user    = claims.sub: String
-              count  <-
+              accessTokenClaims <- ZIO.service[AccessTokenClaims]
+              user               = accessTokenClaims.sub: String
+              count             <-
                 database.run(
                   sql"SELECT count(*) FROM note WHERE owner = $user".query[Long].run().head
                 )
@@ -54,7 +54,7 @@ object ApplicationSpec extends ZIOSpecDefault {
       .tap(_.requireTables(List("note")))
       .map(notes)
 
-  private def withNotes(database: TestDatabase) = database.transact {
+  private def withNotes(testDatabase: TestDatabase) = testDatabase.transact {
     val _ = sql"CREATE TABLE note (owner text NOT NULL)".update.run()
     val _ = sql"GRANT SELECT ON note TO resource_server".update.run()
     sql"INSERT INTO note VALUES ('anna'), ('anna'), ('ben')".update.run()
@@ -63,32 +63,33 @@ object ApplicationSpec extends ZIOSpecDefault {
   def spec = suite("an application with the server as a library")(
     test("has its own routes, protected, with the database of the server") {
       for {
-        database <- TestDatabase.scoped()
-        _        <- withNotes(database)
-        server   <- TestResourceServer.start(database = Some(database), api = api)
-        noToken  <- TestHttpClient.send(server.port, "/notes")
-        anna     <- server.call("GET", "/notes", "notes:read", user = "anna")
-        onlyRead <- server.call("POST", "/notes", "notes:read", user = "anna")
-        refused  <- server.call("POST", "/notes", "notes:write", user = "anna")
+        testDatabase       <- TestDatabase.scoped()
+        _                  <- withNotes(testDatabase)
+        testResourceServer <- TestResourceServer.start(testDatabase = Some(testDatabase), api = api)
+        noToken            <- TestHttpClient.send(testResourceServer.port, "/notes")
+        anna               <- testResourceServer.call("GET", "/notes", "notes:read", user = "anna")
+        onlyRead           <- testResourceServer.call("POST", "/notes", "notes:read", user = "anna")
+        refusedReply       <- testResourceServer.call("POST", "/notes", "notes:write", user = "anna")
         // The example of this project is not there unless the application adds it
-        me       <- server.call("GET", "/me", "profile:read")
-        metadata <- TestHttpClient.send(server.port, "/.well-known/oauth-protected-resource/v1")
+        me       <- testResourceServer.call("GET", "/me", "profile:read")
+        metadata <-
+          TestHttpClient.send(testResourceServer.port, "/.well-known/oauth-protected-resource/v1")
       } yield assertTrue(
         noToken.status == 401,
         (anna.status, anna.body) == (200, "anna has 2"),
         anna.headers.get("x-content-type-options").contains("nosniff"),
         onlyRead.status == 403,
         onlyRead.body.contains("insufficient_scope"),
-        refused.status == 409,
-        refused.body == """{"error":"conflict","error_description":"Too many 'notes'"}""",
+        refusedReply.status == 409,
+        refusedReply.body == """{"error":"conflict","error_description":"Too many 'notes'"}""",
         me.status == 404,
         metadata.body.contains(""""scopes_supported":["notes:read","notes:write"]""")
       )
     },
     test("does not start when its API cannot be made") {
       for {
-        database <- TestDatabase.scoped()
-        failure  <- TestResourceServer.start(database = Some(database), api = api).flip
+        testDatabase <- TestDatabase.scoped()
+        failure      <- TestResourceServer.start(testDatabase = Some(testDatabase), api = api).flip
       } yield assertTrue(
         failure.getMessage.contains("API"),
         failure.getMessage.contains("Tables are missing: note")
@@ -96,15 +97,15 @@ object ApplicationSpec extends ZIOSpecDefault {
     },
     test("can still use the database while its own scope closes") {
       for {
-        database <- TestDatabase.scoped()
-        _        <- withNotes(database)
-        closed   <- Promise.make[Nothing, Long]
-        _        <- ZIO.scoped(
+        testDatabase <- TestDatabase.scoped()
+        _            <- withNotes(testDatabase)
+        closed       <- Promise.make[Nothing, Long]
+        _            <- ZIO.scoped(
                TestResourceServer.start(
-                 database = Some(database),
-                 api = found =>
-                   api(found) <* ZIO.addFinalizer(
-                     ZIO.foreachDiscard(found)(
+                 testDatabase = Some(testDatabase),
+                 api = foundDatabase =>
+                   api(foundDatabase) <* ZIO.addFinalizer(
+                     ZIO.foreachDiscard(foundDatabase)(
                        _.run(sql"SELECT count(*) FROM note".query[Long].run().head)
                          .flatMap(closed.succeed(_))
                      )
@@ -116,11 +117,11 @@ object ApplicationSpec extends ZIOSpecDefault {
     },
     test("undoes a transaction that ends with an error, or that changes too many rows") {
       for {
-        database <- TestDatabase.scoped()
-        _        <- withNotes(database)
-        _        <- database.transact(sql"GRANT DELETE ON note TO resource_server".update.run())
-        shared   <- CommonDatabase.scoped(database.config)
-        refused  <- shared.runOrRollback {
+        testDatabase <- TestDatabase.scoped()
+        _            <- withNotes(testDatabase)
+        _            <- testDatabase.transact(sql"GRANT DELETE ON note TO resource_server".update.run())
+        shared       <- CommonDatabase.scoped(testDatabase.config)
+        refused      <- shared.runOrRollback {
                      val _ = sql"DELETE FROM note".update.run()
                      Left("no"): Either[String, Unit]
                    }.either

@@ -13,9 +13,16 @@ class ConfirmationSuite extends TypeSuite {
   private val key         = JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I")
   private val certificate = CertificateThumbprint("bwcK0esc3ACC3DB2Y5_lESsXE8o9ltc05O89jdN-dg2")
 
-  private def constrains(name: String, cnf: String, expected: SenderConstraint): Unit =
+  private def constrains(
+      name: String,
+      cnf: String,
+      expectedSenderConstraint: SenderConstraint
+  ): Unit =
     test(s"Confirmation.senderConstraint: $name") {
-      assertEquals(JsonReader.read[Confirmation](cnf).map(_.senderConstraint), Right(expected))
+      assertEquals(
+        JsonReader.read[Confirmation](cnf).map(_.senderConstraint),
+        Right(expectedSenderConstraint)
+      )
     }
 
   constrains("a DPoP key", s"{$jkt}", SenderConstraint.Dpop(key))

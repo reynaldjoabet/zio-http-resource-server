@@ -34,18 +34,19 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
       proofs: List[String]
   ): IO[RefusedRequest, VerifiedRequest] =
     ZIO.scoped(for {
-      _          <- TestClock.setTime(now)
-      used       <- InMemoryUsedProofRepository.make
-      revocation <- IntrospectionService.scoped(
+      _                           <- TestClock.setTime(now)
+      inMemoryUsedProofRepository <- InMemoryUsedProofRepository.make
+      revocation                  <- IntrospectionService.scoped(
                       _ => ZIO.succeed(IntrospectionResponse(active = true)),
                       introspection
                     )
-      verifier = RequestVerifier(
-                   AccessTokenVerifier(config, signingKeys),
-                   DpopProofVerifier(DpopProofConfig(), nonceService, used),
-                   revocation
-                 )
-      verified <- verifier.verify(authorization, proofs, request, AccessRequirement(read))
+      requestVerifier =
+        RequestVerifier(
+          AccessTokenVerifier(config, signingKeys),
+          DpopProofVerifier(DpopProofConfig(), nonceService, inMemoryUsedProofRepository),
+          revocation
+        )
+      verified <- requestVerifier.verify(authorization, proofs, request, AccessRequirement(read))
     } yield verified)
 
   /**

@@ -32,25 +32,25 @@ object ResourceServerLoadTest extends ZIOAppDefault {
 
   def run: ZIO[Any, Any, Any] = ZIO.scoped {
     for {
-      server <- TestResourceServer.start(
-                  requestLimit = ConcurrentRequestLimit(200),
-                  cacheTime = PositiveDuration(10, SECONDS)
-                )
-      _ <- round(server, 64).debug("warm-up")
+      testResourceServer <- TestResourceServer.start(
+                              requestLimit = ConcurrentRequestLimit(200),
+                              cacheTime = PositiveDuration(10, SECONDS)
+                            )
+      _ <- round(testResourceServer, 64).debug("warm-up")
       _ <- ZIO.foreachDiscard(Connections ++ Connections)(connections =>
-             round(server, connections).debug(s"$connections connections")
+             round(testResourceServer, connections).debug(s"$connections connections")
            )
     } yield ()
   }
 
-  private def round(server: TestResourceServer, connections: Int): Task[String] =
+  private def round(testResourceServer: TestResourceServer, connections: Int): Task[String] =
     for {
-      tokens   <- ZIO.replicateZIO(Tokens)(server.newToken()).map(_.toVector)
-      nonce    <- server.nonce(tokens.head)
+      tokens   <- ZIO.replicateZIO(Tokens)(testResourceServer.newToken()).map(_.toVector)
+      nonce    <- testResourceServer.nonce(tokens.head)
       requests <- ZIO
                     .foreachPar(Vector.range(0, Proofs)) { n =>
                       val token = tokens(n % Tokens)
-                      server.newProof(token, Some(nonce)).map(request(token, _))
+                      testResourceServer.newProof(token, Some(nonce)).map(request(token, _))
                     }
                     .withParallelism(8)
       next     = AtomicInteger()
@@ -58,7 +58,7 @@ object ResourceServerLoadTest extends ZIOAppDefault {
       end      = started + RoundTime.toNanos
       sent    <- ZIO
                 .foreachPar(Vector.range(0, connections))(_ =>
-                  ZIO.attemptBlocking(send(server.port, requests, next, end))
+                  ZIO.attemptBlocking(send(testResourceServer.port, requests, next, end))
                 )
                 .map(_.flatten)
       finished <- Clock.nanoTime

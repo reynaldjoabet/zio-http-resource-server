@@ -83,22 +83,22 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
     },
     test("refuses a large answer while another client does not read its own, and small ones not") {
       for {
-        port       <- server(30.seconds)
-        hangUp     <- Scope.make
-        (_, first) <- hangUp.extend(stalled(port, "/large"))
-        refused    <- get(port, "/large")
-        failed     <- get(port, "/failed")
-        small      <- get(port, "/small")
-        _          <- hangUp.close(Exit.unit)
+        port         <- server(30.seconds)
+        hangUp       <- Scope.make
+        (_, first)   <- hangUp.extend(stalled(port, "/large"))
+        refusedReply <- get(port, "/large")
+        failed       <- get(port, "/failed")
+        small        <- get(port, "/small")
+        _            <- hangUp.close(Exit.unit)
         // The server hears of it a moment later
-        after <- get(port, "/large").repeatUntil(_.status == 200)
+        afterReply <- get(port, "/large").repeatUntil(_.status == 200)
       } yield assertTrue(
         first.contains("200"),
-        refused.status == 503,
-        refused.headers.get("retry-after").contains("1"),
+        refusedReply.status == 503,
+        refusedReply.headers.get("retry-after").contains("1"),
         failed.status == 503,
         small.status == 200,
-        after.body.length == Large
+        afterReply.body.length == Large
       )
     },
     test("ends an answer that nobody reads, also when the client goes on sending") {
@@ -110,9 +110,9 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
                .ignore
                .repeat(Schedule.spaced(100.millis))
                .forkScoped
-        refused <- get(port, "/large")
-        after   <- get(port, "/large").repeatUntil(_.status == 200)
-      } yield assertTrue(refused.status == 503, after.body.length == Large)
+        refusedReply <- get(port, "/large")
+        afterReply   <- get(port, "/large").repeatUntil(_.status == 200)
+      } yield assertTrue(refusedReply.status == 503, afterReply.body.length == Large)
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
 

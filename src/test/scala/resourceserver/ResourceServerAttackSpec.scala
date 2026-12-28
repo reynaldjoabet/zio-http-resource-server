@@ -312,19 +312,19 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     ),
     refusesToken("a signature of zeros", "BadSignature")(target =>
       for {
-        token <- target.server.newToken().map(withSignature(_)(_.map(_ => 0.toByte)))
-        proof <- target.proofFor(token)
-        found <- target.send(token, proof)
-      } yield found
+        token       <- target.server.newToken().map(withSignature(_)(_.map(_ => 0.toByte)))
+        proof       <- target.proofFor(token)
+        foundResult <- target.send(token, proof)
+      } yield foundResult
     ),
     refusesToken("the claims of one token with the signature of another", "BadSignature")(target =>
       for {
-        mine   <- target.server.newToken().map(_.split('.'))
-        others <- target.server.newToken(_.updated("sub", text("admin"))).map(_.split('.'))
-        token   = s"${mine(0)}.${others(1)}.${mine(2)}"
-        proof  <- target.proofFor(token)
-        found  <- target.send(token, proof)
-      } yield found
+        mine        <- target.server.newToken().map(_.split('.'))
+        others      <- target.server.newToken(_.updated("sub", text("admin"))).map(_.split('.'))
+        token        = s"${mine(0)}.${others(1)}.${mine(2)}"
+        proof       <- target.proofFor(token)
+        foundResult <- target.send(token, proof)
+      } yield foundResult
     )
   )
 
@@ -372,8 +372,8 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         "a longer name"      -> ((claims: Members) => claims.updated("scope", text("profile:readonly"))),
         "a shorter name"     -> ((claims: Members) => claims.updated("scope", text("profile"))),
         "capitals"           -> ((claims: Members) => claims.updated("scope", text("PROFILE:READ"))),
-        "the name in pieces" -> ((claims: Members) =>
-          claims.updated("scope", text("profile: read"))
+        "the name in pieces" -> ((claimMembers: Members) =>
+          claimMembers.updated("scope", text("profile: read"))
         )
       ).map((name, change) =>
         refuses(name, 403, "insufficient_scope", "InsufficientScope")(_.sendToken(change))
@@ -384,20 +384,20 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
   private val leakedRequests = suite("A2, A5: a request that somebody read")(
     test("refuses a proof the second time, also with its signature changed to another valid one") {
       for {
-        target   <- ZIO.service[Target]
-        token    <- target.server.newToken()
-        proof    <- target.proofFor(token)
-        first    <- target.send(token, proof)
-        again    <- target.send(token, proof)
-        other    <- target.send(token, otherValidSignature(proof))
-        rewritten = sameSignatureWrittenDifferently(proof)
-        written  <- target.send(token, rewritten)
+        target         <- ZIO.service[Target]
+        token          <- target.server.newToken()
+        proof          <- target.proofFor(token)
+        firstResult    <- target.send(token, proof)
+        repeatedResult <- target.send(token, proof)
+        otherResult    <- target.send(token, otherValidSignature(proof))
+        rewritten       = sameSignatureWrittenDifferently(proof)
+        written        <- target.send(token, rewritten)
       } yield assertTrue(
-        first.reply.status == 200,
+        firstResult.reply.status == 200,
         otherValidSignature(proof) != proof,
         written.reply.status == 401
-      ) && refused(again, 401, "invalid_dpop_proof", "AlreadyUsed") &&
-        refused(other, 401, "invalid_dpop_proof", "AlreadyUsed")
+      ) && refused(repeatedResult, 401, "invalid_dpop_proof", "AlreadyUsed") &&
+        refused(otherResult, 401, "invalid_dpop_proof", "AlreadyUsed")
     },
     test("the changed signature is a valid one, or the test above says nothing") {
       for {
@@ -482,15 +482,15 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         headers = target
                     .proofFor(token)
                     .map(proof => List("Authorization" -> s"DPoP $token", "DPoP" -> proof))
-        head    <- headers.flatMap(target.send(_, method = "HEAD"))
-        slash   <- headers.flatMap(target.send(_, path = "/me/"))
-        changed <- headers.flatMap(sent =>
-                     target.send(("X-HTTP-Method-Override" -> "GET") :: sent, method = "POST")
-                   )
+        head          <- headers.flatMap(target.send(_, method = "HEAD"))
+        slash         <- headers.flatMap(target.send(_, path = "/me/"))
+        changedResult <- headers.flatMap(sent =>
+                           target.send(("X-HTTP-Method-Override" -> "GET") :: sent, method = "POST")
+                         )
       } yield assertTrue(
         head.reply.status >= 400,
         slash.reply.status >= 400,
-        changed.reply.status >= 400
+        changedResult.reply.status >= 400
       )
     }
   )
@@ -515,17 +515,18 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
           target <- ZIO.service[Target]
           nonce  <- make(target)
           change  = (value: String) =>
-                     (claims: Members) =>
-                       if (value.isEmpty) claims - "nonce" else claims.updated("nonce", text(value))
-          token  <- target.server.newToken()
-          result <- target.proofFor(token, change(nonce)).flatMap(target.send(token, _))
-          fresh   = result.reply.headers.getOrElse("dpop-nonce", "")
-          next   <- target.proofFor(token, change(fresh)).flatMap(target.send(token, _))
+                     (claimMembers: Members) =>
+                       if (value.isEmpty) claimMembers - "nonce"
+                       else claimMembers.updated("nonce", text(value))
+          token      <- target.server.newToken()
+          result     <- target.proofFor(token, change(nonce)).flatMap(target.send(token, _))
+          fresh       = result.reply.headers.getOrElse("dpop-nonce", "")
+          nextResult <- target.proofFor(token, change(fresh)).flatMap(target.send(token, _))
         } yield assertTrue(
           result.reply.status == 401,
           result.challenge.contains("error=\"use_dpop_nonce\""),
           fresh.nonEmpty,
-          next.reply.status == 200
+          nextResult.reply.status == 200
         )
       }
     )*
@@ -628,10 +629,10 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     ),
     test("refuses a token in the address, the body, a cookie or under another scheme") {
       for {
-        target <- ZIO.service[Target]
-        token  <- target.server.newToken()
-        proof   = target.proofFor(token).map("DPoP" -> _)
-        found  <-
+        target       <- ZIO.service[Target]
+        token        <- target.server.newToken()
+        proof         = target.proofFor(token).map("DPoP" -> _)
+        foundResults <-
           ZIO.collectAll(
             List(
               proof.flatMap(sent => target.send(List(sent), path = s"/me?access_token=$token")),
@@ -646,9 +647,9 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
             )
           )
       } yield assertTrue(
-        found.map(_.reply.status) == List(401, 401, 401, 401),
-        found.map(_.problems) == List.fill(4)(List("NoCredentials")),
-        found.forall(!_.challenge.contains("error="))
+        foundResults.map(_.reply.status) == List(401, 401, 401, 401),
+        foundResults.map(_.problems) == List.fill(4)(List("NoCredentials")),
+        foundResults.forall(!_.challenge.contains("error="))
       )
     }
   )
@@ -693,8 +694,8 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         wrong = found.filter((name, _, status) =>
                   status != 401 && !(status == 200 && (name == "extra" || name == "jti"))
                 )
-        after <- target.sendToken()
-      } yield assertTrue(wrong.isEmpty, after.reply.status == 200)
+        afterResult <- target.sendToken()
+      } yield assertTrue(wrong.isEmpty, afterResult.reply.status == 200)
     },
     test("strange headers of a token and a proof") {
       val headers = List[Members => Members](
@@ -718,11 +719,11 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         proofs <- ZIO.foreach(headers)(change =>
                     target.sendProof(header = change, sign = with256(otherKey))
                   )
-        after <- target.sendToken()
+        afterResult <- target.sendToken()
       } yield assertTrue(
         tokens.map(_.reply.status).forall(_ == 401),
         proofs.map(_.reply.status).forall(_ == 401),
-        after.reply.status == 200
+        afterResult.reply.status == 200
       )
     },
     test("texts that only look like a token or a proof") {
@@ -735,11 +736,11 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         tokens <- ZIO.foreach(texts)(target.send(_, proof))
         proofs <- ZIO.foreach(texts)(target.send(valid, _))
         // None of them has used up the proof
-        after <- target.send(valid, proof)
+        afterResult <- target.send(valid, proof)
       } yield assertTrue(
         tokens.map(_.reply.status).forall(status => status == 400 || status == 401),
         proofs.map(_.reply.status).forall(_ == 401),
-        after.reply.status == 200
+        afterResult.reply.status == 200
       )
     }
   )

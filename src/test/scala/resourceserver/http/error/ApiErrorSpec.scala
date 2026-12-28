@@ -13,8 +13,8 @@ object ApiErrorSpec extends ZIOSpecDefault {
 
   def spec = suite("ApiError")(
     test("the answers have the status and the header that the RFCs ask for") {
-      def answer(error: AuthError) =
-        (ApiError.Refused(error).status.code, ApiError.challenge(error).map(_.render))
+      def answer(authError: AuthError) =
+        (ApiError.Refused(authError).status.code, ApiError.challenge(authError).map(_.render))
       val algs = "algs=\"ES256 PS256 Ed25519 EdDSA\""
       assertTrue(
         answer(AuthError.NoCredentials) == (401, Some(s"DPoP $algs")),

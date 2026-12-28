@@ -17,13 +17,17 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
 
   private def verify(
       token: String,
-      keys: SigningKeyRepository = signingKeys
+      signingKeyRepository: SigningKeyRepository = signingKeys
   ): IO[AuthError, AccessTokenClaims] =
-    TestClock.setTime(now) *> AccessTokenVerifier(config, keys).verify(accessToken(token))
+    TestClock.setTime(now) *> AccessTokenVerifier(config, signingKeyRepository).verify(
+      accessToken(token)
+    )
 
-  private def refuses(name: String, error: AccessTokenError)(token: => String) =
+  private def refuses(name: String, accessTokenError: AccessTokenError)(token: => String) =
     test(s"refuses $name") {
-      verify(token).either.map(found => assertTrue(found == Left(AuthError.InvalidToken(error))))
+      verify(token).either.map(found =>
+        assertTrue(found == Left(AuthError.InvalidToken(accessTokenError)))
+      )
     }
 
   private def accepts(name: String)(token: => String) =
@@ -34,10 +38,12 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
 
   def spec = suite("AccessTokenVerifier")(
     test("a valid token gives its claims") {
-      verify(token()).map(claims =>
+      verify(token()).map(accessTokenClaims =>
         assertTrue(
-          claims.sub == Subject("user-1"),
-          claims.scope.contains(Scope(ScopeToken("accounts:read"), ScopeToken("accounts:write")))
+          accessTokenClaims.sub == Subject("user-1"),
+          accessTokenClaims.scope.contains(
+            Scope(ScopeToken("accounts:read"), ScopeToken("accounts:write"))
+          )
         )
       )
     },
@@ -45,14 +51,14 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPs256(serverRsaKey))
     ),
     test("accepts Ed25519 under both names, and refuses a wrong signature of it") {
-      val (sign, key) = ed25519("server")
-      val (wrong, _)  = ed25519("server")
+      val (sign, key)    = ed25519("server")
+      val (wrongSign, _) = ed25519("server")
       ZIO
         .foreach(List("Ed25519", "EdDSA")) { name =>
           for {
             _     <- verify(token(_.updated("alg", s"\"$name\""), sign = sign), withKey(key))
             found <-
-              verify(token(_.updated("alg", s"\"$name\""), sign = wrong), withKey(key)).either
+              verify(token(_.updated("alg", s"\"$name\""), sign = wrongSign), withKey(key)).either
           } yield assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)))
         }
         .map(_.reduce(_ && _))
@@ -167,8 +173,9 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         .map(found => assertTrue(found.forall(identity)))
     },
     test("says when the keys cannot be read") {
-      val down: SigningKeyRepository = _ => ZIO.fail(AuthError.Unavailable("keys"))
-      verify(token(), down).either.map(found =>
+      val unavailableSigningKeyRepository: SigningKeyRepository =
+        _ => ZIO.fail(AuthError.Unavailable("keys"))
+      verify(token(), unavailableSigningKeyRepository).either.map(found =>
         assertTrue(found == Left(AuthError.Unavailable("keys")))
       )
     }
