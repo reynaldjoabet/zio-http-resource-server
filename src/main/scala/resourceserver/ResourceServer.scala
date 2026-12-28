@@ -11,6 +11,7 @@ import resourceserver.config.*
 import resourceserver.config.dpop.*
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
+import resourceserver.http.error.RefusalLog
 import resourceserver.http.health.{HealthRoutes, ReadinessDrain}
 import resourceserver.http.metadata.MetadataRoutes
 import resourceserver.http.metrics.MetricsServer
@@ -120,6 +121,7 @@ object ResourceServer {
       requestVerifier        <- ZIO.service[RequestVerifier]
       requestLimitMiddleware <- RequestLimitMiddleware.make(config.requestLimit)
       largeAnswerMiddleware  <- LargeAnswerMiddleware.make(config.unsentLimit)
+      refusalLog             <- RefusalLog.make
       metadataRoutes          = MetadataRoutes(
                          config.publicUrl,
                          config.accessToken.issuer,
@@ -127,7 +129,12 @@ object ResourceServer {
                        )
       protectedRoutes =
         definition.routes(
-          AuthMiddleware(requestVerifier, config.publicUrl, metadataRoutes.metadataUrl)
+          AuthMiddleware(
+            requestVerifier,
+            config.publicUrl,
+            metadataRoutes.metadataUrl,
+            refusalLog
+          )
         )
       never <- ReadinessDrain
                  .serve(Duration.fromScala(config.drainTime), onListening)(draining =>

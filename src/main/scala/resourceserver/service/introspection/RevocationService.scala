@@ -11,10 +11,12 @@ import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.token.AccessToken
+import resourceserver.service.UnsupportedClaims
 
 /**
-  * Refuses tokens that the authorization server has revoked. When it cannot be asked, every token
-  * that it was not asked about just before is refused.
+  * Refuses tokens that the authorization server has revoked, and those that it says something about
+  * that this API cannot act on. When it cannot be asked, every token that it was not asked about
+  * just before is refused.
   */
 trait RevocationService {
   def check(token: AccessToken): IO[AuthError, Unit]
@@ -36,7 +38,7 @@ object RevocationService {
     * share one call. The tokens themselves are not kept, only their hashes.
     */
   private final class LiveRevocationService(
-      answerCache: Cache[AccessToken, IntrospectionClient.Failure, Boolean],
+      answerCache: Cache[AccessToken, IntrospectionClient.Failure, IntrospectionResponse],
       scope: Scope
   ) extends RevocationService {
 
@@ -47,8 +49,11 @@ object RevocationService {
         .forkIn(scope)
         .flatMap(_.join)
         .mapError(_ => AuthError.Unavailable("introspection"))
-        .filterOrFail(identity)(AuthError.InvalidToken(AccessTokenError.Revoked))
-        .unit
+        .flatMap(answer => ZIO.fromEither(judge(answer)).mapError(AuthError.InvalidToken(_)))
+
+    private def judge(answer: IntrospectionResponse): Either[AccessTokenError, Unit] =
+      if (!answer.active) Left(AccessTokenError.Revoked)
+      else UnsupportedClaims.refuse(answer.authorizationDetails, answer.act)
 
   }
 
@@ -58,7 +63,6 @@ object RevocationService {
   ): URIO[Scope, RevocationService] = {
     val lookup = (token: AccessToken) =>
       ask(token)
-        .map(_.active)
         .tapErrorCause(cause => ZIO.logErrorCause("The authorization server was not asked", cause))
     for {
       scope       <- ZIO.scope

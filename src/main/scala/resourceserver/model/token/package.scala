@@ -2,7 +2,7 @@ package resourceserver.model.token
 
 import io.github.iltotore.iron.*
 import io.github.iltotore.iron.constraint.all.*
-import resourceserver.model.{CompiledMatch, Sha256Text, VisibleAscii}
+import resourceserver.model.{CompiledMatch, Sha256Text, UnquotedAscii, VisibleAscii}
 
 // The refined types of an access token, and after them its rules.
 
@@ -11,6 +11,15 @@ import resourceserver.model.{CompiledMatch, Sha256Text, VisibleAscii}
   */
 type CertificateThumbprint = CertificateThumbprint.T
 object CertificateThumbprint extends RefinedSubtype[String, Sha256Text] {
+  given CanEqual[T, T] = CanEqual.derived
+}
+
+/**
+  * An `acr`: the name of a way to log in, such as with a second factor. Several of them are sent
+  * with spaces between them, in quotes (RFC 9470 section 3), so it has neither.
+  */
+type Acr = Acr.T
+object Acr extends RefinedSubtype[String, UnquotedAscii] {
   given CanEqual[T, T] = CanEqual.derived
 }
 

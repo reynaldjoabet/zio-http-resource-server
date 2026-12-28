@@ -15,7 +15,10 @@ as an example.
 4. A nonce of this server in the proof. A client without one gets it with the first refusal.
 5. The authorization server says that the token was not revoked (RFC 7662).
 6. The proof was not used before, on any server.
-7. The token has the scope of the route.
+7. The token has the scope of the route, and the user logged in as the route asks, if it does.
+
+A token with `authorization_details` or `act` is refused, also when only the answer of the introspection has
+them. They can allow less than the scope, or name somebody who acts for the user, and no route here can check that.
 
 If the keys, the authorization server or the database cannot be reached, requests are refused with 503.
 
@@ -30,7 +33,7 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.1-SNAPSHOT" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.2-SNAPSHOT" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs, except the native crypto library, whose jar is a different one for each
@@ -84,6 +87,25 @@ token, write `ApiRoutes.public(Routes(...))` and say why.
 
 For routes that read and change data, `protect(read, write)` takes two scopes: `GET` needs the first one and
 every other method the second.
+
+### Asking for a new login
+
+A token can be used long after its user logged in, by whoever sits at the open computer. For a route that can do
+much harm, ask for a login of just before ([RFC 9470](https://www.rfc-editor.org/rfc/rfc9470)):
+
+```scala
+authMiddleware.protect(Scope(ScopeToken("accounts:write")), LoginRequirement(PositiveDuration(5, MINUTES)))(Routes(...))
+```
+
+After that time the answer is 401 with `error="insufficient_user_authentication"` and `max_age="300"`. The client
+sends the user to the authorization server with the same `max_age`, and repeats the request with the new token. A
+refreshed token does not help: it keeps the time of the login.
+
+- The token needs `auth_time`, so a program without a user can never use such a route.
+- `LoginRequirement(..., List(Acr("...")))` also asks for a way to log in, such as with a second factor. The names
+  are those of the authorization server.
+
+### What `protect` does not check
 
 `protect` checks who sends the request and the scope. It does not check whose data is asked for: each route
 does that itself, see [Whose data is it](#whose-data-is-it).
@@ -189,9 +211,10 @@ It looks like this. Which fields it has, such as `accounts`, is up to you and yo
 "authorization_details": [{ "type": "account_information", "accounts": ["1"] }]
 ```
 
-This server skips it in both places. To use it, add it to `AccessTokenClaims` or `IntrospectionResponse`, and
-check both in the route: Anna may use the account, and the app may see it. Keycloak 26.8.2 refuses it, so there
-it has to be your own database.
+This server refuses such a token, because it would let the app see all accounts otherwise. To use it, read it in
+`AccessTokenClaims` or `IntrospectionResponse`, where it is an `UnreadMember` now, no longer refuse it in
+`UnsupportedClaims`, and check both in the route: Anna may use the account, and the app may see it. Keycloak
+26.8.2 refuses it, so there it has to be your own database.
 
 If only your own apps use the API, and may see all that their user can see, you need none of this.
 
@@ -311,6 +334,7 @@ Tested with Keycloak 26.8.2. This server refuses the tokens that it makes by def
 | Each app | A mapper "Audience" with your `AUDIENCE` as custom audience | `WrongAudience` |
 | Each app | A mapper "Audience" with the client of this API (`CLIENT_ID`) as client audience | The introspection answers `active: false`: `Revoked` |
 | The client of this API | Login with a signed JWT, and the public key of `CLIENT_PRIVATE_KEY` | The introspection is refused: 503 |
+| Each app | The client scope `basic`, which every new app has, for `auth_time` | Routes with a `LoginRequirement` answer 401 |
 | Realm | A client scope for each scope of the routes, such as `profile:read` | 403 |
 
 A name such as `WrongType` is the `problem` in the log of this server. For a realm called `bank`:
@@ -320,6 +344,10 @@ ISSUER=https://auth.example.com/realms/bank
 JWKS_URI=https://auth.example.com/realms/bank/protocol/openid-connect/certs
 INTROSPECTION_URI=https://auth.example.com/realms/bank/protocol/openid-connect/token/introspect
 ```
+
+Keycloak asks for the password again when the client sends `max_age`. Without a step-up flow of your own, `acr` says
+little: it is `1` after a login with a password and also for a program without a user, and `0` when Keycloak did not
+ask because the user was logged in still.
 
 `sub` is Keycloak's id of the user, not the user name, so store that id as the owner of the data.
 
@@ -353,6 +381,21 @@ docker buildx imagetools inspect <image>   # shows the digest
   replaces that.
 - Java has only the modules that the server uses. After adding a library, run the image: the tests use the whole Java
   and do not notice a missing one.
+
+## Logs
+
+Each line is a JSON object. These two say who used the API and how:
+
+| Message | When | Also has |
+|---|---|---|
+| `Request answered` | A request that `protect` let through | `subject`, `clientId`, `tokenId` (the `jti`), `method`, `route`, `status`. `cancelled` when it took too long or the client hung up, `failed` for a mistake of ours |
+| `Request refused` | One that it did not let through | `problem`, `method`, `route`, `status`, and who sent it if the token was valid, for example when a stolen one is tried without its key |
+
+- The lines that a route logs itself have `subject`, `clientId` and `tokenId` too.
+- `route` is the pattern, such as `/accounts/{id}`. The address, the body, tokens and proofs are never logged.
+- In each second at most 100 refusals without a valid token are logged, and 100 with one. The next line says in
+  `skipped` how many were left out. The metrics count all of them.
+- `subject` is about a person, so decide who can read the logs and how long they are kept.
 
 ## Metrics
 

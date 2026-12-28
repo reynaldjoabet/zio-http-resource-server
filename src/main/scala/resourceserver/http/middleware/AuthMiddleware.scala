@@ -3,13 +3,20 @@ package resourceserver.http.middleware
 import zio.*
 import zio.http.{Handler, HandlerAspect, Header, Method, Request, Response, Routes}
 
-import resourceserver.http.error.{ApiError, RefusalCounter}
+import resourceserver.http.error.{ApiError, RefusalCounter, RefusalLog}
 import resourceserver.http.ApiRoutes
 import resourceserver.infra.LogContext
-import resourceserver.model.{HttpsUrl, PublicUrl, Scope as OAuthScope, VerifiedRequest}
+import resourceserver.model.{
+  AccessRequirement,
+  HttpsUrl,
+  PublicUrl,
+  RefusedRequest,
+  Scope as OAuthScope,
+  VerifiedRequest
+}
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.AuthError
-import resourceserver.model.token.AccessTokenClaims
+import resourceserver.model.token.{AccessTokenClaims, LoginRequirement}
 import resourceserver.service.RequestVerifier
 
 /**
@@ -20,11 +27,14 @@ import resourceserver.service.RequestVerifier
   *   the address in the proofs. The `Host` header is not used, because the sender chooses it
   * @param metadataUrl
   *   where clients can read which authorization server gives out the tokens
+  * @param refusalLog
+  *   gets the requests that are refused
   */
 final class AuthMiddleware(
     requestVerifier: RequestVerifier,
     publicUrl: PublicUrl,
-    metadataUrl: HttpsUrl
+    metadataUrl: HttpsUrl,
+    refusalLog: RefusalLog
 ) {
 
   /**
@@ -37,7 +47,21 @@ final class AuthMiddleware(
     *   check
     */
   def protect(scope: OAuthScope)(routes: Routes[AccessTokenClaims, Response]): ApiRoutes =
-    ApiRoutes.checked(routes @@ requires(scope))
+    protectWith(AccessRequirement(scope))(routes)
+
+  /**
+    * For what could do much harm, such as deleting or paying: the user must have logged in just
+    * before. Otherwise the client is told to ask for that (RFC 9470).
+    *
+    * {{{
+    * authMiddleware.protect(scope, LoginRequirement(PositiveDuration(5, MINUTES)))(Routes(...))
+    * }}}
+    *
+    * The authorization server has to put `auth_time` in its tokens, or every request is refused.
+    */
+  def protect(scope: OAuthScope, login: LoginRequirement)(
+      routes: Routes[AccessTokenClaims, Response]
+  ): ApiRoutes = protectWith(AccessRequirement(scope, Some(login)))(routes)
 
   /**
     * For routes that read and change data: `GET` needs one scope and every other method the other
@@ -52,11 +76,61 @@ final class AuthMiddleware(
     protect(read)(Routes(reading)) ++ protect(write)(Routes(writing))
   }
 
-  private def requires(scope: OAuthScope): HandlerAspect[Any, AccessTokenClaims] =
+  private def protectWith(required: AccessRequirement)(
+      routes: Routes[AccessTokenClaims, Response]
+  ): ApiRoutes =
+    ApiRoutes.checked(
+      Routes.fromIterable(
+        routes.routes.flatMap { route =>
+          // Its pattern, such as `/accounts/{id}`: a path can hold something that is not for the logs
+          val name = route.routePattern.pathCodec.render
+          (Routes(route.transform(logged(name, _))) @@ requires(required, name)).routes
+        }
+      )
+    )
+
+  /**
+    * Writes a line for each request that was let through: who sent it with which app and token, and
+    * what came of it. So it can be found what was done with a token that was stolen. The lines that
+    * the route logs itself say who as well.
+    */
+  private def logged(
+      route: String,
+      handler: Handler[AccessTokenClaims, Response, Request, Response]
+  ): Handler[AccessTokenClaims, Response, Request, Response] =
+    Handler.scoped[AccessTokenClaims](
+      Handler.fromFunctionZIO[Request](request =>
+        ZIO.serviceWithZIO[AccessTokenClaims](claims =>
+          handler(request).onExit(exit =>
+            ZIO.logInfo("Request answered") @@ LogContext.kv(
+              "method" -> request.method.name,
+              "route"  -> route,
+              "status" -> status(exit)
+            )
+          ) @@ LogContext.kv(RefusalLog.senderOf(claims)*)
+        )
+      )
+    )
+
+  /**
+    * What a defect and a request that took too long are answered with is decided further outside.
+    */
+  private def status(exit: Exit[Response, Response]): String = exit match {
+    case Exit.Success(response) => response.status.code.toString
+    case Exit.Failure(cause)    =>
+      cause.failureOption.fold(if (cause.isInterrupted) "cancelled" else "failed")(
+        _.status.code.toString
+      )
+  }
+
+  private def requires(
+      required: AccessRequirement,
+      route: String
+  ): HandlerAspect[Any, AccessTokenClaims] =
     HandlerAspect.interceptHandlerStateful(
       Handler.fromFunctionZIO[Request](request =>
-        verify(request, scope).foldZIO(
-          error => refuse(request, error),
+        verify(request, required).foldZIO(
+          refused => refuse(request, route, refused),
           verified => ZIO.succeed((verified.nextNonce, (request, verified.claims)))
         )
       )
@@ -71,14 +145,19 @@ final class AuthMiddleware(
       )
     )
 
-  private def verify(request: Request, scope: OAuthScope): IO[AuthError, VerifiedRequest] =
+  private def verify(
+      request: Request,
+      required: AccessRequirement
+  ): IO[RefusedRequest, VerifiedRequest] =
     for {
-      received <- ZIO.fromEither(readRequest(request)).orElseFail(AuthError.InvalidRequest)
-      found    <- requestVerifier.verify(
+      received <- ZIO
+                    .fromEither(readRequest(request))
+                    .orElseFail(RefusedRequest(AuthError.InvalidRequest, None))
+      found <- requestVerifier.verify(
                  headerValues(request, "Authorization"),
                  headerValues(request, "DPoP"),
                  received,
-                 Some(scope)
+                 required
                )
     } yield found
 
@@ -94,7 +173,12 @@ final class AuthMiddleware(
       uri    <- HttpTargetUri.either(s"$publicUrl${AuthMiddleware.path(request)}")
     } yield ReceivedRequest(method, uri)
 
-  private def refuse(request: Request, error: AuthError): IO[Response, Nothing] = {
+  private def refuse(
+      request: Request,
+      route: String,
+      refused: RefusedRequest
+  ): IO[Response, Nothing] = {
+    val error = refused.error
     val nonce = error match {
       case AuthError.NonceNeeded(freshNonce) => Some(freshNonce)
       case _                                 => None
@@ -108,38 +192,14 @@ final class AuthMiddleware(
           challenge.copy(resourceMetadata = Some(metadataUrl)).render
         )
       )
-    log(request, error) *> RefusalCounter.count(ApiError.Refused(error)) *>
+    refusalLog.write(request.method.name, route, refused) *> RefusalCounter.count(
+      ApiError.Refused(error)
+    ) *>
       ZIO.fail(withNonce(answer, nonce))
   }
 
   private def withNonce(response: Response, nonce: Option[DpopNonce]): Response =
     nonce.fold(response)(value => response.addHeader("DPoP-Nonce", value: String))
-
-  /**
-    * The error goes to the logs only. It names claims, but never a value of the token or proof.
-    */
-  private def log(request: Request, error: AuthError): UIO[Unit] = {
-    val message = error match {
-      // Part of the normal start of a client
-      case AuthError.NonceNeeded(_)           => ZIO.logDebug("Nonce sent")
-      case AuthError.InvalidToken(tokenError) =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> tokenError)
-      case AuthError.InvalidProof(proofError) =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> proofError)
-      case AuthError.NoCredentials =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "NoCredentials")
-      case AuthError.InvalidRequest =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "InvalidRequest")
-      case AuthError.InsufficientScope(_) =>
-        ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> "InsufficientScope")
-      case AuthError.Unavailable(dependency) =>
-        ZIO.logError("Request not decided") @@ LogContext.kv("dependency" -> dependency)
-    }
-    message @@ LogContext.kv(
-      "method" -> request.method.name,
-      "status" -> ApiError.Refused(error).status.code
-    )
-  }
 
 }
 

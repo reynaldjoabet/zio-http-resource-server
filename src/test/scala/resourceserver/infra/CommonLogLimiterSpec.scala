@@ -1,0 +1,40 @@
+package resourceserver.infra
+
+import zio.*
+import zio.test.*
+
+object CommonLogLimiterSpec extends ZIOSpecDefault {
+
+  /**
+    * The `skipped` of each line that was written since then.
+    */
+  private def linesAfter(before: Int) =
+    ZTestLogger.logOutput.map(_.drop(before).toList.map(_.annotations.get("skipped")))
+
+  def spec = suite("CommonLogLimiter")(
+    test("writes so many lines in a second, and says later how many it left out") {
+      for {
+        before  <- ZTestLogger.logOutput.map(_.size)
+        limiter <- CommonLogLimiter.make(3)
+        line     = limiter.limit(ZIO.logInfo("Refused"))
+        _       <- line.repeatN(9)
+        first   <- linesAfter(before)
+        _       <- TestClock.adjust(1.second)
+        _       <- line.repeatN(1)
+        all     <- linesAfter(before)
+      } yield assertTrue(
+        first == List(None, None, None),
+        all.drop(3) == List(Some("7"), None)
+      )
+    },
+    test("does not write more when many fibers log at once") {
+      for {
+        limiter <- CommonLogLimiter.make(10)
+        written <- Ref.make(0)
+        _       <- ZIO.foreachParDiscard(1 to 1000)(_ => limiter.limit(written.update(_ + 1)))
+        count   <- written.get
+      } yield assertTrue(count == 10)
+    }
+  ) @@ TestAspect.sequential @@ TestAspect.silentLogging
+
+}

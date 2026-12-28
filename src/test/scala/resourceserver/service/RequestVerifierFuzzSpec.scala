@@ -6,8 +6,7 @@ import zio.test.*
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import com.nimbusds.jose.jwk.Curve
 import resourceserver.config.dpop.DpopProofConfig
-import resourceserver.model.{Scope, ScopeToken, VerifiedRequest}
-import resourceserver.model.error.AuthError
+import resourceserver.model.{AccessRequirement, RefusedRequest, Scope, ScopeToken, VerifiedRequest}
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.repository.dpop.InMemoryUsedProofRepository
 import resourceserver.service.dpop.DpopProofVerifier
@@ -33,7 +32,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
   private def verify(
       authorization: List[String],
       proofs: List[String]
-  ): IO[AuthError, VerifiedRequest] =
+  ): IO[RefusedRequest, VerifiedRequest] =
     ZIO.scoped(for {
       _          <- TestClock.setTime(now)
       used       <- InMemoryUsedProofRepository.make
@@ -46,7 +45,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
                    DpopProofVerifier(DpopProofConfig(), nonceService, used),
                    revocation
                  )
-      verified <- verifier.verify(authorization, proofs, request, Some(read))
+      verified <- verifier.verify(authorization, proofs, request, AccessRequirement(read))
     } yield verified)
 
   /**

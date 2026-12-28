@@ -32,7 +32,7 @@ object RefusalCounter {
         case AuthError.InvalidProof(proofError) => proofError.productPrefix
         case AuthError.Unavailable(dependency)  => dependency
         case AuthError.NoCredentials | AuthError.InvalidRequest | AuthError.NonceNeeded(_) |
-            AuthError.InsufficientScope(_) =>
+            AuthError.InsufficientScope(_) | AuthError.LoginNeeded(_) =>
           ""
       }
       (refused.productPrefix, problem)

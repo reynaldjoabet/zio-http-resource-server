@@ -34,6 +34,11 @@ object ErrorCode extends RefinedSubtype[String, UnquotedAsciiWithSpaces] {
     */
   val InsufficientScope: ErrorCode = ErrorCode("insufficient_scope")
 
+  /**
+    * The user has to log in again, or in another way (RFC 9470 section 3). Status 401.
+    */
+  val InsufficientUserAuthentication: ErrorCode = ErrorCode("insufficient_user_authentication")
+
   // RFC 9449 sections 7.1 and 9
 
   /**

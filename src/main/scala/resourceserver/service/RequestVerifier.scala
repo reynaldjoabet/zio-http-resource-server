@@ -1,12 +1,20 @@
 package resourceserver.service
 
-import zio.{IO, URLayer, ZIO, ZLayer}
+import java.time.Instant
 
-import resourceserver.model.{AuthScheme, Scope, VerifiedRequest}
-import resourceserver.model.dpop.ReceivedRequest
+import zio.{Clock, IO, URLayer, ZIO, ZLayer}
+
+import resourceserver.model.{AccessRequirement, AuthScheme, RefusedRequest, VerifiedRequest}
+import resourceserver.model.dpop.{DpopNonce, ReceivedRequest}
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.JwkThumbprint
-import resourceserver.model.token.{AccessToken, AccessTokenClaims, SenderConstraint, Token68}
+import resourceserver.model.token.{
+  AccessToken,
+  AccessTokenClaims,
+  LoginRequirement,
+  SenderConstraint,
+  Token68
+}
 import resourceserver.service.dpop.DpopProofVerifier
 import resourceserver.service.introspection.RevocationService
 import resourceserver.service.token.AccessTokenVerifier
@@ -27,15 +35,15 @@ trait RequestVerifier {
     *   the value of every `Authorization` header, as it was sent
     * @param proofHeaders
     *   the value of every `DPoP` header, as it was sent
-    * @param requiredScope
-    *   the scope that the token needs
+    * @param required
+    *   what the token needs
     */
   def verify(
       authorizationHeaders: List[String],
       proofHeaders: List[String],
       request: ReceivedRequest,
-      requiredScope: Option[Scope]
-  ): IO[AuthError, VerifiedRequest]
+      required: AccessRequirement
+  ): IO[RefusedRequest, VerifiedRequest]
 
 }
 
@@ -62,21 +70,52 @@ object RequestVerifier {
         authorizationHeaders: List[String],
         proofHeaders: List[String],
         request: ReceivedRequest,
-        requiredScope: Option[Scope]
-    ): IO[AuthError, VerifiedRequest] =
+        required: AccessRequirement
+    ): IO[RefusedRequest, VerifiedRequest] =
       for {
-        token     <- ZIO.fromEither(accessToken(authorizationHeaders))
-        claims    <- tokenVerifier.verify(token)
-        key       <- ZIO.fromEither(boundKey(claims))
+        (token, claims) <- ZIO
+                             .fromEither(accessToken(authorizationHeaders))
+                             .flatMap(token => tokenVerifier.verify(token).map((token, _)))
+                             .mapError(RefusedRequest(_, None))
+        nextNonce <- check(token, claims, proofHeaders, request, required)
+                       .mapError(RefusedRequest(_, Some(claims)))
+      } yield VerifiedRequest(claims, nextNonce)
+
+    /**
+      * What a valid token still needs. Gives the nonce for the next requests.
+      */
+    private def check(
+        token: AccessToken,
+        claims: AccessTokenClaims,
+        proofHeaders: List[String],
+        request: ReceivedRequest,
+        required: AccessRequirement
+    ): IO[AuthError, Option[DpopNonce]] =
+      for {
+        key <- ZIO.fromEither(boundKey(claims))
+        _   <- ZIO
+               .fromEither(UnsupportedClaims.refuse(claims.authorizationDetails, claims.act))
+               .mapError(AuthError.InvalidToken(_))
         nextNonce <- proofVerifier.verify(proofHeaders, request, token, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
         _ <- revocationService.check(token)
-        _ <- ZIO.foreachDiscard(requiredScope)(scope =>
-               ZIO
-                 .fail(AuthError.InsufficientScope(scope))
-                 .unless(claims.scope.exists(_.includes(scope)))
+        _ <- ZIO
+               .fail(AuthError.InsufficientScope(required.scope))
+               .unless(claims.scope.exists(_.includes(required.scope)))
+        now <- Clock.instant
+        _   <- ZIO.foreachDiscard(required.login)(login =>
+               ZIO.fail(AuthError.LoginNeeded(login)).unless(isLoggedIn(claims, login, now))
              )
-      } yield VerifiedRequest(claims, nextNonce)
+      } yield nextNonce
+
+    private def isLoggedIn(
+        claims: AccessTokenClaims,
+        login: LoginRequirement,
+        now: Instant
+    ): Boolean =
+      claims.authTime.exists(at => !now.isAfter(at.plusNanos(login.within.toNanos))) &&
+        (login.acrValues.isEmpty ||
+          claims.acr.exists(sent => login.acrValues.exists(accepted => (accepted: String) == sent)))
 
     private def accessToken(authorizationHeaders: List[String]): Either[AuthError, AccessToken] =
       authorizationHeaders match {

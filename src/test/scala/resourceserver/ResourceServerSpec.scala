@@ -1,12 +1,18 @@
 package resourceserver
 
 import java.time.Instant
+import java.util.concurrent.TimeUnit.MINUTES
 
 import zio.*
+import zio.http.{handler, Method, Response, Routes}
 import zio.test.*
 
 import resourceserver.config.dpop.DpopNonceConfig
 import resourceserver.http.middleware.AuthMiddleware
+import resourceserver.http.profile.ProfileRoutes
+import resourceserver.http.ApiDefinition
+import resourceserver.model.token.LoginRequirement
+import resourceserver.model.PositiveDuration
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 import resourceserver.testkit.TestCredentials.*
 import resourceserver.testkit.TestHttpClient.Reply
@@ -130,6 +136,29 @@ object ResourceServerSpec extends ZIOSpecDefault {
         _      <- ZIO.fail(IllegalStateException("Refused before")).unless(before.status == 200)
       } yield after
     ),
+    test("asks for a new login when the last one is too long ago, and says how long is allowed") {
+      val api = ApiDefinition(
+        List(ProfileRoutes.ReadScopeToken),
+        _.protect(ProfileRoutes.ReadScope, LoginRequirement(PositiveDuration(5, MINUTES)))(
+          Routes(Method.GET / "me" -> handler(Response.ok))
+        )
+      )
+      def loggedIn(secondsAgo: Long) = (claims: Map[String, String]) =>
+        claims.updated("auth_time", Instant.now.minusSeconds(secondsAgo).getEpochSecond.toString)
+      for {
+        client  <- start(api = _ => ZIO.succeed(api))
+        old     <- client.newToken(loggedIn(400)).flatMap(client.getWithNonce(_))
+        without <- client.newToken().flatMap(client.getWithNonce(_))
+        fresh   <- client.newToken(loggedIn(10)).flatMap(client.getWithNonce(_))
+      } yield assertTrue(
+        List(old, without).forall(reply =>
+          reply.status == 401 &&
+            challenge(reply).contains("error=\"insufficient_user_authentication\"") &&
+            challenge(reply).contains("max_age=\"300\"")
+        ),
+        fresh.status == 200
+      )
+    },
     test("two servers with the same database and nonce key accept a proof once") {
       for {
         database   <- TestDatabase.scoped()

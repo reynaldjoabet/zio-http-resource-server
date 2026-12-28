@@ -43,6 +43,12 @@ enum AccessTokenError derives CanEqual {
   case Revoked
 
   /**
+    * It has a claim that allows less than its scope, or names somebody who acts for the user, and
+    * this API cannot act on it. RFC 9396 and RFC 8693 do not ask for this: it is our own rule.
+    */
+  case UnsupportedClaim(name: String)
+
+  /**
     * No DPoP key, or a client certificate as well, which this API cannot check.
     */
   case NotBoundToDpopKey

@@ -2,7 +2,7 @@ import com.typesafe.sbt.packager.docker.CmdLike
 import Dependencies._
 
 ThisBuild / scalaVersion     := "3.9.0"
-ThisBuild / version          := "0.1.1-SNAPSHOT"
+ThisBuild / version          := "0.1.2-SNAPSHOT"
 ThisBuild / organization     := "moneystack"
 ThisBuild / organizationName := "MoneyStack"
 

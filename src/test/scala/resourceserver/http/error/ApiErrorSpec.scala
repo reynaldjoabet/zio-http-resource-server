@@ -1,10 +1,13 @@
 package resourceserver.http.error
 
+import java.util.concurrent.TimeUnit.MINUTES
+
 import zio.test.*
 
-import resourceserver.model.{Scope, ScopeToken}
+import resourceserver.model.{PositiveDuration, Scope, ScopeToken}
 import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
+import resourceserver.model.token.LoginRequirement
 
 object ApiErrorSpec extends ZIOSpecDefault {
 
@@ -27,6 +30,11 @@ object ApiErrorSpec extends ZIOSpecDefault {
           (401, Some(s"DPoP error=\"use_dpop_nonce\", $algs")),
         answer(AuthError.InsufficientScope(Scope(ScopeToken("accounts:read")))) ==
           (403, Some(s"DPoP scope=\"accounts:read\", error=\"insufficient_scope\", $algs")),
+        answer(AuthError.LoginNeeded(LoginRequirement(PositiveDuration(5, MINUTES)))) ==
+          (
+            401,
+            Some(s"DPoP error=\"insufficient_user_authentication\", max_age=\"300\", $algs")
+          ),
         answer(AuthError.Unavailable("keys")) == (503, None)
       )
     }

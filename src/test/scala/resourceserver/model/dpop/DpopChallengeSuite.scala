@@ -1,8 +1,11 @@
 package resourceserver.model.dpop
 
+import java.util.concurrent.TimeUnit.MINUTES
+
 import munit.FunSuite
-import resourceserver.model.{HttpsUrl, Scope, ScopeToken}
+import resourceserver.model.{HttpsUrl, PositiveDuration, Scope, ScopeToken}
 import resourceserver.model.error.ErrorCode
+import resourceserver.model.token.{Acr, LoginRequirement}
 
 class DpopChallengeSuite extends FunSuite {
 
@@ -16,11 +19,12 @@ class DpopChallengeSuite extends FunSuite {
     val challenge = DpopChallenge(
       Some(Scope(ScopeToken("b"), ScopeToken("a"))),
       Some(ErrorCode.InsufficientScope),
-      Some(HttpsUrl("https://api.example/.well-known/oauth-protected-resource"))
+      Some(HttpsUrl("https://api.example/.well-known/oauth-protected-resource")),
+      Some(LoginRequirement(PositiveDuration(1, MINUTES), List(Acr("passkey"), Acr("a:otp"))))
     )
     assertEquals(
       challenge.render,
-      "DPoP scope=\"a b\", error=\"insufficient_scope\", " +
+      "DPoP scope=\"a b\", error=\"insufficient_scope\", acr_values=\"passkey a:otp\", max_age=\"60\", " +
         s"resource_metadata=\"https://api.example/.well-known/oauth-protected-resource\", $algs"
     )
   }
@@ -29,6 +33,7 @@ class DpopChallengeSuite extends FunSuite {
     List("a\"b", "a\\b", "a\r\nb").foreach { text =>
       assert(ScopeToken.either(text).isLeft)
       assert(ErrorCode.either(text).isLeft)
+      assert(Acr.either(text).isLeft)
       assert(HttpsUrl.either(s"https://x.example/$text").isLeft)
     }
   }

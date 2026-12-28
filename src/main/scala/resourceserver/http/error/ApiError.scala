@@ -62,6 +62,7 @@ object ApiError {
       case Refused(AuthError.InvalidProof(_))      => Status.Unauthorized
       case Refused(AuthError.NonceNeeded(_))       => Status.Unauthorized
       case Refused(AuthError.InsufficientScope(_)) => Status.Forbidden
+      case Refused(AuthError.LoginNeeded(_))       => Status.Unauthorized
       case Refused(AuthError.Unavailable(_))       => Status.ServiceUnavailable
       case Busy                                    => Status.ServiceUnavailable
       case TookTooLong                             => Status.ServiceUnavailable
@@ -116,6 +117,13 @@ object ApiError {
     case AuthError.NonceNeeded(_)              => Some(DpopChallenge(error = Some(ErrorCode.UseDpopNonce)))
     case AuthError.InsufficientScope(required) =>
       Some(DpopChallenge(scope = Some(required), error = Some(ErrorCode.InsufficientScope)))
+    case AuthError.LoginNeeded(required) =>
+      Some(
+        DpopChallenge(
+          error = Some(ErrorCode.InsufficientUserAuthentication),
+          login = Some(required)
+        )
+      )
     case AuthError.Unavailable(_) => None
   }
 
@@ -146,6 +154,11 @@ object ApiError {
       ErrorResponse(
         ErrorCode.InsufficientScope,
         Some(ErrorDescription("The access token does not allow this"))
+      )
+    case AuthError.LoginNeeded(_) =>
+      ErrorResponse(
+        ErrorCode.InsufficientUserAuthentication,
+        Some(ErrorDescription("The user has to log in again for this"))
       )
     case AuthError.Unavailable(_) => unavailable
   }

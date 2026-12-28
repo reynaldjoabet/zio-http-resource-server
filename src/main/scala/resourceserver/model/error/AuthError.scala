@@ -1,6 +1,7 @@
 package resourceserver.model.error
 
 import resourceserver.model.dpop.DpopNonce
+import resourceserver.model.token.LoginRequirement
 import resourceserver.model.Scope
 
 /**
@@ -33,6 +34,12 @@ enum AuthError derives CanEqual {
     * The token is valid, but does not have all of this scope.
     */
   case InsufficientScope(required: Scope)
+
+  /**
+    * The token is valid, but the user logged in too long ago, or not in one of these ways (RFC
+    * 9470).
+    */
+  case LoginNeeded(required: LoginRequirement)
 
   /**
     * The authorization server or the used proofs cannot be asked, so nothing can be decided. The

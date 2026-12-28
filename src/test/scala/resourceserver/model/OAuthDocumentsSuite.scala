@@ -33,6 +33,19 @@ class OAuthDocumentsSuite extends TypeSuite {
       .foreach(json => assert(active(json).isLeft, json))
   }
 
+  test("what a token or an answer allows less, or who acts for the user, is noticed") {
+    def noticed(members: String) = JsonReader
+      .read[IntrospectionResponse](s"""{"active":true$members}""")
+      .map(answer => (answer.authorizationDetails.isDefined, answer.act.isDefined))
+    assertEquals(noticed(""), Right((false, false)))
+    assertEquals(noticed(""","act":null,"authorization_details":null"""), Right((false, false)))
+    assertEquals(noticed(""","authorization_details":[{"type":"a"}]"""), Right((true, false)))
+    List("{}", "[]", "\"\"", "false", "0").foreach(value =>
+      assertEquals(noticed(s""","act":$value"""), Right((false, true)), value)
+    )
+    assert(noticed(""","act":{"sub":""").isLeft)
+  }
+
   test("an audience is one text or a list, and not empty") {
     def aud(json: String) = JsonReader.read[Audience](json)
     assertEquals(aud("\"a\""), Right(Audience(AudienceMember("a"))))
@@ -66,7 +79,7 @@ class OAuthDocumentsSuite extends TypeSuite {
   test("claims of access tokens, assertions and DPoP proofs") {
     keepsEverything[AccessTokenClaims](
       """{"iss":"https://as.example","exp":2,"aud":"https://api.example","sub":"s","client_id":"c","iat":1,"jti":"j",
-        |"nbf":1,"scope":"a","cnf":{"jkt":"0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}}""".stripMargin
+        |"nbf":1,"scope":"a","auth_time":1,"acr":"1","cnf":{"jkt":"0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}}""".stripMargin
     )
     refuses[AccessTokenClaims]("""{"iss":"http://as.example"}""", "Should be an https URL")
     keepsEverything[AssertionClaims](
@@ -127,8 +140,10 @@ class OAuthDocumentsSuite extends TypeSuite {
     val valid =
       """"iss":"https://as.example","exp":2,"aud":"a","sub":"s","client_id":"c","iat":1,"jti":"j""" + "\""
     onSmallStack {
-      // Members that no class knows, such as `act`, are skipped, whatever their depth.
-      assert(JsonReader.read[AccessTokenClaims](s"""{$valid,"act":$lists}""").isRight)
+      // Members that no class knows are skipped, whatever their depth, and so is what is in `act`
+      List("other", "act", "authorization_details").foreach(name =>
+        assert(JsonReader.read[AccessTokenClaims](s"""{$valid,"$name":$lists}""").isRight)
+      )
     }
   }
 

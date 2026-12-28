@@ -1,8 +1,8 @@
 package resourceserver.model.introspection
 
-import zio.json.JsonCodec
+import zio.json.{jsonMemberNames, JsonCodec, SnakeCase}
 
-import resourceserver.model.*
+import resourceserver.model.UnreadMember
 
 // RFC 7662, OAuth 2.0 Token Introspection.
 
@@ -13,5 +13,16 @@ import resourceserver.model.*
   * @param active
   *   whether the token can be used now. False when it is unknown, expired, revoked or not for the
   *   caller
+  * @param authorizationDetails
+  *   as in [[resourceserver.model.token.AccessTokenClaims]]. The server can put it here and not in
+  *   the token (RFC 9396 section 9.2)
+  * @param act
+  *   the same (RFC 8693 section 4.1)
   */
-final case class IntrospectionResponse(active: Boolean) derives CanEqual, JsonCodec
+@jsonMemberNames(SnakeCase)
+final case class IntrospectionResponse(
+    active: Boolean,
+    authorizationDetails: Option[UnreadMember] = None,
+    act: Option[UnreadMember] = None
+) derives CanEqual,
+      JsonCodec

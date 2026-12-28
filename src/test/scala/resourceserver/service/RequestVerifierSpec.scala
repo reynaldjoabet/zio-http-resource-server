@@ -1,13 +1,24 @@
 package resourceserver.service
 
+import java.util.concurrent.TimeUnit.MINUTES
+
 import zio.*
 import zio.test.*
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.dpop.*
-import resourceserver.model.{Scope, ScopeToken, VerifiedRequest}
+import resourceserver.model.{
+  AccessRequirement,
+  PositiveDuration,
+  RefusedRequest,
+  Scope,
+  ScopeToken,
+  UnreadMember,
+  VerifiedRequest
+}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.introspection.IntrospectionResponse
+import resourceserver.model.token.{Acr, LoginRequirement}
 import resourceserver.repository.dpop.*
 import resourceserver.service.dpop.*
 import resourceserver.service.introspection.RevocationService
@@ -22,10 +33,18 @@ object RequestVerifierSpec extends ZIOSpecDefault {
   private def verify(
       authorization: List[String],
       proofs: List[String],
-      required: Option[Scope] = Some(read),
+      required: AccessRequirement = AccessRequirement(read),
       ask: IO[IntrospectionClient.Failure, IntrospectionResponse] =
         ZIO.succeed(IntrospectionResponse(active = true))
-  ): IO[AuthError, VerifiedRequest] =
+  ): IO[AuthError, VerifiedRequest] = decide(authorization, proofs, required, ask).mapError(_.error)
+
+  private def decide(
+      authorization: List[String],
+      proofs: List[String],
+      required: AccessRequirement = AccessRequirement(read),
+      ask: IO[IntrospectionClient.Failure, IntrospectionResponse] =
+        ZIO.succeed(IntrospectionResponse(active = true))
+  ): IO[RefusedRequest, VerifiedRequest] =
     ZIO.scoped(for {
       _          <- TestClock.setTime(now)
       used       <- InMemoryUsedProofRepository.make
@@ -43,7 +62,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       error: AuthError
   )(authorization: => List[String], required: Scope = read) =
     test(s"refuses $name") {
-      verify(authorization, List(proof(token())), Some(required)).either.map(found =>
+      verify(authorization, List(proof(token())), AccessRequirement(required)).either.map(found =>
         assertTrue(found == Left(error))
       )
     }
@@ -59,6 +78,23 @@ object RequestVerifierSpec extends ZIOSpecDefault {
           assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)))
         )
     }
+
+  private val fiveMinutes = PositiveDuration(5, MINUTES)
+
+  /**
+    * For a route that needs this login, with a valid token that has these claims about it.
+    */
+  private def login(required: LoginRequirement, claims: (String, String)*) = {
+    val changed = token(claims = _ ++ claims)
+    verify(
+      List(s"DPoP $changed"),
+      List(proof(changed)),
+      AccessRequirement(read, Some(required))
+    ).either
+  }
+
+  private def secondsAgo(seconds: Long): (String, String) =
+    "auth_time" -> (now.getEpochSecond - seconds).toString
 
   def spec = suite("RequestVerifier")(
     test(
@@ -129,13 +165,96 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     test("refuses a scope that the token does not have, or not completely") {
       val valid = token()
       val more  = Scope(ScopeToken("accounts:read"), ScopeToken("payments:write"))
-      verify(List(s"DPoP $valid"), List(proof(valid)), Some(more)).either
+      verify(List(s"DPoP $valid"), List(proof(valid)), AccessRequirement(more)).either
         .map(found => assertTrue(found == Left(AuthError.InsufficientScope(more))))
     },
     test("refuses a token without any scope, when one is needed") {
       val none = token(claims = _ - "scope")
       verify(List(s"DPoP $none"), List(proof(none))).either
         .map(found => assertTrue(found == Left(AuthError.InsufficientScope(read))))
+    },
+    test("refuses a token that says more about what it allows, or who acts for the user") {
+      ZIO
+        .foreach(
+          List(
+            "authorization_details" -> """[{"type":"accounts","accounts":["1"]}]""",
+            "authorization_details" -> "[]",
+            "act"                   -> """{"sub":"service-1"}"""
+          )
+        ) { (name, value) =>
+          val limited = token(claims = _.updated(name, value))
+          verify(List(s"DPoP $limited"), List(proof(limited))).either.map(found =>
+            assertTrue(
+              found == Left(AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name)))
+            )
+          )
+        }
+        .map(_.reduce(_ && _))
+    },
+    test("refuses it also when only the authorization server says so") {
+      val valid = token()
+      ZIO
+        .foreach(
+          List(
+            "authorization_details" ->
+              IntrospectionResponse(active = true, authorizationDetails = Some(UnreadMember)),
+            "act" -> IntrospectionResponse(active = true, act = Some(UnreadMember))
+          )
+        )((name, answer) =>
+          verify(List(s"DPoP $valid"), List(proof(valid)), ask = ZIO.succeed(answer)).either
+            .map(found =>
+              assertTrue(
+                found == Left(AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name)))
+              )
+            )
+        )
+        .map(_.reduce(_ && _))
+    },
+    test("says whose token was refused, but only when the token itself is valid") {
+      val valid                                       = token()
+      val forged                                      = token(sign = with256(otherKey))
+      val old                                         = token(claims = _.updated("exp", (now.getEpochSecond - 60).toString))
+      def sender(token: String, proofs: List[String]) =
+        decide(List(s"DPoP $token"), proofs).flip.map(_.token.map(_.sub: String))
+      for {
+        stolen <- sender(valid, Nil)
+        fake   <- sender(forged, List(proof(forged)))
+        late   <- sender(old, List(proof(old)))
+      } yield assertTrue(stolen.contains("user-1"), fake.isEmpty, late.isEmpty)
+    },
+    test("a route can need a login of just before") {
+      val required = LoginRequirement(fiveMinutes)
+      for {
+        fresh    <- login(required, secondsAgo(300))
+        old      <- login(required, secondsAgo(301))
+        without  <- login(required)
+        withName <- login(required, "acr" -> "\"1\"")
+      } yield assertTrue(
+        fresh.isRight,
+        old == Left(AuthError.LoginNeeded(required)),
+        without == Left(AuthError.LoginNeeded(required)),
+        // Keycloak gives this to a program without a user as well
+        withName == Left(AuthError.LoginNeeded(required))
+      )
+    },
+    test("a route can need one of several ways to log in, and that it was just before") {
+      val required = LoginRequirement(fiveMinutes, List(Acr("passkey"), Acr("otp")))
+      for {
+        first  <- login(required, secondsAgo(1), "acr" -> "\"passkey\"")
+        second <- login(required, secondsAgo(1), "acr" -> "\"otp\"")
+        other  <- login(required, secondsAgo(1), "acr" -> "\"password\"")
+        both   <- login(required, secondsAgo(1), "acr" -> "\"passkey otp\"")
+        none   <- login(required, secondsAgo(1))
+        old    <- login(required, secondsAgo(301), "acr" -> "\"passkey\"")
+      } yield assertTrue(
+        first.isRight,
+        second.isRight,
+        List(other, both, none, old).forall(_ == Left(AuthError.LoginNeeded(required)))
+      )
+    },
+    test("an old login is enough for a route that does not ask for one") {
+      val old = token(claims = _ + secondsAgo(1_000_000))
+      verify(List(s"DPoP $old"), List(proof(old))).as(assertCompletes)
     }
   )
 
