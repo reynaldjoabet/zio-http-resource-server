@@ -220,7 +220,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     },
     test("says whose token was refused, but only when the token itself is valid") {
       val valid                                       = token()
-      val forged                                      = token(sign = with256(otherKey))
+      val forged                                      = token(sign = withES256(otherKey))
       val old                                         = token(claims = _.updated("exp", (now.getEpochSecond - 60).toString))
       def sender(token: String, proofs: List[String]) =
         decide(List(s"DPoP $token"), proofs).flip.map(_.token.map(_.sub: String))

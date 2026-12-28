@@ -27,7 +27,7 @@ object JwsAlgorithm extends RefinedSubtype[String, MinLength[1]] {
   /**
     * Those that the FAPI 2.0 Security Profile allows: see [[isAllowedByFapi2]].
     */
-  val Fapi2: List[JwsAlgorithm] = List(ES256, PS256, Ed25519, EdDSA)
+  val Fapi2Algorithms: List[JwsAlgorithm] = List(ES256, PS256, Ed25519, EdDSA)
 
   extension (algorithm: JwsAlgorithm) {
 
@@ -40,7 +40,7 @@ object JwsAlgorithm extends RefinedSubtype[String, MinLength[1]] {
       * Take the algorithm to check a token with from the key or your own settings, not from the
       * token.
       */
-    def isAllowedByFapi2: Boolean = Fapi2.contains(algorithm)
+    def isAllowedByFapi2: Boolean = Fapi2Algorithms.contains(algorithm)
   }
 
 }
@@ -111,7 +111,7 @@ object JwtType extends RefinedSubtype[String, MinLength[1]] {
   * 6.1 and 10).
   */
 type JwkThumbprint = JwkThumbprint.T
-object JwkThumbprint extends RefinedSubtype[String, Sha256Text] {
+object JwkThumbprint extends RefinedSubtype[String, SHA256Text] {
 
   given CanEqual[T, T] = CanEqual.derived
 

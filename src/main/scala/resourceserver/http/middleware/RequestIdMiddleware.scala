@@ -25,7 +25,7 @@ object RequestIdMiddleware {
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            idOf(request).flatMap(id =>
+            requestIdOf(request).flatMap(id =>
               ZIO.logAnnotate("requestId", id)(
                 handler(request).mapBoth(
                   _.addHeader(HeaderName, id: String),
@@ -38,12 +38,12 @@ object RequestIdMiddleware {
       )
     )
 
-  private def idOf(request: Request): UIO[RequestId] =
+  private def requestIdOf(request: Request): UIO[RequestId] =
     request.headers.rawHeaders(HeaderName).toList match {
-      case sent :: Nil => RequestId.either(sent).fold(_ => make, ZIO.succeed(_))
-      case _           => make
+      case sent :: Nil => RequestId.either(sent).fold(_ => newRequestId, ZIO.succeed(_))
+      case _           => newRequestId
     }
 
-  private val make: UIO[RequestId] = ZIO.succeed(RequestId.assume(UUID.randomUUID.toString))
+  private val newRequestId: UIO[RequestId] = ZIO.succeed(RequestId.assume(UUID.randomUUID.toString))
 
 }

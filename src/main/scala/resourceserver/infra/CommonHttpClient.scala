@@ -70,13 +70,13 @@ final class CommonHttpClient(
       repeated: IO[Failure, Answer] => IO[Failure, Answer]
   ): IO[Failure, Answer] =
     ZIO.fromEither(URL.decode(url)).mapError(Failure.NoAnswer(_)).flatMap { target =>
-      repeated(once(build(target)))
+      repeated(sendOnce(build(target)))
         // Closing the connection must not hold up the time limit
         .disconnect
         .timeoutFail(Failure.TimedOut)(Duration.fromScala(timeout))
     }
 
-  private def once(request: Request): IO[Failure, Answer] =
+  private def sendOnce(request: Request): IO[Failure, Answer] =
     ZIO
       .scoped(
         client(request).flatMap(response =>

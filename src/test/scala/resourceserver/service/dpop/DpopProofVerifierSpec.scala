@@ -84,7 +84,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     },
     test("accepts PS256 and Ed25519") {
       val (sign, key)                                                     = ed25519("a")
-      val rsa                                                             = serverRsaKey
+      val rsa                                                             = serverRSAKey
       def check(name: String, jwk: com.nimbusds.jose.jwk.JWK, sign: Sign) =
         verifier.flatMap(
           _.verify(
@@ -100,7 +100,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
             JwkThumbprint.assume(thumbprint(jwk))
           )
         )
-      (check("Ed25519", key, sign) *> check("PS256", rsa, withPs256(rsa))).as(assertCompletes)
+      (check("Ed25519", key, sign) *> check("PS256", rsa, withPS256(rsa))).as(assertCompletes)
     },
     refuses("a request without a proof", DpopProofError.Missing)(Nil),
     refuses("two proofs", DpopProofError.Several)(List(proof(valid), proof(valid))),
@@ -112,7 +112,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       List(proof(valid, _.updated("typ", "\"at+jwt\"")))
     ),
     refuses("an algorithm with a shared secret", DpopProofError.AlgorithmNotAllowed)(
-      List(proof(valid, _.updated("alg", "\"HS256\""), sign = withSecret(new Array[Byte](32))))
+      List(proof(valid, _.updated("alg", "\"HS256\""), sign = withHS256(new Array[Byte](32))))
     ),
     refuses("a proof without a key", DpopProofError.NoPublicKey)(List(proof(valid, _ - "jwk"))),
     test("refuses a proof that contains the private key") {
@@ -121,7 +121,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       )
     },
     refuses("a signature of another key than the one in the header", DpopProofError.BadSignature)(
-      List(proof(valid, sign = with256(otherKey)))
+      List(proof(valid, sign = withES256(otherKey)))
     ),
     test("refuses a proof with another key than the one the token is bound to") {
       verify(
@@ -129,7 +129,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           proof(
             valid,
             _.updated("jwk", otherKey.toPublicJWK.toJSONString),
-            sign = with256(otherKey)
+            sign = withES256(otherKey)
           )
         )
       ).either

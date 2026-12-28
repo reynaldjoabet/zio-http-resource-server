@@ -79,12 +79,12 @@ final class AuthMiddleware(
   private def protectWith(required: AccessRequirement)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes =
-    ApiRoutes.checked(
+    ApiRoutes.behindAuthentication(
       Routes.fromIterable(
         routes.routes.flatMap { route =>
           // Its pattern, such as `/accounts/{id}`: a path can hold something that is not for the logs
           val name = route.routePattern.pathCodec.render
-          (Routes(route.transform(logged(name, _))) @@ requires(required, name)).routes
+          (Routes(route.transform(logAnswers(name, _))) @@ authenticate(required, name)).routes
         }
       )
     )
@@ -94,7 +94,7 @@ final class AuthMiddleware(
     * what came of it. So it can be found what was done with a token that was stolen. The lines that
     * the route logs itself say who as well.
     */
-  private def logged(
+  private def logAnswers(
       route: String,
       handler: Handler[AccessTokenClaims, Response, Request, Response]
   ): Handler[AccessTokenClaims, Response, Request, Response] =
@@ -123,7 +123,7 @@ final class AuthMiddleware(
       )
   }
 
-  private def requires(
+  private def authenticate(
       required: AccessRequirement,
       route: String
   ): HandlerAspect[Any, AccessTokenClaims] =

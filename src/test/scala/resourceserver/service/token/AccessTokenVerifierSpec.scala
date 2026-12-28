@@ -48,7 +48,7 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       )
     },
     accepts("PS256")(
-      token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPs256(serverRsaKey))
+      token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPS256(serverRSAKey))
     ),
     test("accepts Ed25519 under both names, and refuses a wrong signature of it") {
       val (sign, key)    = ed25519("server")
@@ -76,12 +76,12 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       token(_.updated("typ", "\"dpop+jwt\""))
     ),
     refuses("RS256, which FAPI 2.0 does not allow", AccessTokenError.AlgorithmNotAllowed)(
-      token(_ ++ Map("alg" -> "\"RS256\"", "kid" -> "\"rsa\""), sign = withRs256(serverRsaKey))
+      token(_ ++ Map("alg" -> "\"RS256\"", "kid" -> "\"rsa\""), sign = withRS256(serverRSAKey))
     ),
     refuses("HS256 with the public key as the secret", AccessTokenError.AlgorithmNotAllowed)(
       token(
         _.updated("alg", "\"HS256\""),
-        sign = withSecret(serverKey.toPublicJWK.toJSONString.getBytes)
+        sign = withHS256(serverKey.toPublicJWK.toJSONString.getBytes)
       )
     ),
     test("refuses the algorithm none, with and without a signature") {
@@ -100,11 +100,11 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       token(_.updated("kid", "\"rsa\""))
     ),
     refuses("a signature of another key with the same kid", AccessTokenError.BadSignature)(
-      token(sign = with256(otherKey))
+      token(sign = withES256(otherKey))
     ),
     test("does not trust a key in the header of the token") {
       verify(
-        token(_.updated("jwk", otherKey.toPublicJWK.toJSONString), sign = with256(otherKey))
+        token(_.updated("jwk", otherKey.toPublicJWK.toJSONString), sign = withES256(otherKey))
       ).either
         .map(found =>
           assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)))
@@ -132,7 +132,7 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
     test("refuses an RSA key of less than 2048 bits") {
       val weak = RSAKeyGenerator(1024, true).keyID("rsa").generate
       verify(
-        token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPs256(weak)),
+        token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPS256(weak)),
         withKey(weak)
       ).either
         .map(found =>

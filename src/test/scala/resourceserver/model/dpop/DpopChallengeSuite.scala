@@ -9,10 +9,10 @@ import resourceserver.model.token.{Acr, AuthenticationRequirements}
 
 class DpopChallengeSuite extends FunSuite {
 
-  private val algs = "algs=\"ES256 PS256 Ed25519 EdDSA\""
+  private val signingAlgorithms = "algs=\"ES256 PS256 Ed25519 EdDSA\""
 
   test("without credentials there is no error, only the algorithms") {
-    assertEquals(DpopChallenge().render, s"DPoP $algs")
+    assertEquals(DpopChallenge().render, s"DPoP $signingAlgorithms")
   }
 
   test("every parameter") {
@@ -27,7 +27,7 @@ class DpopChallengeSuite extends FunSuite {
     assertEquals(
       challenge.render,
       "DPoP scope=\"a b\", error=\"insufficient_scope\", acr_values=\"passkey a:otp\", max_age=\"60\", " +
-        s"resource_metadata=\"https://api.example/.well-known/oauth-protected-resource\", $algs"
+        s"resource_metadata=\"https://api.example/.well-known/oauth-protected-resource\", $signingAlgorithms"
     )
   }
 

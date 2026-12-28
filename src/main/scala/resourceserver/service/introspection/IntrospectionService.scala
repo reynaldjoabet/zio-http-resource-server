@@ -29,7 +29,7 @@ object IntrospectionService {
       for {
         introspectionClient <- ZIO.service[IntrospectionClient]
         introspectionConfig <- ZIO.service[IntrospectionConfig]
-        service             <- scoped(introspectionClient.ask, introspectionConfig)
+        service             <- scoped(introspectionClient.introspect, introspectionConfig)
       } yield service
     }
 
@@ -49,14 +49,16 @@ object IntrospectionService {
         .forkIn(scope)
         .flatMap(_.join)
         .mapError(_ => AuthError.Unavailable("introspection"))
-        .flatMap(answer => ZIO.fromEither(judge(answer)).mapError(AuthError.InvalidToken(_)))
+        .flatMap(introspectionResponse =>
+          ZIO.fromEither(checkResponse(introspectionResponse)).mapError(AuthError.InvalidToken(_))
+        )
 
-    private def judge(
+    private def checkResponse(
         introspectionResponse: IntrospectionResponse
     ): Either[AccessTokenError, Unit] =
       if (!introspectionResponse.active) Left(AccessTokenError.Revoked)
       else
-        UnsupportedClaims.refuse(
+        UnsupportedClaims.requireAbsent(
           introspectionResponse.authorizationDetails,
           introspectionResponse.act
         )
@@ -64,11 +66,11 @@ object IntrospectionService {
   }
 
   def scoped(
-      ask: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
+      introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
       introspectionConfig: IntrospectionConfig
   ): URIO[Scope, IntrospectionService] = {
     val lookup = (accessToken: AccessToken) =>
-      ask(accessToken)
+      introspect(accessToken)
         .tapErrorCause(cause => ZIO.logErrorCause("The authorization server was not asked", cause))
     for {
       scope       <- ZIO.scope

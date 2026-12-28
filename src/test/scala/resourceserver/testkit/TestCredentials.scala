@@ -59,7 +59,7 @@ object TestCredentials {
   def nonceFrom(time: Instant): DpopNonce = DpopNonceService.createAt(serverNonceKey, time)
 
   val serverKey: ECKey     = ECKeyGenerator(Curve.P_256).keyID("server").generate
-  val serverRsaKey: RSAKey = RSAKeyGenerator(2048).keyID("rsa").generate
+  val serverRSAKey: RSAKey = RSAKeyGenerator(2048).keyID("rsa").generate
   val clientKey: ECKey     = ECKeyGenerator(Curve.P_256).generate
   val otherKey: ECKey      = ECKeyGenerator(Curve.P_256).keyID("server").generate
 
@@ -71,19 +71,19 @@ object TestCredentials {
     MessageDigest.getInstance("SHA-256").digest(text.getBytes)
   )
 
-  def with256(key: ECKey): Sign = input => ECDSASigner(key).sign(header("ES256"), input).decode
+  def withES256(key: ECKey): Sign = input => ECDSASigner(key).sign(header("ES256"), input).decode
 
   /**
     * Also with a key that is too short, which Nimbus does not sign with unless it is told to.
     */
-  def withPs256(key: RSAKey): Sign = input =>
+  def withPS256(key: RSAKey): Sign = input =>
     RSASSASigner(key.toPrivateKey, java.util.Set.of(AllowWeakRSAKey.getInstance))
       .sign(header("PS256"), input)
       .decode
 
-  def withRs256(key: RSAKey): Sign = input => RSASSASigner(key).sign(header("RS256"), input).decode
+  def withRS256(key: RSAKey): Sign = input => RSASSASigner(key).sign(header("RS256"), input).decode
 
-  def withSecret(secret: Array[Byte]): Sign = input =>
+  def withHS256(secret: Array[Byte]): Sign = input =>
     MACSigner(secret).sign(header("HS256"), input).decode
 
   private def header(algorithm: String) =
@@ -136,7 +136,7 @@ object TestCredentials {
   def token(
       header: Map[String, String] => Map[String, String] = identity,
       claims: Map[String, String] => Map[String, String] = identity,
-      sign: Sign = with256(serverKey)
+      sign: Sign = withES256(serverKey)
   ): String = jwt(header(tokenHeader), claims(tokenClaims), sign)
 
   def accessToken(text: String): AccessToken = valueOf(AccessToken.either(text))
@@ -145,7 +145,7 @@ object TestCredentials {
       token: String,
       header: Map[String, String] => Map[String, String] = identity,
       claims: Map[String, String] => Map[String, String] = identity,
-      sign: Sign = with256(clientKey)
+      sign: Sign = withES256(clientKey)
   ): String =
     jwt(
       header(
@@ -176,6 +176,6 @@ object TestCredentials {
     keyId => ZIO.succeed(all.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id))))
   }
 
-  val signingKeys: SigningKeyRepository = fixedKeys(serverKey, serverRsaKey)
+  val signingKeys: SigningKeyRepository = fixedKeys(serverKey, serverRSAKey)
 
 }

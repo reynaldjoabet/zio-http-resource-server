@@ -35,7 +35,7 @@ object ApplicationSpec extends ZIOSpecDefault {
               accessTokenClaims <- ZIO.service[AccessTokenClaims]
               user               = accessTokenClaims.sub: String
               count             <-
-                database.run(
+                database.connect(
                   sql"SELECT count(*) FROM note WHERE owner = $user".query[Long].run().head
                 )
             } yield Response.text(s"$user has $count")
@@ -106,7 +106,7 @@ object ApplicationSpec extends ZIOSpecDefault {
                  api = foundDatabase =>
                    api(foundDatabase) <* ZIO.addFinalizer(
                      ZIO.foreachDiscard(foundDatabase)(
-                       _.run(sql"SELECT count(*) FROM note".query[Long].run().head)
+                       _.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
                          .flatMap(closed.succeed(_))
                      )
                    )
@@ -121,17 +121,17 @@ object ApplicationSpec extends ZIOSpecDefault {
         _            <- withNotes(testDatabase)
         _            <- testDatabase.transact(sql"GRANT DELETE ON note TO resource_server".update.run())
         shared       <- CommonDatabase.scoped(testDatabase.config)
-        refused      <- shared.runOrRollback {
+        refused      <- shared.transactOrRollback {
                      val _ = sql"DELETE FROM note".update.run()
                      Left("no"): Either[String, Unit]
                    }.either
         tooMany <-
           shared
-            .runInTransaction(
-              CommonDatabase.expectOne(sql"DELETE FROM note WHERE owner = 'anna'".update.run())
+            .transact(
+              CommonDatabase.expectOneRow(sql"DELETE FROM note WHERE owner = 'anna'".update.run())
             )
             .exit
-        count <- shared.run(sql"SELECT count(*) FROM note".query[Long].run().head)
+        count <- shared.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
       } yield assertTrue(refused == Left("no"), tooMany.isFailure, count == 3L)
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)

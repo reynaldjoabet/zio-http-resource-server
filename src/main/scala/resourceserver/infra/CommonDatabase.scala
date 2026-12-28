@@ -27,32 +27,32 @@ final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphor
   /**
     * Each statement of the work is committed on its own.
     */
-  def connect[A](work: DbCon ?=> A): Task[A] = limited(transactor.connect(work))
+  def attemptConnect[A](work: DbCon ?=> A): Task[A] = limited(transactor.connect(work))
 
   /**
     * All statements of the work are committed together, or none.
     */
-  def transact[A](work: DbTx ?=> A): Task[A] = limited(transactor.transact(work))
+  def attemptTransact[A](work: DbTx ?=> A): Task[A] = limited(transactor.transact(work))
 
   // What an application uses. It cannot do anything about a database that fails, so that is a defect, logged once
   // where the request is answered
 
   /**
-    * [[connect]], for a caller that cannot do anything about a failure.
+    * [[attemptConnect]], for a caller that cannot do anything about a failure.
     */
-  def run[A](work: DbCon ?=> A): UIO[A] = connect(work).orDie
+  def connect[A](work: DbCon ?=> A): UIO[A] = attemptConnect(work).orDie
 
   /**
-    * [[transact]], for a caller that cannot do anything about a failure.
+    * [[attemptTransact]], for a caller that cannot do anything about a failure.
     */
-  def runInTransaction[A](work: DbTx ?=> A): UIO[A] = transact(work).orDie
+  def transact[A](work: DbTx ?=> A): UIO[A] = attemptTransact(work).orDie
 
   /**
     * A transaction that is undone when the work answers an error, which is then the error of the
     * effect.
     */
-  def runOrRollback[E, A](work: DbTx ?=> Either[E, A]): IO[E, A] =
-    transact(work.fold(error => throw CommonDatabase.Rollback(error), identity)).catchAll {
+  def transactOrRollback[E, A](work: DbTx ?=> Either[E, A]): IO[E, A] =
+    attemptTransact(work.fold(error => throw CommonDatabase.Rollback(error), identity)).catchAll {
       // Only thrown one line above, so it holds an E
       case CommonDatabase.Rollback(error) => ZIO.fail(error.asInstanceOf[E])
       case failure                        => ZIO.die(failure)
@@ -63,7 +63,7 @@ final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphor
     * that it needs. A newer database is fine.
     */
   def requireTables(names: List[String]): Task[Unit] =
-    connect(
+    attemptConnect(
       names.filter(name =>
         sql"SELECT to_regclass($name) IS NULL".query[Boolean].run().contains(true)
       )
@@ -107,7 +107,7 @@ object CommonDatabase {
   /**
     * For a statement that must change exactly one row. Any other count undoes the transaction.
     */
-  def expectOne(count: Int): Unit = if (count != 1) throw UnexpectedRowCount(count)
+  def expectOneRow(count: Int): Unit = if (count != 1) throw UnexpectedRowCount(count)
 
   private val CallTimeout: Duration = 2.seconds
 

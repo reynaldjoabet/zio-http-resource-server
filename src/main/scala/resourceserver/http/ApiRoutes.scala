@@ -36,6 +36,8 @@ object ApiRoutes {
   /**
     * Only for [[resourceserver.http.middleware.AuthMiddleware]], after it has added its check.
     */
-  private[http] def checked(routes: Routes[Any, Response]): ApiRoutes = new ApiRoutes(routes)
+  private[http] def behindAuthentication(routes: Routes[Any, Response]): ApiRoutes = new ApiRoutes(
+    routes
+  )
 
 }

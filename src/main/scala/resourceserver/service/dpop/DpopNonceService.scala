@@ -78,7 +78,7 @@ object DpopNonceService {
       */
     private def age(nonce: DpopNonce, now: Instant): Option[Long] =
       decode(nonce)
-        .flatMap(bytes => keys.iterator.flatMap(open(_, bytes)).nextOption())
+        .flatMap(bytes => keys.iterator.flatMap(decrypt(_, bytes)).nextOption())
         .map(now.toEpochMilli - _)
         .filter(millis => millis <= lifetime(config) && -millis <= config.clockSkew.toMillis)
 
@@ -94,7 +94,7 @@ object DpopNonceService {
     random.nextBytes(iv)
     val cipher = Cipher.getInstance(Transformation)
     cipher.init(Cipher.ENCRYPT_MODE, key.secret, GCMParameterSpec(TagBits, iv))
-    cipher.updateAAD(Purpose)
+    cipher.updateAAD(AssociatedData)
     val time = ByteBuffer.allocate(java.lang.Long.BYTES).putLong(now.toEpochMilli).array
     // base64url fits the rule of the type
     DpopNonce.assume(
@@ -110,7 +110,7 @@ object DpopNonceService {
   /**
     * Part of every encryption, so that nothing else that was made with the same key is a nonce.
     */
-  private val Purpose = "dpop-nonce-v1".getBytes(US_ASCII)
+  private val AssociatedData = "dpop-nonce-v1".getBytes(US_ASCII)
 
   private def lifetime(dpopNonceConfig: DpopNonceConfig): Long = dpopNonceConfig.lifetime.toMillis
 
@@ -123,11 +123,11 @@ object DpopNonceService {
   /**
     * The time in it. None if it was made with another key or changed.
     */
-  private def open(key: DpopNonceKey, bytes: Array[Byte]): Option[Long] =
+  private def decrypt(key: DpopNonceKey, bytes: Array[Byte]): Option[Long] =
     try {
       val cipher = Cipher.getInstance(Transformation)
       cipher.init(Cipher.DECRYPT_MODE, key.secret, GCMParameterSpec(TagBits, bytes, 0, IvBytes))
-      cipher.updateAAD(Purpose)
+      cipher.updateAAD(AssociatedData)
       Some(ByteBuffer.wrap(cipher.doFinal(bytes, IvBytes, bytes.length - IvBytes)).getLong)
     } catch { case _: GeneralSecurityException => None }
 

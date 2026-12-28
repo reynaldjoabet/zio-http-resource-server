@@ -20,9 +20,9 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     */
   private final class Server(answer: Ref[Either[Failure, List[JWK]]], count: Ref[Int]) {
 
-    val load: IO[Failure, List[JWK]]                         = count.update(_ + 1) *> answer.get.absolve
-    def answers(next: Either[Failure, List[JWK]]): UIO[Unit] = answer.set(next)
-    def calls: UIO[Int]                                      = count.get
+    val load: IO[Failure, List[JWK]]                            = count.update(_ + 1) *> answer.get.absolve
+    def answerWith(next: Either[Failure, List[JWK]]): UIO[Unit] = answer.set(next)
+    def calls: UIO[Int]                                         = count.get
 
   }
 
@@ -72,7 +72,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
       for {
         (server, signingKeyRepository) <- start
         _                              <- TestClock.adjust(1.minute)
-        _                              <- server.answers(Right(List(serverKey, serverRsaKey)))
+        _                              <- server.answerWith(Right(List(serverKey, serverRSAKey)))
         found                          <- ZIO.foreachPar(1 to 100)(_ => signingKeyRepository.find(Some("rsa")))
         calls                          <- server.calls
       } yield assertTrue(found.forall(_.size == 1), calls == 2)
@@ -93,7 +93,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
       for {
         (server, signingKeyRepository) <- start
         _                              <- TestClock.adjust(1.minute)
-        _                              <- server.answers(Left(down))
+        _                              <- server.answerWith(Left(down))
         first                          <- signingKeyRepository.find(Some("new")).either
         second                         <- signingKeyRepository.find(Some("new")).either
         known                          <- signingKeyRepository.find(Some("server"))
@@ -106,7 +106,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         calls  <- Ref.make(0)
         load    = calls.updateAndGet(_ + 1).flatMap {
                  case 1 => ZIO.succeed(List[JWK](serverKey))
-                 case _ => begun.succeed(()) *> finish.await.as(List[JWK](serverKey, serverRsaKey))
+                 case _ => begun.succeed(()) *> finish.await.as(List[JWK](serverKey, serverRSAKey))
                }
         signingKeyRepository <- RemoteSigningKeyRepository.scoped(load, config)
         _                    <- TestClock.adjust(1.minute)
@@ -122,7 +122,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     test("stops using a key that the server has withdrawn") {
       for {
         (server, signingKeyRepository) <- start
-        _                              <- server.answers(Right(List(serverRsaKey)))
+        _                              <- server.answerWith(Right(List(serverRSAKey)))
         _                              <- TestClock.adjust(7.minutes)
         found                          <- signingKeyRepository.find(None)
       } yield assertTrue(found.map(_.getKeyID.nn) == List("rsa"))
@@ -130,12 +130,12 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     test("keeps the old keys when it cannot load them, but not longer than an hour") {
       for {
         (server, signingKeyRepository) <- start
-        _                              <- server.answers(Left(down))
+        _                              <- server.answerWith(Left(down))
         _                              <- TestClock.adjust(50.minutes)
         still                          <- signingKeyRepository.find(Some("server"))
         _                              <- TestClock.adjust(11.minutes)
         tooOld                         <- signingKeyRepository.find(Some("server")).either
-        _                              <- server.answers(Right(List(serverKey)))
+        _                              <- server.answerWith(Right(List(serverKey)))
         _                              <- TestClock.adjust(7.minutes)
         again                          <- signingKeyRepository.find(Some("server"))
       } yield assertTrue(still.size == 1, tooOld.isLeft, again.size == 1)
@@ -148,7 +148,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         .build
       val (_, edKey) = ed25519("ed")
       assertTrue(
-        read(serverKey, serverRsaKey, edKey, secret, forEncryption).is(_.right).size == 3,
+        read(serverKey, serverRSAKey, edKey, secret, forEncryption).is(_.right).size == 3,
         read(serverKey).is(_.right).forall(!_.isPrivate),
         read(secret).is(_.left) == Failure.NoUsableKey,
         SigningKeyClient.read("[]").is(_.left) == Failure.Malformed

@@ -40,7 +40,7 @@ final case class DpopChallenge(
       login.map(_.acrValues).filter(_.nonEmpty).map(values => "acr_values" -> values.mkString(" ")),
       login.map(value => "max_age" -> value.maxAge.toSeconds.toString),
       resourceMetadata.map(value => "resource_metadata" -> (value: String)),
-      Some("algs" -> JwsAlgorithm.Fapi2.mkString(" "))
+      Some("algs" -> JwsAlgorithm.Fapi2Algorithms.mkString(" "))
     ).flatten
       .map((name, value) => s"$name=\"$value\"")
       .mkString(s"${AuthScheme.DPoP} ", ", ", "")

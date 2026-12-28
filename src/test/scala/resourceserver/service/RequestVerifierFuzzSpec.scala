@@ -60,15 +60,15 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
   private def freshKey = ECKeyGenerator(Curve.P_256).keyID("server").generate
 
   // base64url and a few plausible shapes of junk a fuzzer should throw at a JWT reader
-  private val b64char =
+  private val base64Character =
     Gen.elements((('A' to 'Z') ++ ('a' to 'z') ++ ('0' to '9') ++ Seq('-', '_'))*)
 
-  private val segment = Gen.stringN(24)(b64char)
+  private val segment = Gen.stringN(24)(base64Character)
 
   private val junk: Gen[Any, String] = Gen.oneOf(
     Gen.asciiString,
     Gen.const(""),
-    Gen.stringN(4096)(b64char),
+    Gen.stringN(4096)(base64Character),
     (segment <*> segment <*> segment).map((a, b, c) => s"$a.$b.$c"),
     (segment <*> segment).map((a, b) => s"$a.$b")
   )
@@ -76,7 +76,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
   /**
     * Changes one character of a string, guaranteed to differ.
     */
-  private def flip(text: String, at: Int): String = {
+  private def flipCharacter(text: String, at: Int): String = {
     val i = Math.floorMod(at, text.length)
     text.updated(i, if (text(i) == 'A') 'B' else 'A')
   }
@@ -89,7 +89,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
     Gen
       .int(0, jwt.length - 2)
       .filter(jwt.charAt(_) != '.')
-      .map(flip(jwt, _))
+      .map(flipCharacter(jwt, _))
 
   /**
     * JSON of any kind, which is never what a claim or a header should have.
@@ -97,7 +97,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
   private val json: Gen[Any, String] = Gen.oneOf(
     Gen.elements("null", "true", "{}", "[]", "[null]", "-1", "1e999", "\"\"", "\"\\u0000\""),
     Gen.double.map(_.toString),
-    Gen.stringN(43)(b64char).map(text => s"\"$text\""),
+    Gen.stringN(43)(base64Character).map(text => s"\"$text\""),
     Gen.int(1, 300).map(depth => "[" * depth + "]" * depth)
   )
 
@@ -164,7 +164,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
             "sub"   -> s"\"${subject.filter(_.isLetterOrDigit)}\"",
             "scope" -> s"\"$scope\""
           ),
-          sign = with256(freshKey)
+          sign = withES256(freshKey)
         )
         authorized(dpop(forged), List(proof(forged))).map(ok => assertTrue(!ok))
       }
@@ -172,18 +172,22 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
     test("for a valid token, a proof broken in any one dimension is never authorized") {
       val valid                         = token()
       val forgedProof: Gen[Any, String] = Gen.oneOf(
-        Gen.stringN(43)(b64char).map(bad => proof(valid, claims = _.updated("ath", s"\"$bad\""))),
-        Gen.stringN(28)(b64char).map(bad => proof(valid, claims = _.updated("nonce", s"\"$bad\""))),
+        Gen
+          .stringN(43)(base64Character)
+          .map(bad => proof(valid, claims = _.updated("ath", s"\"$bad\""))),
+        Gen
+          .stringN(28)(base64Character)
+          .map(bad => proof(valid, claims = _.updated("nonce", s"\"$bad\""))),
         Gen
           .alphaNumericStringBounded(3, 12)
           .map(host => proof(valid, claims = _.updated("htu", s"\"https://$host.example/x\""))),
-        Gen.const(proof(valid, sign = with256(freshKey))),
+        Gen.const(proof(valid, sign = withES256(freshKey))),
         Gen.const {
           val attacker = freshKey
           proof(
             valid,
             header = _.updated("jwk", attacker.toPublicJWK.toJSONString),
-            sign = with256(attacker)
+            sign = withES256(attacker)
           )
         }
       )

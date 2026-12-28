@@ -30,7 +30,7 @@ final class IntrospectionClient(
     * Asked once and not again, also after "too many requests": a client is waiting, and it can
     * repeat its own request.
     */
-  def ask(accessToken: AccessToken): IO[Failure, IntrospectionResponse] =
+  def introspect(accessToken: AccessToken): IO[Failure, IntrospectionResponse] =
     CommonCallTimer.timed(CommonCallTimer.Dependency.Introspection)(for {
       clientAuthentication <- authenticate
       parameters            = IntrospectionRequest(accessToken, TokenTypeHint.AccessToken).parameters ++

@@ -53,7 +53,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         token: String,
         claims: Members => Members = identity,
         header: Members => Members = identity,
-        sign: Sign = with256(clientKey)
+        sign: Sign = withES256(clientKey)
     ): UIO[String] =
       nonceMadeAt(0).flatMap(nonce =>
         server.newProof(token, Some(nonce), claims = claims, header = header, sign = sign)
@@ -85,7 +85,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     def sendToken(
         claims: Members => Members = identity,
         header: Members => Members = identity,
-        sign: Sign = with256(serverKey)
+        sign: Sign = withES256(serverKey)
     ): Task[Result] =
       for {
         token  <- server.newToken(claims, header, sign)
@@ -96,7 +96,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     def sendProof(
         claims: Members => Members = identity,
         header: Members => Members = identity,
-        sign: Sign = with256(clientKey)
+        sign: Sign = withES256(clientKey)
     ): Task[Result] =
       for {
         token  <- server.newToken()
@@ -183,16 +183,16 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         )
     )
 
-  private def text(value: String): String = s"\"$value\""
+  private def jsonString(value: String): String = s"\"$value\""
 
   private def publicJwk(key: JWK): String = key.toPublicJWK.toJSONString
 
-  private def at(offset: Long): UIO[String] =
+  private def numericDateAt(offset: Long): UIO[String] =
     Clock.instant.map(now => (now.getEpochSecond + offset).toString)
 
   // [[otherKey]] and this one have the ids of the keys of the authorization server
-  private val attackerRsaKey = RSAKeyGenerator(2048).keyID("rsa").generate
-  private val weakRsaKey     = RSAKeyGenerator(1024, true).generate
+  private val attackerRSAKey = RSAKeyGenerator(2048).keyID("rsa").generate
+  private val weakRSAKey     = RSAKeyGenerator(1024, true).generate
   private val p384Key        = ECKeyGenerator(Curve.P_384).generate
   private val sharedKey      = OctetSequenceKeyGenerator(256).generate
 
@@ -235,80 +235,80 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       _.sendToken(_.updated("aud", """["https://other.example","https://api.example"]"""))
     ),
     accepts("the same address in capitals")(
-      _.sendProof(_.updated("htu", text("HTTPS://API.EXAMPLE/v1/me")))
+      _.sendProof(_.updated("htu", jsonString("HTTPS://API.EXAMPLE/v1/me")))
     ),
     accepts("the same address with the default port")(
-      _.sendProof(_.updated("htu", text("https://api.example:443/v1/me")))
+      _.sendProof(_.updated("htu", jsonString("https://api.example:443/v1/me")))
     )
   )
 
   private val forgedTokens = suite("A1a: tokens of another authorization server")(
     refusesToken("the algorithm none, without a signature", "Malformed")(
-      _.sendToken(header = _.updated("alg", text("none")), sign = _ => Array.emptyByteArray)
+      _.sendToken(header = _.updated("alg", jsonString("none")), sign = _ => Array.emptyByteArray)
     ),
     refusesToken("the algorithm none, with a signature", "Malformed")(
-      _.sendToken(header = _.updated("alg", text("none")))
+      _.sendToken(header = _.updated("alg", jsonString("none")))
     ),
     refusesToken("the algorithm None, in another case", "AlgorithmNotAllowed")(
-      _.sendToken(header = _.updated("alg", text("None")))
+      _.sendToken(header = _.updated("alg", jsonString("None")))
     ),
     refusesToken("HS256 with our public key as the secret", "AlgorithmNotAllowed")(
       _.sendToken(
-        header = _.updated("alg", text("HS256")),
-        sign = withSecret(publicJwk(serverKey).getBytes)
+        header = _.updated("alg", jsonString("HS256")),
+        sign = withHS256(publicJwk(serverKey).getBytes)
       )
     ),
     refusesToken("RS256, with the right key", "AlgorithmNotAllowed")(
       _.sendToken(
-        header = _ ++ Map("alg" -> text("RS256"), "kid" -> text("rsa")),
-        sign = withRs256(serverRsaKey)
+        header = _ ++ Map("alg" -> jsonString("RS256"), "kid" -> jsonString("rsa")),
+        sign = withRS256(serverRSAKey)
       )
     ),
     refusesToken("another EC key with the same kid", "BadSignature")(
-      _.sendToken(sign = with256(otherKey))
+      _.sendToken(sign = withES256(otherKey))
     ),
     refusesToken("another RSA key with the same kid", "BadSignature")(
       _.sendToken(
-        header = _ ++ Map("alg" -> text("PS256"), "kid" -> text("rsa")),
-        sign = withPs256(attackerRsaKey)
+        header = _ ++ Map("alg" -> jsonString("PS256"), "kid" -> jsonString("rsa")),
+        sign = withPS256(attackerRSAKey)
       )
     ),
     refusesToken("another key without a kid", "BadSignature")(
-      _.sendToken(header = _ - "kid", sign = with256(otherKey))
+      _.sendToken(header = _ - "kid", sign = withES256(otherKey))
     ),
-    refusesToken("the key of the client", "BadSignature")(_.sendToken(sign = with256(clientKey))),
+    refusesToken("the key of the client", "BadSignature")(_.sendToken(sign = withES256(clientKey))),
     refusesToken("a kid that does not exist", "UnknownKey")(
-      _.sendToken(header = _.updated("kid", text("../../jwks' OR '1'='1")))
+      _.sendToken(header = _.updated("kid", jsonString("../../jwks' OR '1'='1")))
     ),
     refusesToken("the kid of a key of another kind", "UnknownKey")(
-      _.sendToken(header = _.updated("kid", text("rsa")))
+      _.sendToken(header = _.updated("kid", jsonString("rsa")))
     ),
     refusesToken("Ed25519 with the kid of an EC key", "UnknownKey")(
-      _.sendToken(header = _.updated("alg", text("EdDSA")), sign = ed25519("server")._1)
+      _.sendToken(header = _.updated("alg", jsonString("EdDSA")), sign = ed25519("server")._1)
     ),
     refusesToken("its own key in jwk", "BadSignature")(
-      _.sendToken(header = _.updated("jwk", publicJwk(otherKey)), sign = with256(otherKey))
+      _.sendToken(header = _.updated("jwk", publicJwk(otherKey)), sign = withES256(otherKey))
     ),
     refusesToken("the address of its own keys in jku", "BadSignature")(
       _.sendToken(
-        header = _.updated("jku", text("https://evil.example/jwks")),
-        sign = with256(otherKey)
+        header = _.updated("jku", jsonString("https://evil.example/jwks")),
+        sign = withES256(otherKey)
       )
     ),
     refusesToken("the address of its own certificate in x5u", "BadSignature")(
       _.sendToken(
-        header = _.updated("x5u", text("https://evil.example/cert")),
-        sign = with256(otherKey)
+        header = _.updated("x5u", jsonString("https://evil.example/cert")),
+        sign = withES256(otherKey)
       )
     ),
     refusesToken("an extension in crit", "Malformed")(
       _.sendToken(header = _ ++ Map("crit" -> """["x"]""", "x" -> "1"))
     ),
     refusesToken("another issuer", "WrongIssuer")(
-      _.sendToken(_.updated("iss", text("https://evil.example")))
+      _.sendToken(_.updated("iss", jsonString("https://evil.example")))
     ),
     refusesToken("an issuer that starts like ours", "WrongIssuer")(
-      _.sendToken(_.updated("iss", text("https://as.example.evil.example")))
+      _.sendToken(_.updated("iss", jsonString("https://as.example.evil.example")))
     ),
     refusesToken("a signature of zeros", "BadSignature")(target =>
       for {
@@ -320,7 +320,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     refusesToken("the claims of one token with the signature of another", "BadSignature")(target =>
       for {
         mine        <- target.server.newToken().map(_.split('.'))
-        others      <- target.server.newToken(_.updated("sub", text("admin"))).map(_.split('.'))
+        others      <- target.server.newToken(_.updated("sub", jsonString("admin"))).map(_.split('.'))
         token        = s"${mine(0)}.${others(1)}.${mine(2)}"
         proof       <- target.proofFor(token)
         foundResult <- target.send(token, proof)
@@ -329,25 +329,27 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
   )
 
   private val misusedTokens = suite("A1: tokens that are real, but not for this")(
-    refusesToken("an ID token", "WrongType")(_.sendToken(header = _.updated("typ", text("JWT")))),
+    refusesToken("an ID token", "WrongType")(
+      _.sendToken(header = _.updated("typ", jsonString("JWT")))
+    ),
     refusesToken("a token without a type", "WrongType")(_.sendToken(header = _ - "typ")),
     refusesToken("a proof as a token", "WrongType")(
-      _.sendToken(header = _.updated("typ", text("dpop+jwt")))
+      _.sendToken(header = _.updated("typ", jsonString("dpop+jwt")))
     ),
     refusesToken("a token for another API", "WrongAudience")(
-      _.sendToken(_.updated("aud", text("https://other.example")))
+      _.sendToken(_.updated("aud", jsonString("https://other.example")))
     ),
     refusesToken("a token for several others", "WrongAudience")(
       _.sendToken(_.updated("aud", """["https://other.example","https://api.example.evil"]"""))
     ),
     refusesToken("an expired token", "Expired")(target =>
-      at(-12).flatMap(time => target.sendToken(_.updated("exp", time)))
+      numericDateAt(-12).flatMap(time => target.sendToken(_.updated("exp", time)))
     ),
     refusesToken("a token before its nbf", "NotYetValid")(target =>
-      at(60).flatMap(time => target.sendToken(_.updated("nbf", time)))
+      numericDateAt(60).flatMap(time => target.sendToken(_.updated("nbf", time)))
     ),
     refusesToken("a token from the future", "NotYetValid")(target =>
-      at(60).flatMap(time => target.sendToken(_.updated("iat", time)))
+      numericDateAt(60).flatMap(time => target.sendToken(_.updated("iat", time)))
     ),
     suite("without a claim that has to be there")(
       List("iss", "exp", "aud", "sub", "client_id", "iat", "jti").map(name =>
@@ -368,12 +370,14 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     ),
     suite("with less scope than the route needs")(
       List(
-        "none"               -> ((claims: Members) => claims - "scope"),
-        "a longer name"      -> ((claims: Members) => claims.updated("scope", text("profile:readonly"))),
-        "a shorter name"     -> ((claims: Members) => claims.updated("scope", text("profile"))),
-        "capitals"           -> ((claims: Members) => claims.updated("scope", text("PROFILE:READ"))),
+        "none"          -> ((claims: Members) => claims - "scope"),
+        "a longer name" -> ((claims: Members) =>
+          claims.updated("scope", jsonString("profile:readonly"))
+        ),
+        "a shorter name"     -> ((claims: Members) => claims.updated("scope", jsonString("profile"))),
+        "capitals"           -> ((claims: Members) => claims.updated("scope", jsonString("PROFILE:READ"))),
         "the name in pieces" -> ((claimMembers: Members) =>
-          claimMembers.updated("scope", text("profile: read"))
+          claimMembers.updated("scope", jsonString("profile: read"))
         )
       ).map((name, change) =>
         refuses(name, 403, "insufficient_scope", "InsufficientScope")(_.sendToken(change))
@@ -408,10 +412,10 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       } yield assertTrue(result.reply.status == 200)
     },
     refusesToken("the token with a proof of another key", "BoundToOtherKey")(
-      _.sendProof(header = _.updated("jwk", publicJwk(otherKey)), sign = with256(otherKey))
+      _.sendProof(header = _.updated("jwk", publicJwk(otherKey)), sign = withES256(otherKey))
     ),
     refusesProof("a proof that names the right key, but is signed with another", "BadSignature")(
-      _.sendProof(sign = with256(otherKey))
+      _.sendProof(sign = withES256(otherKey))
     ),
     refusesProof("a proof for another token of the same client", "OtherToken")(target =>
       for {
@@ -434,15 +438,15 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         .flatMap(token => target.send(List("Authorization" -> s"DPoP $token")))
     ),
     refusesProof("a proof that is older than a minute", "TooOld")(target =>
-      at(-62).flatMap(time => target.sendProof(_.updated("iat", time)))
+      numericDateAt(-62).flatMap(time => target.sendProof(_.updated("iat", time)))
     ),
     refusesProof("a proof made for later", "InTheFuture")(target =>
-      at(60).flatMap(time => target.sendProof(_.updated("iat", time)))
+      numericDateAt(60).flatMap(time => target.sendProof(_.updated("iat", time)))
     ),
     suite("a proof for another request")(
       (List("POST", "get", "HEAD").map(method =>
         refusesProof(s"the method $method", "OtherMethod")(
-          _.sendProof(_.updated("htm", text(method)))
+          _.sendProof(_.updated("htm", jsonString(method)))
         )
       ) ++ List(
         "http://api.example/v1/me",
@@ -457,13 +461,15 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         "https://api.example/v1%2Fme",
         "https://api.example/me"
       ).map(uri =>
-        refusesProof(s"the address $uri", "OtherUri")(_.sendProof(_.updated("htu", text(uri))))
+        refusesProof(s"the address $uri", "OtherUri")(
+          _.sendProof(_.updated("htu", jsonString(uri)))
+        )
       ))*
     ),
     refusesProof("a proof for another host, that headers of a proxy name", "OtherUri")(target =>
       for {
         token  <- target.server.newToken()
-        proof  <- target.proofFor(token, _.updated("htu", text("https://evil.example/v1/me")))
+        proof  <- target.proofFor(token, _.updated("htu", jsonString("https://evil.example/v1/me")))
         result <- target.send(
                     List(
                       "Authorization"     -> s"DPoP $token",
@@ -517,7 +523,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
           change  = (value: String) =>
                      (claimMembers: Members) =>
                        if (value.isEmpty) claimMembers - "nonce"
-                       else claimMembers.updated("nonce", text(value))
+                       else claimMembers.updated("nonce", jsonString(value))
           token      <- target.server.newToken()
           result     <- target.proofFor(token, change(nonce)).flatMap(target.send(token, _))
           fresh       = result.reply.headers.getOrElse("dpop-nonce", "")
@@ -540,39 +546,39 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     ),
     refusesProof("a shared secret as the key", "Malformed")(
       _.sendProof(
-        header = _ ++ Map("alg" -> text("HS256"), "jwk" -> sharedKey.toJSONString),
-        sign = withSecret(sharedKey.toByteArray)
+        header = _ ++ Map("alg" -> jsonString("HS256"), "jwk" -> sharedKey.toJSONString),
+        sign = withHS256(sharedKey.toByteArray)
       )
     ),
     refusesProof("HS256 with the public key as the secret", "AlgorithmNotAllowed")(
       _.sendProof(
-        header = _.updated("alg", text("HS256")),
-        sign = withSecret(publicJwk(clientKey).getBytes)
+        header = _.updated("alg", jsonString("HS256")),
+        sign = withHS256(publicJwk(clientKey).getBytes)
       )
     ),
     refusesProof("RS256", "AlgorithmNotAllowed")(
       _.sendProof(
-        header = _ ++ Map("alg" -> text("RS256"), "jwk" -> publicJwk(attackerRsaKey)),
-        sign = withRs256(attackerRsaKey)
+        header = _ ++ Map("alg" -> jsonString("RS256"), "jwk" -> publicJwk(attackerRSAKey)),
+        sign = withRS256(attackerRSAKey)
       )
     ),
     refusesProof("an RSA key of 1024 bits", "BadSignature")(
       _.sendProof(
-        header = _ ++ Map("alg" -> text("PS256"), "jwk" -> publicJwk(weakRsaKey)),
-        sign = withPs256(weakRsaKey)
+        header = _ ++ Map("alg" -> jsonString("PS256"), "jwk" -> publicJwk(weakRSAKey)),
+        sign = withPS256(weakRSAKey)
       )
     ),
     refusesProof("a key on another curve", "BadSignature")(
       _.sendProof(header = _.updated("jwk", publicJwk(p384Key)))
     ),
     refusesProof("the algorithm none", "Malformed")(
-      _.sendProof(header = _.updated("alg", text("none")), sign = _ => Array.emptyByteArray)
+      _.sendProof(header = _.updated("alg", jsonString("none")), sign = _ => Array.emptyByteArray)
     ),
     refusesProof("a signature of zeros", "BadSignature")(
       _.sendProof(sign = _ => new Array[Byte](64))
     ),
     refusesProof("an access token as a proof", "WrongType")(
-      _.sendProof(header = _.updated("typ", text("at+jwt")))
+      _.sendProof(header = _.updated("typ", jsonString("at+jwt")))
     ),
     refusesProof("a proof without a type", "WrongType")(_.sendProof(header = _ - "typ")),
     refusesProof("an extension in crit", "Malformed")(
@@ -714,10 +720,10 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       for {
         target <- ZIO.service[Target]
         tokens <- ZIO.foreach(headers)(change =>
-                    target.sendToken(header = change, sign = with256(otherKey))
+                    target.sendToken(header = change, sign = withES256(otherKey))
                   )
         proofs <- ZIO.foreach(headers)(change =>
-                    target.sendProof(header = change, sign = with256(otherKey))
+                    target.sendProof(header = change, sign = withES256(otherKey))
                   )
         afterResult <- target.sendToken()
       } yield assertTrue(

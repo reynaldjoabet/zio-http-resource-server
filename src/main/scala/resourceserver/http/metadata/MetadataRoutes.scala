@@ -30,7 +30,7 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
     authorizationServers = List(issuer),
     scopesSupported = scopes,
     bearerMethodsSupported = List(BearerMethod.Header),
-    dpopSigningAlgValuesSupported = JwsAlgorithm.Fapi2,
+    dpopSigningAlgValuesSupported = JwsAlgorithm.Fapi2Algorithms,
     dpopBoundAccessTokensRequired = true
   ).toJson
 

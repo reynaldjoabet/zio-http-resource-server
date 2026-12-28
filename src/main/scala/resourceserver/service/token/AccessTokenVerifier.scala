@@ -45,8 +45,8 @@ object AccessTokenVerifier {
         accessTokenClaims <-
           ZIO
             .fromEither(for {
-              _                 <- check(suitable.nonEmpty, AccessTokenError.UnknownKey)
-              _                 <- check(suitable.exists(message.isSignedBy), AccessTokenError.BadSignature)
+              _                 <- require(suitable.nonEmpty, AccessTokenError.UnknownKey)
+              _                 <- require(suitable.exists(message.isSignedBy), AccessTokenError.BadSignature)
               accessTokenClaims <-
                 message.claims[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
               _ <- checkClaims(accessTokenClaims, now)
@@ -57,8 +57,8 @@ object AccessTokenVerifier {
     private def read(accessToken: AccessToken): Either[AccessTokenError, SignedJwt] =
       for {
         message <- SignedJwt.read(accessToken.value).toRight(AccessTokenError.Malformed)
-        _       <- check(message.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
-        _       <- check(message.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
+        _       <- require(message.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
+        _       <- require(message.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
       } yield message
 
     private def checkClaims(
@@ -68,17 +68,18 @@ object AccessTokenVerifier {
       val earliest = now.minusNanos(config.clockSkew.toNanos)
       val latest   = now.plusNanos(config.clockSkew.toNanos)
       for {
-        _ <- check(accessTokenClaims.iss == config.issuer, AccessTokenError.WrongIssuer)
-        _ <- check(accessTokenClaims.aud.contains(config.audience), AccessTokenError.WrongAudience)
-        _ <- check(earliest.isBefore(accessTokenClaims.exp), AccessTokenError.Expired)
-        _ <- check(
+        _ <- require(accessTokenClaims.iss == config.issuer, AccessTokenError.WrongIssuer)
+        _ <-
+          require(accessTokenClaims.aud.contains(config.audience), AccessTokenError.WrongAudience)
+        _ <- require(earliest.isBefore(accessTokenClaims.exp), AccessTokenError.Expired)
+        _ <- require(
                (accessTokenClaims.iat :: accessTokenClaims.nbf.toList).forall(!_.isAfter(latest)),
                AccessTokenError.NotYetValid
              )
       } yield ()
     }
 
-    private def check(
+    private def require(
         valid: Boolean,
         accessTokenError: => AccessTokenError
     ): Either[AccessTokenError, Unit] =

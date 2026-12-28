@@ -75,7 +75,7 @@ object DpopProofVerifier {
       for {
         now             <- Clock.instant
         dpopProofClaims <-
-          ZIO.fromEither(check(proofHeaders, receivedRequest, accessToken, boundTo, now))
+          ZIO.fromEither(checkProof(proofHeaders, receivedRequest, accessToken, boundTo, now))
         nextNonce <- nonceService.check(dpopProofClaims.nonce).flatMap {
                        case DpopNonceService.CheckResult.Accepted(nextNonce) =>
                          ZIO.succeed(nextNonce)
@@ -85,12 +85,12 @@ object DpopProofVerifier {
         // Last, so that a proof that is refused does not use up its `jti`
         isFirstUse <- usedProofs.markUsed(
                         ProofId(boundTo, dpopProofClaims.jti),
-                        until = lastMoment(dpopProofClaims)
+                        until = acceptedUntil(dpopProofClaims)
                       )
         _ <- ZIO.fail(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
       } yield nextNonce
 
-    private def check(
+    private def checkProof(
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
         accessToken: AccessToken,
@@ -119,7 +119,7 @@ object DpopProofVerifier {
         _ <- require(dpopProofClaims.ath.contains(hash(accessToken)), DpopProofError.OtherToken)
         _ <- require(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
         _ <- require(isSameUri(dpopProofClaims.htu, receivedRequest.uri), DpopProofError.OtherUri)
-        _ <- require(!now.isAfter(lastMoment(dpopProofClaims)), DpopProofError.TooOld)
+        _ <- require(!now.isAfter(acceptedUntil(dpopProofClaims)), DpopProofError.TooOld)
         _ <- require(
                !dpopProofClaims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
                DpopProofError.InTheFuture
@@ -137,7 +137,7 @@ object DpopProofVerifier {
     /**
       * The last moment at which the proof is accepted.
       */
-    private def lastMoment(dpopProofClaims: DpopProofClaims): Instant =
+    private def acceptedUntil(dpopProofClaims: DpopProofClaims): Instant =
       dpopProofClaims.iat.plusNanos(config.maxAge.toNanos)
 
     private def require(valid: Boolean, dpopProofError: DpopProofError): Either[AuthError, Unit] =
@@ -162,8 +162,8 @@ object DpopProofVerifier {
         sentHttpTargetUri: HttpTargetUri,
         expectedHttpTargetUri: HttpTargetUri
     ): Boolean =
-      normalized(sentHttpTargetUri)
-        .exists(normalized(expectedHttpTargetUri).contains)
+      normalize(sentHttpTargetUri)
+        .exists(normalize(expectedHttpTargetUri).contains)
 
   }
 
@@ -175,7 +175,7 @@ object DpopProofVerifier {
     * characters encoded that need it. The case of the path matters. None for an address that cannot
     * be read.
     */
-  private def normalized(uri: HttpTargetUri): Option[String] =
+  private def normalize(uri: HttpTargetUri): Option[String] =
     try {
       val read = URI(decodeUnreserved(uri)).normalize
       for {

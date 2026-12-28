@@ -20,7 +20,7 @@ object ClientAssertionServiceSpec extends ZIOSpecDefault {
   def spec = suite("ClientAssertionService")(
     test("signs with either kind of key, for the authorization server only and for a minute") {
       zio.ZIO
-        .foreach(List[JWK](serverKey, serverRsaKey)) { key =>
+        .foreach(List[JWK](serverKey, serverRSAKey)) { key =>
           for {
             _                    <- TestClock.setTime(now)
             text                 <- service(key).create.map(_.clientAssertion.value)

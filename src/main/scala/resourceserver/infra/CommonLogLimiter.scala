@@ -13,13 +13,13 @@ final class CommonLogLimiter private (state: Ref[CommonLogLimiter.State], linesP
   import CommonLogLimiter.*
 
   def limit(line: UIO[Unit]): UIO[Unit] =
-    Clock.nanoTime.flatMap(now => state.modify(enter(_, now / NanosPerSecond))).flatMap {
+    Clock.nanoTime.flatMap(now => state.modify(admit(_, now / NanosPerSecond))).flatMap {
       case Outcome.Write(0)       => line
       case Outcome.Write(skipped) => line @@ LogContext.details("skipped" -> skipped)
       case Outcome.Skip           => ZIO.unit
     }
 
-  private def enter(beforeState: State, second: Long): (Outcome, State) = {
+  private def admit(beforeState: State, second: Long): (Outcome, State) = {
     val written = if (beforeState.second == second) beforeState.written else 0
     if (written < linesPerSecond)
       (Outcome.Write(beforeState.skipped), State(second, written + 1, skipped = 0))

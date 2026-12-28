@@ -46,7 +46,7 @@ final class TestResourceServer private (
   def newToken(
       claims: Map[String, String] => Map[String, String] = identity,
       header: Map[String, String] => Map[String, String] = identity,
-      sign: Sign = with256(serverKey)
+      sign: Sign = withES256(serverKey)
   ): UIO[String] = Clock.instant.map(now =>
     token(
       header = header,
@@ -68,7 +68,7 @@ final class TestResourceServer private (
       nonce: Option[String],
       claims: Map[String, String] => Map[String, String] = identity,
       header: Map[String, String] => Map[String, String] = identity,
-      sign: Sign = with256(clientKey)
+      sign: Sign = withES256(clientKey)
   ): UIO[String] = Clock.instant.map(now =>
     proof(
       token,
@@ -159,7 +159,7 @@ object TestResourceServer {
   ): RIO[Scope, TestResourceServer] =
     for {
       authorization <- TestAuthorizationServer.start(
-                         JWKSet(java.util.List.of(serverKey, serverRsaKey)),
+                         JWKSet(java.util.List.of(serverKey, serverRSAKey)),
                          apiKey
                        )
       openTestDatabase <- testDatabase.fold(TestDatabase.scoped())(ZIO.succeed(_))

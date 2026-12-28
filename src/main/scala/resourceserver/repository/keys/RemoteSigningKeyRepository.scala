@@ -18,8 +18,8 @@ import com.nimbusds.jose.jwk.JWK
 final class RemoteSigningKeyRepository private (
     load: IO[SigningKeyClient.Failure, List[JWK]],
     config: SigningKeyConfig,
-    loadedKeys: Ref[RemoteSigningKeyRepository.Loaded],
-    lastReload: Ref[RemoteSigningKeyRepository.Reload],
+    loadedKeys: Ref[RemoteSigningKeyRepository.LoadedKeys],
+    lastReloadAttempt: Ref[RemoteSigningKeyRepository.ReloadAttempt],
     reloadLock: Semaphore,
     scope: Scope
 ) extends SigningKeyRepository {
@@ -30,7 +30,7 @@ final class RemoteSigningKeyRepository private (
     findLoaded(keyId).flatMap {
       case Nil =>
         // In a fiber of its own, so that a client that hangs up does not stop it for the others
-        reload(keyId).forkIn(scope).flatMap(_.join)
+        findAfterReload(keyId).forkIn(scope).flatMap(_.join)
       case found => ZIO.succeed(found)
     }
 
@@ -41,19 +41,19 @@ final class RemoteSigningKeyRepository private (
       _      <- ZIO.fail(Unavailable).when(now.isAfter(loaded.at.plusNanos(config.maxAge.toNanos)))
     } yield loaded.keys.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id)))
 
-  private def reload(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
+  private def findAfterReload(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
     reloadLock.withPermit {
       // Another request may have loaded them while this one waited
       findLoaded(keyId).flatMap {
         case Nil =>
           for {
-            now            <- Clock.instant
-            previousReload <- lastReload.get
-            isDue           = !now.isBefore(previousReload.at.plusNanos(config.reloadPause.toNanos))
+            now                   <- Clock.instant
+            previousReloadAttempt <- lastReloadAttempt.get
+            isDue                  = !now.isBefore(previousReloadAttempt.at.plusNanos(config.reloadPause.toNanos))
             // Written before the call, so that a call that dies counts as well
-            _         <- lastReload.set(Reload(now, succeeded = false)).when(isDue)
-            _         <- refresh.tap(ok => lastReload.set(Reload(now, ok))).when(isDue)
-            succeeded <- lastReload.get.map(_.succeeded)
+            _         <- lastReloadAttempt.set(ReloadAttempt(now, succeeded = false)).when(isDue)
+            _         <- refresh.tap(ok => lastReloadAttempt.set(ReloadAttempt(now, ok))).when(isDue)
+            succeeded <- lastReloadAttempt.get.map(_.succeeded)
             // The key may be new, so it must not be called unknown when we could not look
             _     <- ZIO.fail(Unavailable).unless(succeeded)
             found <- findLoaded(keyId)
@@ -68,7 +68,7 @@ final class RemoteSigningKeyRepository private (
   private val refresh: UIO[Boolean] =
     load
       .flatMap(keys =>
-        Clock.instant.flatMap(now => loadedKeys.set(Loaded(keys, now)) *> recordLoad(now))
+        Clock.instant.flatMap(now => loadedKeys.set(LoadedKeys(keys, now)) *> recordLoad(now))
       )
       .as(true)
       .catchAllCause(cause =>
@@ -101,9 +101,9 @@ object RemoteSigningKeyRepository {
 
   private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("signing keys")
 
-  private final case class Loaded(keys: List[JWK], at: Instant)
+  private final case class LoadedKeys(keys: List[JWK], at: Instant)
 
-  private final case class Reload(at: Instant, succeeded: Boolean)
+  private final case class ReloadAttempt(at: Instant, succeeded: Boolean)
 
   /**
     * Fails when the keys cannot be loaded, so that no server starts without them.
@@ -117,15 +117,15 @@ object RemoteSigningKeyRepository {
       keys                      <- load.retry(CommonRetry.untilUp.whileInput(_.isTemporary))
       now                       <- Clock.instant
       _                         <- recordLoad(now)
-      loadedKeys                <- Ref.make(Loaded(keys, now))
-      lastReload                <- Ref.make(Reload(Instant.EPOCH, succeeded = true))
+      loadedKeys                <- Ref.make(LoadedKeys(keys, now))
+      lastReloadAttempt         <- Ref.make(ReloadAttempt(Instant.EPOCH, succeeded = true))
       reloadLock                <- Semaphore.make(1)
       remoteSigningKeyRepository =
         new RemoteSigningKeyRepository(
           load,
           signingKeyConfig,
           loadedKeys,
-          lastReload,
+          lastReloadAttempt,
           reloadLock,
           scope
         )

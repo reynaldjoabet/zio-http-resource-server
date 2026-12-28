@@ -50,7 +50,7 @@ final class SignedJwt private (jws: JWSObject) {
     */
   def canBeSignedBy(key: JWK): Boolean = {
     val rightKind = (algorithm, key) match {
-      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedJwt.isUsual(rsa)
+      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedJwt.hasAcceptedSize(rsa)
       case (Some(JwsAlgorithm.ES256), ec: ECKey)                                 => ec.getCurve.equals(Curve.P_256)
       case (Some(JwsAlgorithm.Ed25519 | JwsAlgorithm.EdDSA), pair: OctetKeyPair) =>
         pair.getCurve.equals(Curve.Ed25519)
@@ -99,12 +99,12 @@ final class SignedJwt private (jws: JWSObject) {
 
 object SignedJwt {
 
-  private val MinRsaBits      = 2048
-  private val MaxRsaBits      = 8192
+  private val MinRSABits      = 2048
+  private val MaxRSABits      = 8192
   private val MaxExponentBits = 64 // 65537, which nearly all keys have, needs 17
 
-  private def isUsual(key: RSAKey): Boolean =
-    key.size >= MinRsaBits && key.size <= MaxRsaBits &&
+  private def hasAcceptedSize(key: RSAKey): Boolean =
+    key.size >= MinRSABits && key.size <= MaxRSABits &&
       key.getPublicExponent.decodeToBigInteger.bitLength <= MaxExponentBits
 
   /**

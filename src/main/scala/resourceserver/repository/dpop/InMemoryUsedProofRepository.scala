@@ -20,7 +20,7 @@ final class InMemoryUsedProofRepository private (state: Ref[InMemoryUsedProofRep
 
   def markUsed(proofId: ProofId, until: Instant): UIO[Boolean] =
     Clock.instant.flatMap(now =>
-      state.modify(_.without(expiredBefore = now).markUsed(proofId, until))
+      state.modify(_.withoutExpired(expiredBefore = now).markUsed(proofId, until))
     )
 
   private[dpop] def size: UIO[Int] = state.get.map(_.used.size)
@@ -39,7 +39,7 @@ object InMemoryUsedProofRepository {
     */
   private final case class State(used: Set[ProofId], byExpiry: SortedMap[Instant, List[ProofId]]) {
 
-    def without(expiredBefore: Instant): State = {
+    def withoutExpired(expiredBefore: Instant): State = {
       val expired = byExpiry.rangeUntil(expiredBefore)
       if (expired.isEmpty) this
       else State(used -- expired.values.flatten, byExpiry.rangeFrom(expiredBefore))

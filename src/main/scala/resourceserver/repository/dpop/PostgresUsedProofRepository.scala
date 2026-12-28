@@ -31,7 +31,7 @@ final class PostgresUsedProofRepository private (database: CommonDatabase)
     Clock.instant.flatMap { now =>
       val seconds = JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
       database
-        .connect(insertUnlessUsed(hash(proofId), seconds).run() == 1)
+        .attemptConnect(insertUnlessUsed(hash(proofId), seconds).run() == 1)
         .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
         .mapError(_ => AuthError.Unavailable("used proofs"))
     }
@@ -40,7 +40,7 @@ final class PostgresUsedProofRepository private (database: CommonDatabase)
     * Deletes the expired rows, in batches, and says how many.
     */
   private[dpop] val deleteExpired: Task[Int] = {
-    val batch                     = database.connect(deleteExpiredBatch.run())
+    val batch                     = database.attemptConnect(deleteExpiredBatch.run())
     def loop(sum: Int): Task[Int] =
       batch.flatMap(count => if (count < BatchSize) ZIO.succeed(sum + count) else loop(sum + count))
     loop(0)
@@ -89,13 +89,13 @@ object PostgresUsedProofRepository {
     val postgresUsedProofRepository = new PostgresUsedProofRepository(database)
     for {
       hasTable <-
-        database.connect(
+        database.attemptConnect(
           sql"SELECT to_regclass('used_proof') IS NOT NULL".query[Boolean].run().contains(true)
         )
       _ <- ZIO
              .fail(IllegalStateException("The table used_proof is missing: run the migrations"))
              .unless(hasTable)
-      mayUse <- database.connect(hasRights.run().contains(true))
+      mayUse <- database.attemptConnect(hasRights.run().contains(true))
       _      <- ZIO
              .fail(
                IllegalStateException(

@@ -35,11 +35,11 @@ class SignedJwtSuite extends FunSuite {
     }
   }
 
-  checksSignatures("ES256", with256(serverKey), serverKey, otherKey)
+  checksSignatures("ES256", withES256(serverKey), serverKey, otherKey)
   checksSignatures(
     "PS256",
-    withPs256(serverRsaKey),
-    serverRsaKey,
+    withPS256(serverRSAKey),
+    serverRSAKey,
     RSAKeyGenerator(2048).generate
   )
 

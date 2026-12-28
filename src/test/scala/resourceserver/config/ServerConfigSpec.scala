@@ -8,7 +8,7 @@ import zio.test.*
 import resourceserver.config.dpop.ProofStoreConfig
 import resourceserver.model.database.DatabaseTls
 import resourceserver.model.Environment
-import resourceserver.testkit.TestCredentials.{serverKey, serverRsaKey}
+import resourceserver.testkit.TestCredentials.{serverKey, serverRSAKey}
 
 object ServerConfigSpec extends ZIOSpecDefault {
 
@@ -67,7 +67,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
           "INTROSPECTION_CACHE_SECONDS" -> "0",
           "MAX_CONCURRENT_REQUESTS"     -> "5",
           "MAX_UNSENT_BYTES"            -> "6",
-          "CLIENT_PRIVATE_KEY"          -> serverRsaKey.toJSONString,
+          "CLIENT_PRIVATE_KEY"          -> serverRSAKey.toJSONString,
           "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
           "DATABASE_TLS"                -> "disabled"
         )

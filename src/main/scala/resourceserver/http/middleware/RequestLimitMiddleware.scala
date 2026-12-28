@@ -12,26 +12,30 @@ import resourceserver.model.ConcurrentRequestLimit
   *
   * The server reads the whole body before a request gets here, so slow clients take no places.
   */
-final class RequestLimitMiddleware private (active: Ref[Int], limit: ConcurrentRequestLimit) {
+final class RequestLimitMiddleware private (
+    activeRequests: Ref[Int],
+    limit: ConcurrentRequestLimit
+) {
 
   val limitConcurrency: Middleware[Any] = new Middleware[Any] {
     def apply[Env1 <: Any, Err](routes: Routes[Env1, Err]): Routes[Env1, Err] =
       routes.transform[Env1](handler =>
-        Handler.scoped(Handler.fromFunctionZIO(request => withPlace(handler(request))))
+        Handler.scoped(Handler.fromFunctionZIO(request => withPermit(handler(request))))
       )
   }
 
   /**
     * The place is given back when the work ends in any way.
     */
-  private def withPlace[R](work: ZIO[R, Response, Response]): ZIO[R, Response, Response] =
-    ZIO.acquireReleaseWith(tryEnter)(entered => active.update(_ - 1).when(entered)) { entered =>
-      if (entered) work
-      else RefusalCounter.count(ApiError.Busy).as(ApiError.Busy.response)
+  private def withPermit[R](work: ZIO[R, Response, Response]): ZIO[R, Response, Response] =
+    ZIO.acquireReleaseWith(tryAcquire)(acquired => activeRequests.update(_ - 1).when(acquired)) {
+      acquired =>
+        if (acquired) work
+        else RefusalCounter.count(ApiError.Busy).as(ApiError.Busy.response)
     }
 
-  private val tryEnter: UIO[Boolean] =
-    active.modify(count => if (count < limit) (true, count + 1) else (false, count))
+  private val tryAcquire: UIO[Boolean] =
+    activeRequests.modify(count => if (count < limit) (true, count + 1) else (false, count))
 
 }
 

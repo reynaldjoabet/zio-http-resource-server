@@ -32,20 +32,20 @@ object JsonReader {
     * The document is an object, a list or a text. A number alone is refused.
     */
   def read[A](json: String)(using decoder: JsonDecoder[A]): Either[String, A] =
-    if (HugeNumber.findFirstIn(withoutTexts(json)).isDefined)
+    if (HugeNumber.findFirstIn(withoutStrings(json)).isDefined)
       Left("A number is too large or too small")
-    else nothingAfter(decoder).decodeJson(json)
+    else refuseTrailingText(decoder).decodeJson(json)
 
   /**
     * The document as a tree of values, at most [[MaxDepth]] levels deep. Never use `read[Json]` for
     * what a caller sends: it has no such limit. Reading a class needs none, because members that
     * the class does not know are skipped without a call for each level.
     */
-  def tree(json: Array[Byte]): Either[String, Json] =
-    utf8(json).flatMap(tree(_))
+  def readTree(json: Array[Byte]): Either[String, Json] =
+    utf8(json).flatMap(readTree(_))
 
-  def tree(json: String): Either[String, Json] =
-    if (isTooDeep(withoutTexts(json))) Left("Should not be nested so deeply")
+  def readTree(json: String): Either[String, Json] =
+    if (isTooDeep(withoutStrings(json))) Left("Should not be nested so deeply")
     else read[Json](json)
 
   // The deepest document that anybody has to send has about 6 levels
@@ -78,7 +78,7 @@ object JsonReader {
   /**
     * Without the texts, where such a number means nothing.
     */
-  private def withoutTexts(json: String): String = {
+  private def withoutStrings(json: String): String = {
     val kept   = StringBuilder(json.length)
     var inText = false
     var index  = 0
@@ -93,7 +93,7 @@ object JsonReader {
     kept.toString
   }
 
-  private def nothingAfter[A](decoder: JsonDecoder[A]): JsonDecoder[A] = new JsonDecoder[A] {
+  private def refuseTrailingText[A](decoder: JsonDecoder[A]): JsonDecoder[A] = new JsonDecoder[A] {
     def unsafeDecode(trace: List[JsonError], in: RetractReader): A = {
       val document = decoder.unsafeDecode(trace, in)
       if (isAtEnd(in)) document else Lexer.error("Should end after the document", trace)

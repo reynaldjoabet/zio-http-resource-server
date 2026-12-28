@@ -75,17 +75,18 @@ object RequestVerifier {
       for {
         (accessToken, accessTokenClaims) <-
           ZIO
-            .fromEither(accessToken(authorizationHeaders))
+            .fromEither(readAccessToken(authorizationHeaders))
             .flatMap(token => tokenVerifier.verify(token).map((token, _)))
             .mapError(RefusedRequest(_, None))
-        nextNonce <- check(accessToken, accessTokenClaims, proofHeaders, receivedRequest, required)
-                       .mapError(RefusedRequest(_, Some(accessTokenClaims)))
+        nextNonce <-
+          checkAccess(accessToken, accessTokenClaims, proofHeaders, receivedRequest, required)
+            .mapError(RefusedRequest(_, Some(accessTokenClaims)))
       } yield VerifiedRequest(accessTokenClaims, nextNonce)
 
     /**
       * What a valid token still needs. Gives the nonce for the next requests.
       */
-    private def check(
+    private def checkAccess(
         accessToken: AccessToken,
         accessTokenClaims: AccessTokenClaims,
         proofHeaders: List[String],
@@ -97,7 +98,7 @@ object RequestVerifier {
         _   <- ZIO
                .fromEither(
                  UnsupportedClaims
-                   .refuse(accessTokenClaims.authorizationDetails, accessTokenClaims.act)
+                   .requireAbsent(accessTokenClaims.authorizationDetails, accessTokenClaims.act)
                )
                .mapError(AuthError.InvalidToken(_))
         nextNonce <- proofVerifier.verify(proofHeaders, receivedRequest, accessToken, key)
@@ -110,11 +111,11 @@ object RequestVerifier {
         _   <- ZIO.foreachDiscard(required.login)(login =>
                ZIO
                  .fail(AuthError.InsufficientUserAuthentication(login))
-                 .unless(isLoggedIn(accessTokenClaims, login, now))
+                 .unless(meetsLoginRequirements(accessTokenClaims, login, now))
              )
       } yield nextNonce
 
-    private def isLoggedIn(
+    private def meetsLoginRequirements(
         accessTokenClaims: AccessTokenClaims,
         login: AuthenticationRequirements,
         now: Instant
@@ -125,7 +126,9 @@ object RequestVerifier {
             login.acrValues.exists(accepted => (accepted: String) == sent)
           ))
 
-    private def accessToken(authorizationHeaders: List[String]): Either[AuthError, AccessToken] =
+    private def readAccessToken(
+        authorizationHeaders: List[String]
+    ): Either[AuthError, AccessToken] =
       authorizationHeaders match {
         case Nil           => Left(AuthError.NoCredentials)
         case header :: Nil =>

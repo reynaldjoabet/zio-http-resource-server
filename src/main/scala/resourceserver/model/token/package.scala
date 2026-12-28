@@ -2,7 +2,7 @@ package resourceserver.model.token
 
 import io.github.iltotore.iron.*
 import io.github.iltotore.iron.constraint.all.*
-import resourceserver.model.{CompiledMatch, Sha256Text, UnquotedAscii, VisibleAscii}
+import resourceserver.model.{CompiledMatch, SHA256Text, UnquotedAscii, VisibleAscii}
 
 // The refined types of an access token, and after them its rules.
 
@@ -10,7 +10,7 @@ import resourceserver.model.{CompiledMatch, Sha256Text, UnquotedAscii, VisibleAs
   * The SHA-256 thumbprint of a client certificate, `x5t#S256` (RFC 8705 section 3.1).
   */
 type CertificateThumbprint = CertificateThumbprint.T
-object CertificateThumbprint extends RefinedSubtype[String, Sha256Text] {
+object CertificateThumbprint extends RefinedSubtype[String, SHA256Text] {
   given CanEqual[T, T] = CanEqual.derived
 }
 

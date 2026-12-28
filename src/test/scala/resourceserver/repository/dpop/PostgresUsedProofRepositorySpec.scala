@@ -77,8 +77,9 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
           )
         _       <- postgresUsedProofRepository.markUsed(proof, until)
         deleted <- postgresUsedProofRepository.deleteExpired
-        left    <- testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
-        again   <- postgresUsedProofRepository.markUsed(proof, until)
+        left    <-
+          testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
+        again <- postgresUsedProofRepository.markUsed(proof, until)
       } yield assertTrue(deleted == 12000, left == 1L, !again)
     },
     test("does not start without its table") {

@@ -10,7 +10,7 @@ import resourceserver.model.UnreadMember
   */
 private[service] object UnsupportedClaims {
 
-  def refuse(
+  def requireAbsent(
       authorizationDetails: Option[UnreadMember],
       act: Option[UnreadMember]
   ): Either[AccessTokenError, Unit] =

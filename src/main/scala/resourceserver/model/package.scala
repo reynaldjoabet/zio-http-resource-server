@@ -143,7 +143,7 @@ type IssuerText =
 /**
   * A SHA-256 hash, 32 bytes, as base64url text without padding (RFC 7515 section 2).
   */
-type Sha256Text =
+type SHA256Text =
   DescribedAs[CompiledMatch[
     "[A-Za-z0-9_-]{43}"
   ], "Should be a SHA-256 hash in base64url: 43 characters"]
