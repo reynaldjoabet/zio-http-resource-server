@@ -16,7 +16,7 @@ import resourceserver.model.{
 }
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.AuthError
-import resourceserver.model.token.{AccessTokenClaims, LoginRequirement}
+import resourceserver.model.token.{AccessTokenClaims, AuthenticationRequirements}
 import resourceserver.service.RequestVerifier
 
 /**
@@ -54,12 +54,12 @@ final class AuthMiddleware(
     * before. Otherwise the client is told to ask for that (RFC 9470).
     *
     * {{{
-    * authMiddleware.protect(scope, LoginRequirement(PositiveDuration(5, MINUTES)))(Routes(...))
+    * authMiddleware.protect(scope, AuthenticationRequirements(PositiveDuration(5, MINUTES)))(Routes(...))
     * }}}
     *
     * The authorization server has to put `auth_time` in its tokens, or every request is refused.
     */
-  def protect(scope: OAuthScope, login: LoginRequirement)(
+  def protect(scope: OAuthScope, login: AuthenticationRequirements)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes = protectWith(AccessRequirement(scope, Some(login)))(routes)
 
@@ -180,8 +180,8 @@ final class AuthMiddleware(
   ): IO[Response, Nothing] = {
     val error = refused.error
     val nonce = error match {
-      case AuthError.NonceNeeded(freshNonce) => Some(freshNonce)
-      case _                                 => None
+      case AuthError.UseDpopNonce(freshNonce) => Some(freshNonce)
+      case _                                  => None
     }
     val response = ApiError.Refused(error).response
     val answer   = ApiError

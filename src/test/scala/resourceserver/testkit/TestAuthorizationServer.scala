@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 import zio.{RIO, Scope}
 import zio.http.ClientSSLConfig
 
-import resourceserver.model.jose.SignedMessage
+import resourceserver.model.jose.SignedJwt
 import com.nimbusds.jose.jwk.{JWK, JWKSet}
 import resourceserver.model.*
 import resourceserver.model.introspection.*
@@ -61,7 +61,7 @@ object TestAuthorizationServer {
         kind      <- sent.get("client_assertion_type")
         assertion <- sent.get("client_assertion")
         if kind == (ClientAssertionType.JwtBearer: String)
-        signed <- SignedMessage.read(assertion)
+        signed <- SignedJwt.read(assertion)
         if signed.isSignedBy(clientKey.toPublicJWK)
         claims <- signed.claims[ClientAssertionClaims].toOption
         if claims.iss == "api" && claims.exp.isAfter(java.time.Instant.now)

@@ -5,7 +5,7 @@ import com.nimbusds.jose.jwk.JWK
 import munit.FunSuite
 import resourceserver.testkit.TestCredentials.*
 
-class SignedMessageSuite extends FunSuite {
+class SignedJwtSuite extends FunSuite {
 
   test("the native library is used on this computer") {
     assert(SignatureProvider.native.nonEmpty)
@@ -13,7 +13,7 @@ class SignedMessageSuite extends FunSuite {
 
   private def checksSignatures(algorithm: String, sign: Sign, key: JWK, other: JWK): Unit = {
     def signedBy(key: JWK, sign: Sign): Boolean =
-      SignedMessage
+      SignedJwt
         .read(token(header = _ + ("alg" -> s"\"$algorithm\""), sign = sign))
         .exists(_.isSignedBy(key))
 

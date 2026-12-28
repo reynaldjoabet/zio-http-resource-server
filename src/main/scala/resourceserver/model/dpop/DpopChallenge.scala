@@ -3,7 +3,7 @@ package resourceserver.model.dpop
 import resourceserver.model.*
 import resourceserver.model.error.*
 import resourceserver.model.jose.JwsAlgorithm
-import resourceserver.model.token.LoginRequirement
+import resourceserver.model.token.AuthenticationRequirements
 
 /**
   * The `WWW-Authenticate` header with which an API says why it refuses a request and what it needs
@@ -26,7 +26,7 @@ final case class DpopChallenge(
     scope: Option[Scope] = None,
     error: Option[ErrorCode] = None,
     resourceMetadata: Option[HttpsUrl] = None,
-    login: Option[LoginRequirement] = None
+    login: Option[AuthenticationRequirements] = None
 ) derives CanEqual {
 
   /**
@@ -38,7 +38,7 @@ final case class DpopChallenge(
       scope.map(value => "scope" -> value.render),
       error.map(value => "error" -> (value: String)),
       login.map(_.acrValues).filter(_.nonEmpty).map(values => "acr_values" -> values.mkString(" ")),
-      login.map(value => "max_age" -> value.within.toSeconds.toString),
+      login.map(value => "max_age" -> value.maxAge.toSeconds.toString),
       resourceMetadata.map(value => "resource_metadata" -> (value: String)),
       Some("algs" -> JwsAlgorithm.Fapi2.mkString(" "))
     ).flatten

@@ -59,11 +59,11 @@ class OAuthDocumentsSuite extends TypeSuite {
 
   test("times are seconds since 1970, with or without a fraction") {
     def time(json: String): Either[String, Instant] =
-      JsonReader.read[List[JwtInstant]](s"[$json]").map(_.head)
+      JsonReader.read[List[NumericDate]](s"[$json]").map(_.head)
     assertEquals(time("1700000000"), Right(Instant.ofEpochSecond(1700000000)))
     assertEquals(time("1.5"), Right(Instant.ofEpochMilli(1500)))
     assertEquals(time("-1.5"), Right(Instant.ofEpochMilli(-1500)))
-    assertEquals(JwtInstant(Instant.ofEpochMilli(1500)).toJson, "1")
+    assertEquals(NumericDate(Instant.ofEpochMilli(1500)).toJson, "1")
     List(
       "1e300",
       "\"1\"",

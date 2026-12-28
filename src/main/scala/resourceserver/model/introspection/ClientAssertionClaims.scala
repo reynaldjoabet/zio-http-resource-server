@@ -18,8 +18,8 @@ final case class ClientAssertionClaims(
     iss: JwtIssuer,
     sub: Subject,
     aud: Audience,
-    exp: JwtInstant,
-    iat: JwtInstant,
+    exp: NumericDate,
+    iat: NumericDate,
     jti: JwtId
 ) derives CanEqual,
       JsonCodec

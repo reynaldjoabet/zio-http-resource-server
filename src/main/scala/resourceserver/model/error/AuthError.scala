@@ -1,7 +1,7 @@
 package resourceserver.model.error
 
 import resourceserver.model.dpop.DpopNonce
-import resourceserver.model.token.LoginRequirement
+import resourceserver.model.token.AuthenticationRequirements
 import resourceserver.model.Scope
 
 /**
@@ -22,13 +22,13 @@ enum AuthError derives CanEqual {
 
   case InvalidToken(error: AccessTokenError)
 
-  case InvalidProof(error: DpopProofError)
+  case InvalidDpopProof(error: DpopProofError)
 
   /**
     * The proof is right, but has no nonce of ours, or one that is too old. The client makes another
     * proof with the fresh one, which goes in the `DPoP-Nonce` header (RFC 9449 section 9).
     */
-  case NonceNeeded(freshNonce: DpopNonce)
+  case UseDpopNonce(freshNonce: DpopNonce)
 
   /**
     * The token is valid, but does not have all of this scope.
@@ -39,7 +39,7 @@ enum AuthError derives CanEqual {
     * The token is valid, but the user logged in too long ago, or not in one of these ways (RFC
     * 9470).
     */
-  case LoginNeeded(required: LoginRequirement)
+  case InsufficientUserAuthentication(required: AuthenticationRequirements)
 
   /**
     * The authorization server or the used proofs cannot be asked, so nothing can be decided. The

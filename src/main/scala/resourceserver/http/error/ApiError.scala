@@ -56,23 +56,23 @@ object ApiError {
       * For a refusal, as in RFC 6750 section 3.1 and RFC 9449 section 7.1.
       */
     def status: Status = error match {
-      case Refused(AuthError.NoCredentials)        => Status.Unauthorized
-      case Refused(AuthError.InvalidRequest)       => Status.BadRequest
-      case Refused(AuthError.InvalidToken(_))      => Status.Unauthorized
-      case Refused(AuthError.InvalidProof(_))      => Status.Unauthorized
-      case Refused(AuthError.NonceNeeded(_))       => Status.Unauthorized
-      case Refused(AuthError.InsufficientScope(_)) => Status.Forbidden
-      case Refused(AuthError.LoginNeeded(_))       => Status.Unauthorized
-      case Refused(AuthError.Unavailable(_))       => Status.ServiceUnavailable
-      case Busy                                    => Status.ServiceUnavailable
-      case TookTooLong                             => Status.ServiceUnavailable
-      case HeadersTooLarge                         => Status.RequestHeaderFieldsTooLarge
-      case NotFound                                => Status.NotFound
-      case Invalid(_)                              => Status.BadRequest
-      case Forbidden(_)                            => Status.Forbidden
-      case Missing(_)                              => Status.NotFound
-      case Conflict(_)                             => Status.Conflict
-      case Internal                                => Status.InternalServerError
+      case Refused(AuthError.NoCredentials)                     => Status.Unauthorized
+      case Refused(AuthError.InvalidRequest)                    => Status.BadRequest
+      case Refused(AuthError.InvalidToken(_))                   => Status.Unauthorized
+      case Refused(AuthError.InvalidDpopProof(_))               => Status.Unauthorized
+      case Refused(AuthError.UseDpopNonce(_))                   => Status.Unauthorized
+      case Refused(AuthError.InsufficientScope(_))              => Status.Forbidden
+      case Refused(AuthError.InsufficientUserAuthentication(_)) => Status.Unauthorized
+      case Refused(AuthError.Unavailable(_))                    => Status.ServiceUnavailable
+      case Busy                                                 => Status.ServiceUnavailable
+      case TookTooLong                                          => Status.ServiceUnavailable
+      case HeadersTooLarge                                      => Status.RequestHeaderFieldsTooLarge
+      case NotFound                                             => Status.NotFound
+      case Invalid(_)                                           => Status.BadRequest
+      case Forbidden(_)                                         => Status.Forbidden
+      case Missing(_)                                           => Status.NotFound
+      case Conflict(_)                                          => Status.Conflict
+      case Internal                                             => Status.InternalServerError
     }
 
     /**
@@ -110,14 +110,15 @@ object ApiError {
     */
   def challenge(error: AuthError): Option[DpopChallenge] = error match {
     // Without credentials there should be no error code (RFC 6750 section 3.1)
-    case AuthError.NoCredentials               => Some(DpopChallenge())
-    case AuthError.InvalidRequest              => Some(DpopChallenge(error = Some(ErrorCode.InvalidRequest)))
-    case AuthError.InvalidToken(_)             => Some(DpopChallenge(error = Some(ErrorCode.InvalidToken)))
-    case AuthError.InvalidProof(_)             => Some(DpopChallenge(error = Some(ErrorCode.InvalidDpopProof)))
-    case AuthError.NonceNeeded(_)              => Some(DpopChallenge(error = Some(ErrorCode.UseDpopNonce)))
+    case AuthError.NoCredentials       => Some(DpopChallenge())
+    case AuthError.InvalidRequest      => Some(DpopChallenge(error = Some(ErrorCode.InvalidRequest)))
+    case AuthError.InvalidToken(_)     => Some(DpopChallenge(error = Some(ErrorCode.InvalidToken)))
+    case AuthError.InvalidDpopProof(_) =>
+      Some(DpopChallenge(error = Some(ErrorCode.InvalidDpopProof)))
+    case AuthError.UseDpopNonce(_)             => Some(DpopChallenge(error = Some(ErrorCode.UseDpopNonce)))
     case AuthError.InsufficientScope(required) =>
       Some(DpopChallenge(scope = Some(required), error = Some(ErrorCode.InsufficientScope)))
-    case AuthError.LoginNeeded(required) =>
+    case AuthError.InsufficientUserAuthentication(required) =>
       Some(
         DpopChallenge(
           error = Some(ErrorCode.InsufficientUserAuthentication),
@@ -140,12 +141,12 @@ object ApiError {
         ErrorCode.InvalidToken,
         Some(ErrorDescription("The access token cannot be used here"))
       )
-    case AuthError.InvalidProof(_) =>
+    case AuthError.InvalidDpopProof(_) =>
       ErrorResponse(
         ErrorCode.InvalidDpopProof,
         Some(ErrorDescription("The DPoP proof does not fit this request"))
       )
-    case AuthError.NonceNeeded(_) =>
+    case AuthError.UseDpopNonce(_) =>
       ErrorResponse(
         ErrorCode.UseDpopNonce,
         Some(ErrorDescription("The DPoP proof needs the nonce of this answer"))
@@ -155,7 +156,7 @@ object ApiError {
         ErrorCode.InsufficientScope,
         Some(ErrorDescription("The access token does not allow this"))
       )
-    case AuthError.LoginNeeded(_) =>
+    case AuthError.InsufficientUserAuthentication(_) =>
       ErrorResponse(
         ErrorCode.InsufficientUserAuthentication,
         Some(ErrorDescription("The user has to log in again for this"))

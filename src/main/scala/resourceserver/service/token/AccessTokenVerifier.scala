@@ -6,7 +6,7 @@ import zio.{Clock, IO, URLayer, ZIO, ZLayer}
 
 import resourceserver.config.token.AccessTokenConfig
 import resourceserver.model.error.{AccessTokenError, AuthError}
-import resourceserver.model.jose.{JwtType, SignedMessage}
+import resourceserver.model.jose.{JwtType, SignedJwt}
 import resourceserver.model.token.{AccessToken, AccessTokenClaims}
 import resourceserver.repository.keys.SigningKeyRepository
 
@@ -51,9 +51,9 @@ object AccessTokenVerifier {
             .mapError(AuthError.InvalidToken(_))
       } yield claims
 
-    private def read(token: AccessToken): Either[AccessTokenError, SignedMessage] =
+    private def read(token: AccessToken): Either[AccessTokenError, SignedJwt] =
       for {
-        message <- SignedMessage.read(token.value).toRight(AccessTokenError.Malformed)
+        message <- SignedJwt.read(token.value).toRight(AccessTokenError.Malformed)
         _       <- check(message.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
         _       <- check(message.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
       } yield message

@@ -28,11 +28,11 @@ object RefusalCounter {
     case ApiError.Refused(refused) =>
       val problem = refused match {
         // Only the name of the case. InvalidClaims has a text as well
-        case AuthError.InvalidToken(tokenError) => tokenError.productPrefix
-        case AuthError.InvalidProof(proofError) => proofError.productPrefix
-        case AuthError.Unavailable(dependency)  => dependency
-        case AuthError.NoCredentials | AuthError.InvalidRequest | AuthError.NonceNeeded(_) |
-            AuthError.InsufficientScope(_) | AuthError.LoginNeeded(_) =>
+        case AuthError.InvalidToken(tokenError)     => tokenError.productPrefix
+        case AuthError.InvalidDpopProof(proofError) => proofError.productPrefix
+        case AuthError.Unavailable(dependency)      => dependency
+        case AuthError.NoCredentials | AuthError.InvalidRequest | AuthError.UseDpopNonce(_) |
+            AuthError.InsufficientScope(_) | AuthError.InsufficientUserAuthentication(_) =>
           ""
       }
       (refused.productPrefix, problem)

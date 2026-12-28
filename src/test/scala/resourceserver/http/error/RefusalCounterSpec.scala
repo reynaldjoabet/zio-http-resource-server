@@ -13,8 +13,8 @@ object RefusalCounterSpec extends ZIOSpecDefault {
     test("names the error and the problem") {
       assertTrue(
         labels(AuthError.InvalidToken(AccessTokenError.Expired)) == ("InvalidToken", "Expired"),
-        labels(AuthError.InvalidProof(DpopProofError.AlreadyUsed)) ==
-          ("InvalidProof", "AlreadyUsed"),
+        labels(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)) ==
+          ("InvalidDpopProof", "AlreadyUsed"),
         labels(AuthError.Unavailable("used proofs")) == ("Unavailable", "used proofs"),
         labels(AuthError.NoCredentials) == ("NoCredentials", ""),
         RefusalCounter.labels(ApiError.Busy) == ("Busy", "")
@@ -24,8 +24,8 @@ object RefusalCounterSpec extends ZIOSpecDefault {
       assertTrue(
         labels(AuthError.InvalidToken(AccessTokenError.InvalidClaims("sent \"text\""))) ==
           ("InvalidToken", "InvalidClaims"),
-        labels(AuthError.InvalidProof(DpopProofError.InvalidClaims("sent \"text\""))) ==
-          ("InvalidProof", "InvalidClaims"),
+        labels(AuthError.InvalidDpopProof(DpopProofError.InvalidClaims("sent \"text\""))) ==
+          ("InvalidDpopProof", "InvalidClaims"),
         labels(AuthError.InsufficientScope(Scope(ScopeToken("accounts:read")))) ==
           ("InsufficientScope", "")
       )

@@ -18,13 +18,13 @@ import resourceserver.service.UnsupportedClaims
   * that this API cannot act on. When it cannot be asked, every token that it was not asked about
   * just before is refused.
   */
-trait RevocationService {
+trait IntrospectionService {
   def check(token: AccessToken): IO[AuthError, Unit]
 }
 
-object RevocationService {
+object IntrospectionService {
 
-  val layer: URLayer[IntrospectionClient & IntrospectionConfig, RevocationService] =
+  val layer: URLayer[IntrospectionClient & IntrospectionConfig, IntrospectionService] =
     ZLayer.scoped {
       for {
         client  <- ZIO.service[IntrospectionClient]
@@ -37,10 +37,10 @@ object RevocationService {
     * Keeps the answers of the authorization server for a short time. Requests with the same token
     * share one call. The tokens themselves are not kept, only their hashes.
     */
-  private final class LiveRevocationService(
+  private final class LiveIntrospectionService(
       answerCache: Cache[AccessToken, IntrospectionClient.Failure, IntrospectionResponse],
       scope: Scope
-  ) extends RevocationService {
+  ) extends IntrospectionService {
 
     def check(token: AccessToken): IO[AuthError, Unit] =
       answerCache
@@ -60,7 +60,7 @@ object RevocationService {
   def scoped(
       ask: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
       config: IntrospectionConfig
-  ): URIO[Scope, RevocationService] = {
+  ): URIO[Scope, IntrospectionService] = {
     val lookup = (token: AccessToken) =>
       ask(token)
         .tapErrorCause(cause => ZIO.logErrorCause("The authorization server was not asked", cause))
@@ -75,7 +75,7 @@ object RevocationService {
                        },
                        hash
                      )
-    } yield new LiveRevocationService(answerCache, scope)
+    } yield new LiveIntrospectionService(answerCache, scope)
   }
 
   private def hash(token: AccessToken): String =

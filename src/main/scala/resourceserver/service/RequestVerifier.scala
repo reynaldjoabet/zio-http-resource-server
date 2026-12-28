@@ -11,12 +11,12 @@ import resourceserver.model.jose.JwkThumbprint
 import resourceserver.model.token.{
   AccessToken,
   AccessTokenClaims,
-  LoginRequirement,
+  AuthenticationRequirements,
   SenderConstraint,
   Token68
 }
 import resourceserver.service.dpop.DpopProofVerifier
-import resourceserver.service.introspection.RevocationService
+import resourceserver.service.introspection.IntrospectionService
 import resourceserver.service.token.AccessTokenVerifier
 import io.github.iltotore.iron.*
 
@@ -52,18 +52,18 @@ object RequestVerifier {
   def apply(
       tokenVerifier: AccessTokenVerifier,
       proofVerifier: DpopProofVerifier,
-      revocationService: RevocationService
-  ): RequestVerifier = LiveRequestVerifier(tokenVerifier, proofVerifier, revocationService)
+      introspectionService: IntrospectionService
+  ): RequestVerifier = LiveRequestVerifier(tokenVerifier, proofVerifier, introspectionService)
 
   val layer: URLayer[
-    AccessTokenVerifier & DpopProofVerifier & RevocationService,
+    AccessTokenVerifier & DpopProofVerifier & IntrospectionService,
     RequestVerifier
   ] = ZLayer.fromFunction(RequestVerifier(_, _, _))
 
   private final class LiveRequestVerifier(
       tokenVerifier: AccessTokenVerifier,
       proofVerifier: DpopProofVerifier,
-      revocationService: RevocationService
+      introspectionService: IntrospectionService
   ) extends RequestVerifier {
 
     def verify(
@@ -98,22 +98,24 @@ object RequestVerifier {
                .mapError(AuthError.InvalidToken(_))
         nextNonce <- proofVerifier.verify(proofHeaders, request, token, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
-        _ <- revocationService.check(token)
+        _ <- introspectionService.check(token)
         _ <- ZIO
                .fail(AuthError.InsufficientScope(required.scope))
                .unless(claims.scope.exists(_.includes(required.scope)))
         now <- Clock.instant
         _   <- ZIO.foreachDiscard(required.login)(login =>
-               ZIO.fail(AuthError.LoginNeeded(login)).unless(isLoggedIn(claims, login, now))
+               ZIO
+                 .fail(AuthError.InsufficientUserAuthentication(login))
+                 .unless(isLoggedIn(claims, login, now))
              )
       } yield nextNonce
 
     private def isLoggedIn(
         claims: AccessTokenClaims,
-        login: LoginRequirement,
+        login: AuthenticationRequirements,
         now: Instant
     ): Boolean =
-      claims.authTime.exists(at => !now.isAfter(at.plusNanos(login.within.toNanos))) &&
+      claims.authTime.exists(at => !now.isAfter(at.plusNanos(login.maxAge.toNanos))) &&
         (login.acrValues.isEmpty ||
           claims.acr.exists(sent => login.acrValues.exists(accepted => (accepted: String) == sent)))
 

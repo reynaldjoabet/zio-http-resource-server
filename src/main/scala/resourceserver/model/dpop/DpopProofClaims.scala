@@ -21,7 +21,7 @@ final case class DpopProofClaims(
     jti: JwtId,
     htm: HttpMethod,
     htu: HttpTargetUri,
-    iat: JwtInstant,
+    iat: NumericDate,
     ath: Option[AccessTokenHash] = None,
     nonce: Option[DpopNonce] = None
 ) derives CanEqual,

@@ -3,7 +3,7 @@ package resourceserver.model
 import resourceserver.model.dpop.*
 import resourceserver.model.introspection.{ClientAssertion, ClientAssertionType, JwtIssuer}
 import resourceserver.model.jose.*
-import resourceserver.model.metadata.ResourceUri
+import resourceserver.model.metadata.ResourceIdentifier
 import resourceserver.model.token.{AccessToken, CertificateThumbprint}
 import resourceserver.testkit.{RegisteredValues, TypeSuite}
 
@@ -104,7 +104,7 @@ class OAuthValuesSuite extends TypeSuite {
 
   longest("names", 255, ClientId.either, JwtId.either)("a" * _)
 
-  longest("URIs", 4000, ResourceUri.either)(length => "urn:" + "a" * (length - 4))
+  longest("URIs", 4000, ResourceIdentifier.either)(length => "urn:" + "a" * (length - 4))
   longest("DpopProof", 4000, DpopProof.either)(length => "a.b." + "c" * (length - 4))
   longest("tokens", 51200, AccessToken.either)("a" * _)
   longest("JWTs", 51200, ClientAssertion.either)(length => "a.b." + "c" * (length - 4))

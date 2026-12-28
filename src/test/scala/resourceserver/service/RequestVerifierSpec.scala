@@ -18,11 +18,11 @@ import resourceserver.model.{
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.introspection.IntrospectionResponse
-import resourceserver.model.token.{Acr, LoginRequirement}
+import resourceserver.model.token.{Acr, AuthenticationRequirements}
 import resourceserver.repository.dpop.*
 import resourceserver.service.dpop.*
-import resourceserver.service.introspection.RevocationService
-import resourceserver.service.introspection.RevocationServiceSpec.config as introspection
+import resourceserver.service.introspection.IntrospectionService
+import resourceserver.service.introspection.IntrospectionServiceSpec.config as introspection
 import resourceserver.service.token.AccessTokenVerifier
 import resourceserver.testkit.TestCredentials.*
 
@@ -48,7 +48,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     ZIO.scoped(for {
       _          <- TestClock.setTime(now)
       used       <- InMemoryUsedProofRepository.make
-      revocation <- RevocationService.scoped(_ => ask, introspection)
+      revocation <- IntrospectionService.scoped(_ => ask, introspection)
       verifier    = RequestVerifier(
                    AccessTokenVerifier(config, signingKeys),
                    DpopProofVerifier(DpopProofConfig(), nonceService, used),
@@ -84,7 +84,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
   /**
     * For a route that needs this login, with a valid token that has these claims about it.
     */
-  private def login(required: LoginRequirement, claims: (String, String)*) = {
+  private def login(required: AuthenticationRequirements, claims: (String, String)*) = {
     val changed = token(claims = _ ++ claims)
     verify(
       List(s"DPoP $changed"),
@@ -160,7 +160,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     },
     test("refuses a request without a proof") {
       verify(List(s"DPoP ${token()}"), Nil).either
-        .map(found => assertTrue(found == Left(AuthError.InvalidProof(DpopProofError.Missing))))
+        .map(found => assertTrue(found == Left(AuthError.InvalidDpopProof(DpopProofError.Missing))))
     },
     test("refuses a scope that the token does not have, or not completely") {
       val valid = token()
@@ -223,7 +223,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       } yield assertTrue(stolen.contains("user-1"), fake.isEmpty, late.isEmpty)
     },
     test("a route can need a login of just before") {
-      val required = LoginRequirement(fiveMinutes)
+      val required = AuthenticationRequirements(fiveMinutes)
       for {
         fresh    <- login(required, secondsAgo(300))
         old      <- login(required, secondsAgo(301))
@@ -231,14 +231,14 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         withName <- login(required, "acr" -> "\"1\"")
       } yield assertTrue(
         fresh.isRight,
-        old == Left(AuthError.LoginNeeded(required)),
-        without == Left(AuthError.LoginNeeded(required)),
+        old == Left(AuthError.InsufficientUserAuthentication(required)),
+        without == Left(AuthError.InsufficientUserAuthentication(required)),
         // Keycloak gives this to a program without a user as well
-        withName == Left(AuthError.LoginNeeded(required))
+        withName == Left(AuthError.InsufficientUserAuthentication(required))
       )
     },
     test("a route can need one of several ways to log in, and that it was just before") {
-      val required = LoginRequirement(fiveMinutes, List(Acr("passkey"), Acr("otp")))
+      val required = AuthenticationRequirements(fiveMinutes, List(Acr("passkey"), Acr("otp")))
       for {
         first  <- login(required, secondsAgo(1), "acr" -> "\"passkey\"")
         second <- login(required, secondsAgo(1), "acr" -> "\"otp\"")
@@ -249,7 +249,9 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       } yield assertTrue(
         first.isRight,
         second.isRight,
-        List(other, both, none, old).forall(_ == Left(AuthError.LoginNeeded(required)))
+        List(other, both, none, old).forall(
+          _ == Left(AuthError.InsufficientUserAuthentication(required))
+        )
       )
     },
     test("an old login is enough for a route that does not ask for one") {

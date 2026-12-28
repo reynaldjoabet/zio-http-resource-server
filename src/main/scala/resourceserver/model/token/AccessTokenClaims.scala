@@ -38,17 +38,17 @@ import resourceserver.model.jose.*
 @jsonMemberNames(SnakeCase)
 final case class AccessTokenClaims(
     iss: Issuer,
-    exp: JwtInstant,
+    exp: NumericDate,
     aud: Audience,
     sub: Subject,
     clientId: ClientId,
-    iat: JwtInstant,
+    iat: NumericDate,
     jti: JwtId,
     // Not in RFC 9068, but a token that has it must not be accepted earlier (RFC 7519 section 4.1.5)
-    nbf: Option[JwtInstant] = None,
+    nbf: Option[NumericDate] = None,
     scope: Option[Scope] = None,
     cnf: Option[Confirmation] = None,
-    authTime: Option[JwtInstant] = None,
+    authTime: Option[NumericDate] = None,
     acr: Option[String] = None,
     authorizationDetails: Option[UnreadMember] = None,
     act: Option[UnreadMember] = None

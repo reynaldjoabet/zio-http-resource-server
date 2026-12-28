@@ -103,7 +103,7 @@ object ResourceServer {
       RemoteSigningKeyRepository.layer.mapError(StartupFailure("Signing keys", _)),
       database(config.proofStore).mapError(StartupFailure("Database", _)),
       ClientAssertionService.layer,
-      RevocationService.layer,
+      IntrospectionService.layer,
       DpopNonceService.layer,
       DpopProofVerifier.layer,
       AccessTokenVerifier.layer,

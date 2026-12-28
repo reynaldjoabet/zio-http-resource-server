@@ -10,7 +10,7 @@ import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.{ClientSigningKey, IntrospectionResponse}
 import resourceserver.testkit.TestCredentials.{accessToken, clientKey, valueOf}
 
-object RevocationServiceSpec extends ZIOSpecDefault {
+object IntrospectionServiceSpec extends ZIOSpecDefault {
 
   val config: IntrospectionConfig = IntrospectionConfig(
     HttpsUrl("https://as.example/introspect"),
@@ -21,11 +21,11 @@ object RevocationServiceSpec extends ZIOSpecDefault {
   private val token  = accessToken("a")
   private val active = IntrospectionResponse(active = true)
 
-  def spec = suite("RevocationService")(
+  def spec = suite("IntrospectionService")(
     test("asks again after 10 seconds, so a revocation takes effect then") {
       for {
         answer  <- Ref.make(active)
-        service <- RevocationService.scoped(_ => answer.get, config)
+        service <- IntrospectionService.scoped(_ => answer.get, config)
         _       <- service.check(token)
         _       <- answer.set(IntrospectionResponse(active = false))
         _       <- TestClock.adjust(9.seconds)
@@ -38,7 +38,7 @@ object RevocationServiceSpec extends ZIOSpecDefault {
       for {
         calls   <- Ref.make(0)
         service <-
-          RevocationService.scoped(
+          IntrospectionService.scoped(
             _ => calls.update(_ + 1).as(active),
             config
               .copy(cacheTime =
@@ -51,7 +51,7 @@ object RevocationServiceSpec extends ZIOSpecDefault {
     },
     test("the answer about one token is not used for another") {
       for {
-        service <- RevocationService.scoped(
+        service <- IntrospectionService.scoped(
                      sent => ZIO.succeed(IntrospectionResponse(active = sent.value == "a")),
                      config
                    )
@@ -62,7 +62,7 @@ object RevocationServiceSpec extends ZIOSpecDefault {
     test("many requests at the same moment ask once") {
       for {
         calls   <- Ref.make(0)
-        service <- RevocationService.scoped(
+        service <- IntrospectionService.scoped(
                      _ => calls.update(_ + 1) *> ZIO.yieldNow.as(active),
                      config
                    )
@@ -76,7 +76,7 @@ object RevocationServiceSpec extends ZIOSpecDefault {
           Ref.make[Either[IntrospectionClient.Failure, IntrospectionResponse]](
             Left(IntrospectionClient.Failure.TooManyRequests)
           )
-        service <- RevocationService.scoped(_ => answer.get.absolve, config)
+        service <- IntrospectionService.scoped(_ => answer.get.absolve, config)
         failed  <- service.check(token).either
         _       <- answer.set(Right(active))
         _       <- service.check(token)
@@ -86,7 +86,7 @@ object RevocationServiceSpec extends ZIOSpecDefault {
       for {
         begun   <- Promise.make[Nothing, Unit]
         finish  <- Promise.make[Nothing, Unit]
-        service <- RevocationService.scoped(
+        service <- IntrospectionService.scoped(
                      _ => begun.succeed(()) *> finish.await.as(active),
                      config
                    )

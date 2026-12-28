@@ -17,7 +17,7 @@ import resourceserver.model.jose.JwsAlgorithm
   */
 @jsonMemberNames(SnakeCase)
 final case class ProtectedResourceMetadata(
-    resource: ResourceUri,
+    resource: ResourceIdentifier,
     authorizationServers: List[Issuer],
     scopesSupported: List[ScopeToken],
     bearerMethodsSupported: List[BearerMethod],

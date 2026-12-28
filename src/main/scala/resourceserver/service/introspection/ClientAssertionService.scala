@@ -61,8 +61,8 @@ object ClientAssertionService {
                      iss = JwtIssuer.assume(clientId),
                      sub = Subject.assume(clientId),
                      aud = Audience(AudienceMember.assume(authorizationServer)),
-                     exp = JwtInstant(now.plusSeconds(LifetimeSeconds)),
-                     iat = JwtInstant(now),
+                     exp = NumericDate(now.plusSeconds(LifetimeSeconds)),
+                     iat = NumericDate(now),
                      jti = id
                    )
                  )

@@ -10,8 +10,8 @@ import resourceserver.model.{AccessRequirement, RefusedRequest, Scope, ScopeToke
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.repository.dpop.InMemoryUsedProofRepository
 import resourceserver.service.dpop.DpopProofVerifier
-import resourceserver.service.introspection.RevocationService
-import resourceserver.service.introspection.RevocationServiceSpec.config as introspection
+import resourceserver.service.introspection.IntrospectionService
+import resourceserver.service.introspection.IntrospectionServiceSpec.config as introspection
 import resourceserver.service.token.AccessTokenVerifier
 import resourceserver.testkit.TestCredentials.*
 
@@ -36,7 +36,7 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
     ZIO.scoped(for {
       _          <- TestClock.setTime(now)
       used       <- InMemoryUsedProofRepository.make
-      revocation <- RevocationService.scoped(
+      revocation <- IntrospectionService.scoped(
                       _ => ZIO.succeed(IntrospectionResponse(active = true)),
                       introspection
                     )

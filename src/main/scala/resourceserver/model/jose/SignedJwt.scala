@@ -15,7 +15,7 @@ import resourceserver.model.JsonReader
   * A signed JWT that was read. Nothing in it can be trusted before [[isSignedBy]] is true for a key
   * that is trusted.
   */
-final class SignedMessage private (jws: JWSObject) {
+final class SignedJwt private (jws: JWSObject) {
 
   private val header = jws.getHeader
 
@@ -50,7 +50,7 @@ final class SignedMessage private (jws: JWSObject) {
     */
   def canBeSignedBy(key: JWK): Boolean = {
     val rightKind = (algorithm, key) match {
-      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedMessage.isUsual(rsa)
+      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedJwt.isUsual(rsa)
       case (Some(JwsAlgorithm.ES256), ec: ECKey)                                 => ec.getCurve.equals(Curve.P_256)
       case (Some(JwsAlgorithm.Ed25519 | JwsAlgorithm.EdDSA), pair: OctetKeyPair) =>
         pair.getCurve.equals(Curve.Ed25519)
@@ -88,7 +88,7 @@ final class SignedMessage private (jws: JWSObject) {
       signature.initVerify(
         KeyFactory
           .getInstance("Ed25519")
-          .generatePublic(X509EncodedKeySpec(SignedMessage.Ed25519Prefix ++ point))
+          .generatePublic(X509EncodedKeySpec(SignedJwt.Ed25519Prefix ++ point))
       )
       signature.update(jws.getSigningInput)
       signature.verify(jws.getSignature.decode)
@@ -97,7 +97,7 @@ final class SignedMessage private (jws: JWSObject) {
 
 }
 
-object SignedMessage {
+object SignedJwt {
 
   private val MinRsaBits      = 2048
   private val MaxRsaBits      = 8192
@@ -118,11 +118,11 @@ object SignedMessage {
     * None for a text that is not a signed JWT, and for one with a `crit` header: it names
     * extensions that must be understood (RFC 7515 section 4.1.11), and we have none.
     */
-  def read(text: String): Option[SignedMessage] =
+  def read(text: String): Option[SignedJwt] =
     try
       Option(JWSObject.parse(text))
         .filter(_.getHeader.getCriticalParams == null)
-        .map(new SignedMessage(_))
+        .map(new SignedJwt(_))
     catch { case _: (ParseException | IllegalArgumentException) => None }
 
 }

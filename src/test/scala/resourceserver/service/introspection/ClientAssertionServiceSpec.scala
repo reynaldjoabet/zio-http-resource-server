@@ -4,7 +4,7 @@ import zio.test.*
 
 import resourceserver.model.*
 import resourceserver.model.introspection.*
-import resourceserver.model.jose.{AudienceMember, JwtType, SignedMessage}
+import resourceserver.model.jose.{AudienceMember, JwtType, SignedJwt}
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.{Curve, JWK}
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
@@ -24,7 +24,7 @@ object ClientAssertionServiceSpec extends ZIOSpecDefault {
           for {
             _      <- TestClock.setTime(now)
             text   <- service(key).create.map(_.clientAssertion.value)
-            message = SignedMessage.read(text)
+            message = SignedJwt.read(text)
             claims  = message.flatMap(_.claims[ClientAssertionClaims].toOption)
           } yield assertTrue(
             message.exists(_.isSignedBy(key.toPublicJWK)),

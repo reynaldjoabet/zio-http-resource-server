@@ -24,13 +24,14 @@ final class RefusalLog private (
   def write(method: String, route: String, refused: RefusedRequest): UIO[Unit] = {
     val line = refused.error match {
       // Part of the normal start of a client
-      case AuthError.NonceNeeded(_)          => ZIO.logDebug("Nonce sent")
-      case AuthError.InvalidToken(error)     => refusal(refused, error.toString)
-      case AuthError.InvalidProof(error)     => refusal(refused, error.toString)
-      case AuthError.NoCredentials           => refusal(refused, "NoCredentials")
-      case AuthError.InvalidRequest          => refusal(refused, "InvalidRequest")
-      case AuthError.InsufficientScope(_)    => refusal(refused, "InsufficientScope")
-      case AuthError.LoginNeeded(_)          => refusal(refused, "LoginNeeded")
+      case AuthError.UseDpopNonce(_)                   => ZIO.logDebug("Nonce sent")
+      case AuthError.InvalidToken(error)               => refusal(refused, error.toString)
+      case AuthError.InvalidDpopProof(error)           => refusal(refused, error.toString)
+      case AuthError.NoCredentials                     => refusal(refused, "NoCredentials")
+      case AuthError.InvalidRequest                    => refusal(refused, "InvalidRequest")
+      case AuthError.InsufficientScope(_)              => refusal(refused, "InsufficientScope")
+      case AuthError.InsufficientUserAuthentication(_) =>
+        refusal(refused, "InsufficientUserAuthentication")
       case AuthError.Unavailable(dependency) =>
         undecided.limit(
           ZIO.logError("Request not decided") @@ LogContext.kv("dependency" -> dependency)

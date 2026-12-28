@@ -3,7 +3,7 @@ package resourceserver.model
 import resourceserver.model.error.ErrorCode
 import resourceserver.model.introspection.{ClientAssertion, ClientAssertionType}
 import resourceserver.model.jose.*
-import resourceserver.model.metadata.ResourceUri
+import resourceserver.model.metadata.ResourceIdentifier
 import resourceserver.model.token.AccessToken
 import resourceserver.testkit.TypeSuite
 
@@ -19,7 +19,7 @@ class OAuthTypesSuite extends TypeSuite {
   rule("AuthScheme", AuthScheme.either)("Bearer", "x-custom")("", "a b", "a,b", "a=b", "a\n")
   rule("ErrorCode", ErrorCode.either)("invalid_grant", "a b")("", "a\"b", "a\\b", "a\nb")
 
-  rule("ResourceUri", ResourceUri.either)(
+  rule("ResourceIdentifier", ResourceIdentifier.either)(
     "https://api.example/v1?a=b",
     "urn:example:api",
     "http://[::1]:8080/",
@@ -53,9 +53,9 @@ class OAuthTypesSuite extends TypeSuite {
 
   test("literals are checked while compiling") {
     assertEquals(ErrorCode.InvalidToken: String, "invalid_token")
-    assertEquals(ResourceUri("https://api.example"): String, "https://api.example")
+    assertEquals(ResourceIdentifier("https://api.example"): String, "https://api.example")
     assert(compileErrors("ScopeToken(\"two words\")").contains("without spaces"))
-    assert(compileErrors("ResourceUri(\"/v1\")").contains("absolute URI"))
+    assert(compileErrors("ResourceIdentifier(\"/v1\")").contains("absolute URI"))
   }
 
   test("types with the same rule cannot be mixed up") {

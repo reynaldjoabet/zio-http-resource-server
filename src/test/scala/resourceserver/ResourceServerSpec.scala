@@ -11,7 +11,7 @@ import resourceserver.config.dpop.DpopNonceConfig
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
-import resourceserver.model.token.LoginRequirement
+import resourceserver.model.token.AuthenticationRequirements
 import resourceserver.model.PositiveDuration
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 import resourceserver.testkit.TestCredentials.*
@@ -139,7 +139,10 @@ object ResourceServerSpec extends ZIOSpecDefault {
     test("asks for a new login when the last one is too long ago, and says how long is allowed") {
       val api = ApiDefinition(
         List(ProfileRoutes.ReadScopeToken),
-        _.protect(ProfileRoutes.ReadScope, LoginRequirement(PositiveDuration(5, MINUTES)))(
+        _.protect(
+          ProfileRoutes.ReadScope,
+          AuthenticationRequirements(PositiveDuration(5, MINUTES))
+        )(
           Routes(Method.GET / "me" -> handler(Response.ok))
         )
       )

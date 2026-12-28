@@ -95,7 +95,7 @@ A token can be used long after its user logged in, by whoever sits at the open c
 much harm, ask for a login of just before ([RFC 9470](https://www.rfc-editor.org/rfc/rfc9470)):
 
 ```scala
-authMiddleware.protect(Scope(ScopeToken("accounts:write")), LoginRequirement(PositiveDuration(5, MINUTES)))(Routes(...))
+authMiddleware.protect(Scope(ScopeToken("accounts:write")), AuthenticationRequirements(PositiveDuration(5, MINUTES)))(Routes(...))
 ```
 
 After that time the answer is 401 with `error="insufficient_user_authentication"` and `max_age="300"`. The client
@@ -103,7 +103,7 @@ sends the user to the authorization server with the same `max_age`, and repeats 
 refreshed token does not help: it keeps the time of the login.
 
 - The token needs `auth_time`, so a program without a user can never use such a route.
-- `LoginRequirement(..., List(Acr("...")))` also asks for a way to log in, such as with a second factor. The names
+- `AuthenticationRequirements(..., List(Acr("...")))` also asks for a way to log in, such as with a second factor. The names
   are those of the authorization server.
 
 ### What `protect` does not check
@@ -335,7 +335,7 @@ Tested with Keycloak 26.8.2. This server refuses the tokens that it makes by def
 | Each app | A mapper "Audience" with your `AUDIENCE` as custom audience | `WrongAudience` |
 | Each app | A mapper "Audience" with the client of this API (`CLIENT_ID`) as client audience | The introspection answers `active: false`: `Revoked` |
 | The client of this API | Login with a signed JWT, and the public key of `CLIENT_PRIVATE_KEY` | The introspection is refused: 503 |
-| Each app | The client scope `basic`, which every new app has, for `auth_time` | Routes with a `LoginRequirement` answer 401 |
+| Each app | The client scope `basic`, which every new app has, for `auth_time` | Routes with `AuthenticationRequirements` answer 401 |
 | Realm | A client scope for each scope of the routes, such as `profile:read` | 403 |
 
 A name such as `WrongType` is the `problem` in the log of this server. For a realm called `bank`:
@@ -408,7 +408,7 @@ tokens, and nothing that a client sent. They can still be read while the server 
 |---|---|---|
 | `http_request_duration_seconds` | `route`, `method`, `status` | Requests and how long they took. `_count` is their number. `/health` is not in it, nor what is refused before a route is chosen, such as a body that is too large |
 | `http_requests_active` | `route`, `method` | Requests that are worked on now |
-| `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken` and `Expired`. `NonceNeeded` is normal: every client starts with it |
+| `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken` and `Expired`. `UseDpopNonce` is normal: every client starts with it |
 | `dependency_call_duration_seconds` | `dependency`, `result` | Calls to `database`, `introspection` and `signing_keys`: `ok`, `failed` or `cancelled` |
 | `signing_keys_loaded_timestamp_seconds` | | When the keys of the authorization server were last loaded |
 | `database_connections_active`, `_max` | | Use of the connection pool. Only with PostgreSQL |

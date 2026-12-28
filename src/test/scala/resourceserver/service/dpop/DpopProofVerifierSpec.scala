@@ -9,7 +9,7 @@ import zio.test.*
 import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
-import resourceserver.model.jose.{JwkThumbprint, SignedMessage}
+import resourceserver.model.jose.{JwkThumbprint, SignedJwt}
 import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.RSAKey
@@ -36,12 +36,14 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
 
   private def refuses(name: String, error: DpopProofError)(proofs: => List[String]) =
     test(s"refuses $name") {
-      verify(proofs).either.map(found => assertTrue(found == Left(AuthError.InvalidProof(error))))
+      verify(proofs).either.map(found =>
+        assertTrue(found == Left(AuthError.InvalidDpopProof(error)))
+      )
     }
 
   private def isNonceNeeded(found: Either[AuthError, Any]): Boolean = found match {
-    case Left(AuthError.NonceNeeded(_)) => true
-    case _                              => false
+    case Left(AuthError.UseDpopNonce(_)) => true
+    case _                               => false
   }
 
   private def seconds(offset: Long): String = (now.getEpochSecond + offset).toString
@@ -75,7 +77,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
                    .verify(List(example), ReceivedRequest(HttpMethod("GET"), uri), sent, key)
                    .either
       } yield assertTrue(
-        found == Left(AuthError.InvalidProof(DpopProofError.OtherUri)),
+        found == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri)),
         isNonceNeeded(right)
       )
     },
@@ -181,10 +183,10 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         )
         .map(found =>
           assertTrue(
-            found.distinct == List(Left(AuthError.InvalidProof(DpopProofError.BadSignature)))
+            found.distinct == List(Left(AuthError.InvalidDpopProof(DpopProofError.BadSignature)))
           ) && assertTrue(
             !keys.exists(jwk =>
-              SignedMessage
+              SignedJwt
                 .read(
                   proof(
                     valid,
@@ -223,7 +225,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))).either)
         .map(found =>
-          assertTrue(found.forall(_ == Left(AuthError.InvalidProof(DpopProofError.OtherUri))))
+          assertTrue(found.forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri))))
         )
     },
     test("accepts the same address in another form") {
@@ -254,7 +256,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       ZIO
         .foreach(List("jti", "htm", "htu", "iat")) { name =>
           verify(List(proof(valid, claims = _ - name))).either.map {
-            case Left(AuthError.InvalidProof(DpopProofError.InvalidClaims(message))) =>
+            case Left(AuthError.InvalidDpopProof(DpopProofError.InvalidClaims(message))) =>
               message.contains(name)
             case _ => false
           }
@@ -272,9 +274,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         _        <- TestClock.setTime(now.plusSeconds(61))
         after    <- once.either
       } yield assertTrue(
-        again == Left(AuthError.InvalidProof(DpopProofError.AlreadyUsed)),
-        atTheEnd == Left(AuthError.InvalidProof(DpopProofError.AlreadyUsed)),
-        after == Left(AuthError.InvalidProof(DpopProofError.TooOld))
+        again == Left(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)),
+        atTheEnd == Left(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)),
+        after == Left(AuthError.InvalidDpopProof(DpopProofError.TooOld))
       )
     },
     test("asks for a nonce when there is none, or one of another server, and gives a fresh one") {
@@ -288,8 +290,8 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         none      <- send(_ - "nonce")
         other     <- send(_.updated("nonce", s"\"$foreign\""))
         freshNonce = none match {
-                       case Left(AuthError.NonceNeeded(nonce)) => nonce
-                       case _                                  => ""
+                       case Left(AuthError.UseDpopNonce(nonce)) => nonce
+                       case _                                   => ""
                      }
         // With the same jti, which was not used up
         again <- send(_.updated("nonce", s"\"$freshNonce\""))

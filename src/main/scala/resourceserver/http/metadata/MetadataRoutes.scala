@@ -8,7 +8,7 @@ import zio.json.*
 import resourceserver.http.ApiRoutes
 import resourceserver.model.{HttpsUrl, Issuer, PublicUrl, ScopeToken}
 import resourceserver.model.jose.JwsAlgorithm
-import resourceserver.model.metadata.{BearerMethod, ProtectedResourceMetadata, ResourceUri}
+import resourceserver.model.metadata.{BearerMethod, ProtectedResourceMetadata, ResourceIdentifier}
 
 /**
   * Says to clients where to get a token and what is asked of them (RFC 9728).
@@ -26,7 +26,7 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
 
   private val document: String = ProtectedResourceMetadata(
     // The rule of PublicUrl is stricter
-    resource = ResourceUri.assume(publicUrl),
+    resource = ResourceIdentifier.assume(publicUrl),
     authorizationServers = List(issuer),
     scopesSupported = scopes,
     bearerMethodsSupported = List(BearerMethod.Header),

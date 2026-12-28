@@ -7,7 +7,7 @@ import zio.test.*
 import resourceserver.model.{PositiveDuration, Scope, ScopeToken}
 import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
-import resourceserver.model.token.LoginRequirement
+import resourceserver.model.token.AuthenticationRequirements
 
 object ApiErrorSpec extends ZIOSpecDefault {
 
@@ -24,13 +24,17 @@ object ApiErrorSpec extends ZIOSpecDefault {
         ),
         answer(AuthError.InvalidToken(AccessTokenError.Expired)) ==
           (401, Some(s"DPoP error=\"invalid_token\", $algs")),
-        answer(AuthError.InvalidProof(DpopProofError.TooOld)) ==
+        answer(AuthError.InvalidDpopProof(DpopProofError.TooOld)) ==
           (401, Some(s"DPoP error=\"invalid_dpop_proof\", $algs")),
-        answer(AuthError.NonceNeeded(DpopNonce("a"))) ==
+        answer(AuthError.UseDpopNonce(DpopNonce("a"))) ==
           (401, Some(s"DPoP error=\"use_dpop_nonce\", $algs")),
         answer(AuthError.InsufficientScope(Scope(ScopeToken("accounts:read")))) ==
           (403, Some(s"DPoP scope=\"accounts:read\", error=\"insufficient_scope\", $algs")),
-        answer(AuthError.LoginNeeded(LoginRequirement(PositiveDuration(5, MINUTES)))) ==
+        answer(
+          AuthError.InsufficientUserAuthentication(
+            AuthenticationRequirements(PositiveDuration(5, MINUTES))
+          )
+        ) ==
           (
             401,
             Some(s"DPoP error=\"insufficient_user_authentication\", max_age=\"300\", $algs")

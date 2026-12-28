@@ -19,7 +19,7 @@ import resourceserver.model.dpop.{
   ReceivedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
-import resourceserver.model.jose.{JwkThumbprint, JwtType, SignedMessage}
+import resourceserver.model.jose.{JwkThumbprint, JwtType, SignedJwt}
 import resourceserver.model.token.AccessToken
 import resourceserver.repository.dpop.UsedProofRepository
 import com.nimbusds.jose.jwk.JWK
@@ -79,11 +79,11 @@ object DpopProofVerifier {
                        case DpopNonceService.CheckResult.Accepted(nextNonce) =>
                          ZIO.succeed(nextNonce)
                        case DpopNonceService.CheckResult.Refused(freshNonce) =>
-                         ZIO.fail(AuthError.NonceNeeded(freshNonce))
+                         ZIO.fail(AuthError.UseDpopNonce(freshNonce))
                      }
         // Last, so that a proof that is refused does not use up its `jti`
         isFirstUse <- usedProofs.useOnce(ProofId(boundTo, claims.jti), until = lastMoment(claims))
-        _          <- ZIO.fail(AuthError.InvalidProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
+        _          <- ZIO.fail(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
       } yield nextNonce
 
     private def check(
@@ -95,7 +95,7 @@ object DpopProofVerifier {
     ): Either[AuthError, DpopProofClaims] =
       for {
         proof   <- singleProof(proofHeaders)
-        message <- SignedMessage.read(proof.value).toRight(invalid(DpopProofError.Malformed))
+        message <- SignedJwt.read(proof.value).toRight(invalid(DpopProofError.Malformed))
         _       <- require(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
         _       <- require(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
         key     <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
@@ -139,7 +139,7 @@ object DpopProofVerifier {
     private def require(valid: Boolean, error: DpopProofError): Either[AuthError, Unit] =
       Either.cond(valid, (), invalid(error))
 
-    private def invalid(error: DpopProofError): AuthError = AuthError.InvalidProof(error)
+    private def invalid(error: DpopProofError): AuthError = AuthError.InvalidDpopProof(error)
 
     // Both are SHA-256 as base64url text without padding, which is the rule of the two types
 

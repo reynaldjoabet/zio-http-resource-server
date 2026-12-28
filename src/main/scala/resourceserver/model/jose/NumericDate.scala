@@ -12,18 +12,18 @@ import zio.json.JsonDecoder.JsonError
   *
   * A type of its own, because zio-json reads and writes an `Instant` as text.
   */
-opaque type JwtInstant <: Instant = Instant
+opaque type NumericDate <: Instant = Instant
 
-object JwtInstant {
+object NumericDate {
 
-  inline def apply(time: Instant): JwtInstant = time
+  inline def apply(time: Instant): NumericDate = time
 
   private val LastSecond = 253402300799d
 
-  given JsonCodec[JwtInstant] = JsonCodec(
-    JsonEncoder.long.contramap[JwtInstant](_.getEpochSecond),
-    new JsonDecoder[JwtInstant] {
-      def unsafeDecode(trace: List[JsonError], in: RetractReader): JwtInstant = {
+  given JsonCodec[NumericDate] = JsonCodec(
+    JsonEncoder.long.contramap[NumericDate](_.getEpochSecond),
+    new JsonDecoder[NumericDate] {
+      def unsafeDecode(trace: List[JsonError], in: RetractReader): NumericDate = {
         // JsonDecoder.double would also read a number in quotes
         val seconds = Lexer.double(trace, in)
         // It reads NaN as well, for which every comparison is false
