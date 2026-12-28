@@ -34,10 +34,10 @@ final class RefusalLog private (
         refusal(refused, "InsufficientUserAuthentication")
       case AuthError.Unavailable(dependency) =>
         undecided.limit(
-          ZIO.logError("Request not decided") @@ LogContext.kv("dependency" -> dependency)
+          ZIO.logError("Request not decided") @@ LogContext.details("dependency" -> dependency)
         )
     }
-    line @@ LogContext.kv(
+    line @@ LogContext.details(
       ("method"   -> method) :: ("route" -> route) ::
         ("status" -> ApiError.Refused(refused.error).status.code) ::
         refused.token.toList.flatMap(RefusalLog.senderOf)*
@@ -46,7 +46,7 @@ final class RefusalLog private (
 
   private def refusal(refused: RefusedRequest, problem: String): UIO[Unit] =
     (if (refused.token.isDefined) withToken else withoutToken)
-      .limit(ZIO.logInfo("Request refused") @@ LogContext.kv("problem" -> problem))
+      .limit(ZIO.logInfo("Request refused") @@ LogContext.details("problem" -> problem))
 
 }
 

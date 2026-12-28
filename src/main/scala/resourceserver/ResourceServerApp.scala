@@ -73,12 +73,12 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
             ResourceServer.run(serverConfig(found), api(found, _)))
             .catchAll(failure =>
               (ZIO.logErrorCause("The server did not start", Cause.fail(failure.reason)) @@
-                LogContext.kv("part" -> failure.part)) *> stop
+                LogContext.details("part" -> failure.part)) *> stop
             )
       )
 
   private def report(name: String, problem: String): UIO[Unit] =
-    ZIO.logError("Setting refused") @@ LogContext.kv("setting" -> name, "problem" -> problem)
+    ZIO.logError("Setting refused") @@ LogContext.details("setting" -> name, "problem" -> problem)
 
   private def stop: UIO[Unit] = exit(ExitCode.failure)
 

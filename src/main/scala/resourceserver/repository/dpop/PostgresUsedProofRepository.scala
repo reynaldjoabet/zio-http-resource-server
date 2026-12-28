@@ -105,7 +105,7 @@ object PostgresUsedProofRepository {
              .unless(mayUse)
       _ <- repository.deleteExpired
              .flatMap(count =>
-               (ZIO.logInfo("Expired proofs deleted") @@ LogContext.kv("count" -> count))
+               (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)
              )
              // The next round deletes them

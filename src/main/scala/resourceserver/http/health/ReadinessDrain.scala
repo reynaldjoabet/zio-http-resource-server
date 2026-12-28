@@ -29,13 +29,13 @@ object ReadinessDrain {
         // zio-http dies when the port is taken. As a failure, the log says which server it was
         _    <- Server.install(routes(draining.get).routes).catchAllDefect(ZIO.fail(_))
         port <- ZIO.serviceWithZIO[Server](_.port).map(Port.assume(_))
-        _    <- ZIO.logInfo("Server listening") @@ LogContext.kv("port" -> port)
+        _    <- ZIO.logInfo("Server listening") @@ LogContext.details("port" -> port)
         _    <- onListening(port)
       } yield ()
       (listen *> ZIO.never).onInterrupt(
         draining.set(true) *>
           (ZIO.logInfo("Shutdown requested, not ready any more but still answering") @@
-            LogContext.kv("delay" -> delay.render)) *>
+            LogContext.details("delay" -> delay.render)) *>
           ZIO.sleep(delay)
       )
     }

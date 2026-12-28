@@ -102,12 +102,12 @@ final class AuthMiddleware(
       Handler.fromFunctionZIO[Request](request =>
         ZIO.serviceWithZIO[AccessTokenClaims](claims =>
           handler(request).onExit(exit =>
-            ZIO.logInfo("Request answered") @@ LogContext.kv(
+            ZIO.logInfo("Request answered") @@ LogContext.details(
               "method" -> request.method.name,
               "route"  -> route,
               "status" -> status(exit)
             )
-          ) @@ LogContext.kv(RefusalLog.senderOf(claims)*)
+          ) @@ LogContext.details(RefusalLog.senderOf(claims)*)
         )
       )
     )

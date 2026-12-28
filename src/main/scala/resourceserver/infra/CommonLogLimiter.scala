@@ -15,7 +15,7 @@ final class CommonLogLimiter private (state: Ref[CommonLogLimiter.State], linesP
   def limit(line: UIO[Unit]): UIO[Unit] =
     Clock.nanoTime.flatMap(now => state.modify(enter(_, now / NanosPerSecond))).flatMap {
       case Outcome.Write(0)       => line
-      case Outcome.Write(skipped) => line @@ LogContext.kv("skipped" -> skipped)
+      case Outcome.Write(skipped) => line @@ LogContext.details("skipped" -> skipped)
       case Outcome.Skip           => ZIO.unit
     }
 

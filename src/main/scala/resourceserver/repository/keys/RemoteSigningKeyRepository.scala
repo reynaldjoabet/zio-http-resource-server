@@ -125,7 +125,7 @@ object RemoteSigningKeyRepository {
       _ <- repository.refresh
              .schedule(Schedule.spaced(Duration.fromScala(config.refreshEvery)).jittered)
              .forkScoped
-      _ <- ZIO.logInfo("Signing keys loaded") @@ LogContext.kv("count" -> keys.size)
+      _ <- ZIO.logInfo("Signing keys loaded") @@ LogContext.details("count" -> keys.size)
     } yield repository
 
 }

@@ -28,7 +28,10 @@ final class TestDatabase private (val config: DatabaseConfig) {
   def transact[A](work: DbTx ?=> A): UIO[A] =
     ZIO
       .serviceWithZIO[TransactorZIO](_.transact(work))
-      .provide(ZLayer.succeed[DataSource](TestDatabase.source(config.name)), TransactorZIO.layer)
+      .provide(
+        ZLayer.succeed[DataSource](TestDatabase.dataSource(config.name)),
+        TransactorZIO.layer
+      )
       .orDie
 
 }
@@ -118,21 +121,24 @@ object TestDatabase {
     )
   }
 
-  private def source(database: String): PGSimpleDataSource = {
-    val source = PGSimpleDataSource()
-    source.setServerNames(Array(server.getHost))
-    source.setPortNumbers(Array(server.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)))
-    source.setDatabaseName(database)
-    source.setUser(User)
-    source.setPassword(Password)
-    source
+  private def dataSource(database: String): PGSimpleDataSource = {
+    val dataSource = PGSimpleDataSource()
+    dataSource.setServerNames(Array(server.getHost))
+    dataSource.setPortNumbers(Array(server.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)))
+    dataSource.setDatabaseName(database)
+    dataSource.setUser(User)
+    dataSource.setPassword(Password)
+    // Without these, one connection that gets no answer stops all tests, because `create` lets one test in at a time
+    dataSource.setLoginTimeout(30)
+    dataSource.setSocketTimeout(60) // for one statement; the slowest is a migration
+    dataSource
   }
 
   /**
     * With JDBC, for the text of the migration and for statements that cannot run in a transaction.
     */
   private def execute(database: String, sql: String): Unit =
-    Using.resource(source(database).getConnection) { connection =>
+    Using.resource(dataSource(database).getConnection) { connection =>
       Using.resource(connection.createStatement()) { statement =>
         val _ = statement.execute(sql)
       }

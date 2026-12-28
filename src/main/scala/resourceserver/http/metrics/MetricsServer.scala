@@ -37,7 +37,7 @@ object MetricsServer {
       // zio-http dies when the port is taken. As a failure, the log says which server it was
       port <-
         Server.install(routes(publisher.get)).catchAllDefect(ZIO.fail(_)).provideEnvironment(server)
-      _ <- ZIO.logInfo("Metrics server listening") @@ LogContext.kv("port" -> port)
+      _ <- ZIO.logInfo("Metrics server listening") @@ LogContext.details("port" -> port)
     } yield Port.assume(port)
 
   private val publisherLayer: ULayer[PrometheusPublisher] =
