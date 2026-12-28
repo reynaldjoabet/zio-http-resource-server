@@ -97,11 +97,11 @@ private[infra] object AddressKind {
   }
 
   /**
-    * `10.0.0.0/8`
+    * `10.0.0.0/8`. `getByName` does not ask DNS for an IP address, and `ofLiteral` needs Java 22.
     */
   private def range(cidr: String): Range = {
     val (address, bits) = cidr.splitAt(cidr.indexOf('/'))
-    Range(InetAddress.ofLiteral(address).getAddress.toVector.map(_ & 0xff), bits.drop(1).toInt)
+    Range(InetAddress.getByName(address).getAddress.toVector.map(_ & 0xff), bits.drop(1).toInt)
   }
 
   private val PrivateV4 = List("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16").map(range)
