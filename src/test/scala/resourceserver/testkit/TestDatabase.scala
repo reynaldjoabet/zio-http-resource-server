@@ -62,7 +62,7 @@ object TestDatabase {
     execute(User, s"CREATE ROLE $ApiUser LOGIN PASSWORD '$Password'")
     execute(User, s"CREATE DATABASE $Template")
     execute(Template, "REVOKE ALL ON SCHEMA public FROM PUBLIC")
-    execute(Template, s"GRANT USAGE ON SCHEMA public TO $ApiUser") // as in deploy/database/setup.sql
+    execute(Template, s"GRANT USAGE ON SCHEMA public TO $ApiUser") // as the deployment does
     migrations.foreach(execute(Template, _))
     // What the deployment runs after them, so that a missing right fails a test and not production
     execute(

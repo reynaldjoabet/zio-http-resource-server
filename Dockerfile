@@ -37,9 +37,10 @@ COPY --from=java /java /opt/java
 # Everything belongs to root, so the server cannot change its own code. What changes least comes first, so that a new
 # version of the server is a small download
 WORKDIR /opt/docker
+# The jars of other projects, such as ZIO, which sbt collects in `libs`
 COPY --chmod=u=rwX,go=rX libs lib
 COPY --chmod=u=rwX,go=rX crypto/$TARGETARCH lib
-# For the job in deploy/migrations, so that the image always has the migrations that its version needs
+# For the job that runs them, so that the image always has the migrations that its version needs
 COPY --chmod=u=rwX,go=rX migrations migrations
 COPY --chmod=u=rwX,go=rX app lib
 

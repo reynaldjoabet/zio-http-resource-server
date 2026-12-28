@@ -30,9 +30,8 @@ lazy val ImageCrypto = config("image-crypto").hide
 // The image is described in `Dockerfile`. `Docker/publishLocal` builds it for the processor of this computer, and
 // `Docker/publish` builds it for both and sends it to the registry
 lazy val imageSettings = Seq(
-  ivyConfigurations    += ImageCrypto,
-  libraryDependencies ++= nativeCryptoOfImage.values.map(_ % ImageCrypto).toSeq,
-  // The same as in deploy/image/kustomization.yaml
+  ivyConfigurations     += ImageCrypto,
+  libraryDependencies  ++= nativeCryptoOfImage.values.map(_ % ImageCrypto).toSeq,
   dockerRepository      := Some("registry.example.com"),
   dockerBuildxPlatforms := nativeCryptoOfImage.keys.map(processor => s"linux/$processor").toSeq,
   dockerBuildOptions   ++= Seq(
@@ -100,6 +99,8 @@ lazy val root = (project in file("."))
       testcontainersPostgresql % Test
     ),
     Compile / mainClass := Some("resourceserver.Main"),
+    // Publish the test kit as well: applications start the whole server in their tests with it
+    Test / publishArtifact := true,
     // A JVM of their own, so that Testcontainers removes its container when the tests end
     Test / fork := true,
     // The native crypto library. Without this, Java warns about it, and a later version will refuse it
