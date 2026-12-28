@@ -13,6 +13,7 @@ import com.augustnagro.magnum.{sql, DbCodec, DbCon, DbTx}
 import com.augustnagro.magnum.magzio.TransactorZIO
 import resourceserver.config.database.DatabaseConfig
 import resourceserver.model.database.DatabaseTls
+import resourceserver.model.PositiveDuration
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 
 /**
@@ -22,7 +23,11 @@ import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
   * and PostgreSQL ends the statement at the same limit (`statement_timeout`), which gives the
   * connection back. Callers without a connection wait as fibers and not on blocked threads.
   */
-final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphore) {
+final class CommonDatabase private (
+    transactor: TransactorZIO,
+    permits: Semaphore,
+    callTimeout: PositiveDuration
+) {
 
   /**
     * Each statement of the work is committed on its own.
@@ -84,7 +89,7 @@ final class CommonDatabase private (transactor: TransactorZIO, permits: Semaphor
         .withPermit(work)
         .disconnect
         .timeoutFail(TimeoutException("The database did not answer in time"))(
-          CommonDatabase.CallTimeout
+          Duration.fromScala(callTimeout)
         )
     )
 
@@ -108,8 +113,6 @@ object CommonDatabase {
     * For a statement that must change exactly one row. Any other count undoes the transaction.
     */
   def expectOneRow(count: Int): Unit = if (count != 1) throw UnexpectedRowCount(count)
-
-  private val CallTimeout: Duration = 2.seconds
 
   private val MeasureEvery: Duration = 5.seconds
 
@@ -136,7 +139,7 @@ object CommonDatabase {
       _          <- maxConnections.set(databaseConfig.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
       permits    <- Semaphore.make(databaseConfig.poolSize.toLong)
-    } yield new CommonDatabase(transactor.get, permits)
+    } yield new CommonDatabase(transactor.get, permits, databaseConfig.callTimeout)
 
   private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
     // null until the first connection
@@ -156,10 +159,14 @@ object CommonDatabase {
     hikari.setConnectionTimeout(5000L)
     hikari.addDataSourceProperty("ApplicationName", "zio-http-resource-server")
     // For a network that goes silent, when statement_timeout cannot be heard either
-    hikari.addDataSourceProperty("socketTimeout", "10")
+    hikari.addDataSourceProperty(
+      "socketTimeout",
+      (databaseConfig.callTimeout.toSeconds + 8).toString
+    )
     hikari.addDataSourceProperty(
       "options",
-      s"-c statement_timeout=${CallTimeout.toMillis} -c lock_timeout=${CallTimeout.toMillis} " +
+      s"-c statement_timeout=${databaseConfig.callTimeout.toMillis} " +
+        s"-c lock_timeout=${databaseConfig.callTimeout.toMillis} " +
         "-c idle_in_transaction_session_timeout=10000"
     )
     databaseConfig.tls match {

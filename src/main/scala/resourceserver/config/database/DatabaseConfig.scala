@@ -1,8 +1,11 @@
 package resourceserver.config.database
 
+import java.util.concurrent.TimeUnit.SECONDS
+
 import zio.Config
 
 import resourceserver.config.SettingReader
+import resourceserver.model.{Port, PositiveDuration}
 import resourceserver.model.database.{
   DatabaseHost,
   DatabaseName,
@@ -10,7 +13,6 @@ import resourceserver.model.database.{
   DatabaseUser,
   PoolSize
 }
-import resourceserver.model.Port
 
 /**
   * @param password
@@ -18,6 +20,9 @@ import resourceserver.model.Port
   * @param poolSize
   *   the connections of one server. A starting value and not measured: for all servers together, 2
   *   to 4 for each CPU of the database
+  * @param callTimeout
+  *   for one call. It is no setting of a deployment: only tests change it, whose computer can be
+  *   much slower. Less than the 10 seconds that a whole request may take
   */
 final case class DatabaseConfig(
     host: DatabaseHost,
@@ -26,7 +31,8 @@ final case class DatabaseConfig(
     user: DatabaseUser,
     password: Config.Secret,
     tls: DatabaseTls = DatabaseTls.Verified,
-    poolSize: PoolSize = PoolSize(8)
+    poolSize: PoolSize = PoolSize(8),
+    callTimeout: PositiveDuration = PositiveDuration(2, SECONDS)
 )
 
 object DatabaseConfig {
@@ -46,6 +52,6 @@ object DatabaseConfig {
         )
         .withDefault(DatabaseTls.Verified) ++
       SettingReader.number("DATABASE_POOL_SIZE")(PoolSize.either).withDefault(PoolSize(8)))
-      .map(DatabaseConfig.apply)
+      .map(DatabaseConfig(_, _, _, _, _, _, _))
 
 }

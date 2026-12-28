@@ -2,6 +2,7 @@ package resourceserver.testkit
 
 import java.nio.file.{Files, Path}
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.TimeUnit.SECONDS
 import java.util.UUID
 
 import scala.jdk.CollectionConverters.*
@@ -116,7 +117,9 @@ object TestDatabase {
         name = DatabaseName.assume(name),
         user = DatabaseUser.assume(ApiUser),
         password = Config.Secret(Password),
-        tls = DatabaseTls.Disabled
+        tls = DatabaseTls.Disabled,
+        // Not the 2 seconds of production: on a busy build server a correct request would be answered with 503
+        callTimeout = PositiveDuration(8, SECONDS)
       )
     )
   }

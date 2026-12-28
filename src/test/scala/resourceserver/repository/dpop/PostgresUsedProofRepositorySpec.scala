@@ -1,5 +1,7 @@
 package resourceserver.repository.dpop
 
+import java.util.concurrent.TimeUnit.SECONDS
+
 import zio.*
 import zio.test.*
 
@@ -10,6 +12,7 @@ import resourceserver.model.database.{DatabaseUser, PoolSize}
 import resourceserver.model.dpop.ProofId
 import resourceserver.model.error.AuthError
 import resourceserver.model.jose.{JwkThumbprint, JwtId}
+import resourceserver.model.PositiveDuration
 import resourceserver.testkit.TestDatabase
 
 object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
@@ -148,7 +151,12 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       for {
         testDatabase                <- TestDatabase.scoped()
         postgresUsedProofRepository <- CommonDatabase
-                                         .scoped(testDatabase.config.copy(poolSize = PoolSize(1)))
+                                         .scoped(
+                                           testDatabase.config.copy(
+                                             poolSize = PoolSize(1),
+                                             callTimeout = PositiveDuration(2, SECONDS)
+                                           )
+                                         )
                                          .flatMap(PostgresUsedProofRepository.scoped)
         until  <- inAMinute
         _      <- postgresUsedProofRepository.markUsed(proof, until)

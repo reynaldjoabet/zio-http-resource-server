@@ -51,7 +51,8 @@ object ServerConfigSpec extends ZIOSpecDefault {
           serverConfig.introspection.cacheTime.toSeconds == 10L,
           serverConfig.proofStore match {
             case ProofStoreConfig.Postgres(databaseConfig) =>
-              databaseConfig.tls == DatabaseTls.Verified && databaseConfig.password.stringValue == "correct, horse"
+              databaseConfig.tls == DatabaseTls.Verified && databaseConfig.password.stringValue == "correct, horse" &&
+              databaseConfig.callTimeout.toSeconds == 2L // only tests have more
             case ProofStoreConfig.Memory => false
           }
         )
