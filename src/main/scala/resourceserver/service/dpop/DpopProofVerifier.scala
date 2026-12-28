@@ -99,12 +99,14 @@ object DpopProofVerifier {
         _       <- require(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
         _       <- require(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
         key     <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
-        _       <- require(message.isSignedBy(key), DpopProofError.BadSignature)
-        _       <- Either.cond(
+        _       <- require(message.canBeSignedBy(key), DpopProofError.BadSignature)
+        // Before the signature, so that the server only calculates with a key that the token names
+        _ <- Either.cond(
                thumbprint(key) == boundTo,
                (),
                AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
              )
+        _      <- require(message.isSignedBy(key), DpopProofError.BadSignature)
         claims <-
           message
             .claims[DpopProofClaims]

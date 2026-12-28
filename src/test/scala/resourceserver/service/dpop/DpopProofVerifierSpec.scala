@@ -1,5 +1,6 @@
 package resourceserver.service.dpop
 
+import java.math.BigInteger
 import java.time.Instant
 
 import zio.*
@@ -8,9 +9,11 @@ import zio.test.*
 import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
-import resourceserver.model.jose.JwkThumbprint
+import resourceserver.model.jose.{JwkThumbprint, SignedMessage}
 import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
 import resourceserver.testkit.TestCredentials.*
+import com.nimbusds.jose.jwk.RSAKey
+import com.nimbusds.jose.util.Base64URL
 
 object DpopProofVerifierSpec extends ZIOSpecDefault {
 
@@ -129,6 +132,69 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       ).either
         .map(found =>
           assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)))
+        )
+    },
+    // The key in the proof is the sender's choice, and one can be made that takes 100 times as long to check
+    test("compares the key with that of the token before it calculates anything with it") {
+      verify(
+        List(
+          proof(
+            valid,
+            _.updated("jwk", otherKey.toPublicJWK.toJSONString),
+            sign = _ => new Array[Byte](64)
+          )
+        )
+      ).either
+        .map(found =>
+          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)))
+        )
+    },
+    test("refuses RSA keys that are expensive to check, also when the token is bound to one") {
+      def key(modulusBits: Int, exponent: BigInteger) = RSAKey
+        .Builder(
+          Base64URL.encode(BigInteger.ONE.shiftLeft(modulusBits - 1).setBit(0)),
+          Base64URL.encode(exponent)
+        )
+        .build
+      val usual = BigInteger.valueOf(65537)
+      val keys  = List(
+        key(2048, BigInteger.ONE.shiftLeft(2000).setBit(0)),
+        key(2048, BigInteger.ONE.shiftLeft(64).setBit(0)),
+        key(8200, usual)
+      )
+      ZIO
+        .foreach(keys)(jwk =>
+          verifier.flatMap(
+            _.verify(
+              List(
+                proof(
+                  valid,
+                  _ ++ Map("alg" -> "\"PS256\"", "jwk" -> jwk.toJSONString),
+                  sign = _ => new Array[Byte](256)
+                )
+              ),
+              request,
+              accessToken(valid),
+              JwkThumbprint.assume(thumbprint(jwk))
+            ).either
+          )
+        )
+        .map(found =>
+          assertTrue(
+            found.distinct == List(Left(AuthError.InvalidProof(DpopProofError.BadSignature)))
+          ) && assertTrue(
+            !keys.exists(jwk =>
+              SignedMessage
+                .read(
+                  proof(
+                    valid,
+                    _ ++ Map("alg" -> "\"PS256\"", "jwk" -> jwk.toJSONString),
+                    sign = _ => new Array[Byte](256)
+                  )
+                )
+                .exists(_.canBeSignedBy(jwk))
+            )
+          )
         )
     },
     refuses("a proof for another token", DpopProofError.OtherToken)(List(proof("another-token"))),

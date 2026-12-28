@@ -45,11 +45,12 @@ final class SignedMessage private (jws: JWSObject) {
   /**
     * Whether the key is of the right kind for the algorithm and is not reserved for something else.
     * Its kind, and not only the header, decides how a signature is checked. RSA keys have at least
-    * 2048 bits (FAPI 2.0 section 5.4.1).
+    * 2048 bits (FAPI 2.0 section 5.4.1). The upper limits are our own: the sender of a DPoP proof
+    * chooses its key, and one with a long exponent takes 100 times as long to check.
     */
   def canBeSignedBy(key: JWK): Boolean = {
     val rightKind = (algorithm, key) match {
-      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => rsa.size >= 2048
+      case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedMessage.isUsual(rsa)
       case (Some(JwsAlgorithm.ES256), ec: ECKey)                                 => ec.getCurve.equals(Curve.P_256)
       case (Some(JwsAlgorithm.Ed25519 | JwsAlgorithm.EdDSA), pair: OctetKeyPair) =>
         pair.getCurve.equals(Curve.Ed25519)
@@ -97,6 +98,14 @@ final class SignedMessage private (jws: JWSObject) {
 }
 
 object SignedMessage {
+
+  private val MinRsaBits      = 2048
+  private val MaxRsaBits      = 8192
+  private val MaxExponentBits = 64 // 65537, which nearly all keys have, needs 17
+
+  private def isUsual(key: RSAKey): Boolean =
+    key.size >= MinRsaBits && key.size <= MaxRsaBits &&
+      key.getPublicExponent.decodeToBigInteger.bitLength <= MaxExponentBits
 
   /**
     * What comes before the 32 bytes of an Ed25519 public key in its X.509 form (RFC 8410 section
