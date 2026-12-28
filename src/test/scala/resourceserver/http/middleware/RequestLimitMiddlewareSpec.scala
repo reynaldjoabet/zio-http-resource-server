@@ -5,7 +5,7 @@ import zio.http.{handler, Method, Request, Response, Routes, Status, URL}
 import zio.test.*
 
 import resourceserver.http.ApiRoutes
-import resourceserver.model.RequestLimit
+import resourceserver.model.ConcurrentRequestLimit
 
 object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
 
@@ -16,7 +16,7 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
     */
   private def server(work: IO[Response, Response]) =
     RequestLimitMiddleware
-      .make(RequestLimit(1))
+      .make(ConcurrentRequestLimit(1))
       .map(limiter =>
         RouteLimitsMiddleware
           .withLimits(ApiRoutes.public(Routes(Method.GET / "" -> handler(work))), limiter)
@@ -43,7 +43,7 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
   def spec = suite("RequestLimitMiddleware")(
     test("refuses one request too many at once, and says when to come back") {
       for {
-        limiter <- RequestLimitMiddleware.make(RequestLimit(2))
+        limiter <- RequestLimitMiddleware.make(ConcurrentRequestLimit(2))
         begun   <- Queue.bounded[Unit](2)
         finish  <- Promise.make[Nothing, Unit]
         routes   = RouteLimitsMiddleware
@@ -106,7 +106,7 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
     },
     test("an answer about a crash does not say what happened") {
       for {
-        limiter <- RequestLimitMiddleware.make(RequestLimit(1))
+        limiter <- RequestLimitMiddleware.make(ConcurrentRequestLimit(1))
         routes   = RouteLimitsMiddleware
                    .withLimits(
                      ApiRoutes.public(

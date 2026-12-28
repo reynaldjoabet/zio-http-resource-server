@@ -19,13 +19,13 @@ import resourceserver.infra.CommonDatabase
 import resourceserver.model.{
   ByteLimit,
   ClientId,
+  ConcurrentRequestLimit,
   Environment,
   HostName,
   Issuer,
   Port,
   PositiveDuration,
-  PublicUrl,
-  RequestLimit
+  PublicUrl
 }
 import resourceserver.model.introspection.ClientSigningKey
 import resourceserver.model.jose.AudienceMember
@@ -152,7 +152,7 @@ object TestResourceServer {
   def start(
       nonceConfig: DpopNonceConfig = DpopNonceConfig(nonceKey()),
       database: Option[TestDatabase] = None,
-      requestLimit: RequestLimit = RequestLimit(50),
+      requestLimit: ConcurrentRequestLimit = ConcurrentRequestLimit(50),
       cacheTime: PositiveDuration = PositiveDuration(0, SECONDS),
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
         ZIO.succeed(ProfileRoutes.api)

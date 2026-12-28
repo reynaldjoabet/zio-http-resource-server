@@ -14,8 +14,8 @@ import resourceserver.model.jose.*
   *   only the issuer identifier of the authorization server (RFC 10070 section 4), so that the JWT
   *   cannot be used at another one
   */
-final case class AssertionClaims(
-    iss: TokenIssuer,
+final case class ClientAssertionClaims(
+    iss: JwtIssuer,
     sub: Subject,
     aud: Audience,
     exp: JwtInstant,

@@ -10,12 +10,12 @@ import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.AccessTokenConfig
 import resourceserver.model.{
   ByteLimit,
+  ConcurrentRequestLimit,
   Environment,
   HostName,
   Port,
   PositiveDuration,
-  PublicUrl,
-  RequestLimit
+  PublicUrl
 }
 
 /**
@@ -31,7 +31,7 @@ final case class ServerConfig(
     host: HostName,
     port: Port,
     publicUrl: PublicUrl,
-    requestLimit: RequestLimit,
+    requestLimit: ConcurrentRequestLimit,
     unsentLimit: ByteLimit,
     drainTime: PositiveDuration,
     metrics: MetricsConfig,
@@ -87,8 +87,8 @@ object ServerConfig {
       SettingReader.number("PORT")(Port.either).withDefault(Port(8080)) ++
       SettingReader.text("PUBLIC_URL")(PublicUrl.either) ++
       SettingReader
-        .number("MAX_CONCURRENT_REQUESTS")(RequestLimit.either)
-        .withDefault(RequestLimit(200)) ++
+        .number("MAX_CONCURRENT_REQUESTS")(ConcurrentRequestLimit.either)
+        .withDefault(ConcurrentRequestLimit(200)) ++
       SettingReader
         .number("MAX_UNSENT_BYTES")(ByteLimit.either)
         .withDefault(ByteLimit(64 * 1024 * 1024)) ++

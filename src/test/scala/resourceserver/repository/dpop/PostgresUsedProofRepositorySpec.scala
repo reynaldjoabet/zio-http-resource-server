@@ -6,7 +6,7 @@ import zio.test.*
 import com.augustnagro.magnum.*
 import resourceserver.config.database.DatabaseConfig
 import resourceserver.infra.CommonDatabase
-import resourceserver.model.database.{DatabaseName, PoolSize}
+import resourceserver.model.database.{DatabaseUser, PoolSize}
 import resourceserver.model.dpop.ProofId
 import resourceserver.model.error.AuthError
 import resourceserver.model.jose.{JwkThumbprint, JwtId}
@@ -102,7 +102,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
             .run()
         } *> connect(
           database.config
-            .copy(user = DatabaseName.assume(user), password = Config.Secret("test"))
+            .copy(user = DatabaseUser.assume(user), password = Config.Secret("test"))
         )
       }
       for {

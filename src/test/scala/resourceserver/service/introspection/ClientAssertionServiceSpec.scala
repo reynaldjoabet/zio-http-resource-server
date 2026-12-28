@@ -25,7 +25,7 @@ object ClientAssertionServiceSpec extends ZIOSpecDefault {
             _      <- TestClock.setTime(now)
             text   <- service(key).create.map(_.clientAssertion.value)
             message = SignedMessage.read(text)
-            claims  = message.flatMap(_.claims[AssertionClaims].toOption)
+            claims  = message.flatMap(_.claims[ClientAssertionClaims].toOption)
           } yield assertTrue(
             message.exists(_.isSignedBy(key.toPublicJWK)),
             message.exists(_.hasType(JwtType.ClientAuthentication)),

@@ -82,7 +82,7 @@ class OAuthDocumentsSuite extends TypeSuite {
         |"nbf":1,"scope":"a","auth_time":1,"acr":"1","cnf":{"jkt":"0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}}""".stripMargin
     )
     refuses[AccessTokenClaims]("""{"iss":"http://as.example"}""", "Should be an https URL")
-    keepsEverything[AssertionClaims](
+    keepsEverything[ClientAssertionClaims](
       """{"iss":"c","sub":"c","aud":"https://as.example","exp":2,"iat":1,"jti":"j"}"""
     )
     keepsEverything[DpopProofClaims](

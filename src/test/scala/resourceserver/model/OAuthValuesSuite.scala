@@ -1,7 +1,7 @@
 package resourceserver.model
 
 import resourceserver.model.dpop.*
-import resourceserver.model.introspection.{ClientAssertion, ClientAssertionType, TokenIssuer}
+import resourceserver.model.introspection.{ClientAssertion, ClientAssertionType, JwtIssuer}
 import resourceserver.model.jose.*
 import resourceserver.model.metadata.ResourceUri
 import resourceserver.model.token.{AccessToken, CertificateThumbprint}
@@ -38,7 +38,7 @@ class OAuthValuesSuite extends TypeSuite {
     "/v1"
   )
 
-  rule("StringOrURI", TokenIssuer.either, Subject.either, AudienceMember.either)(
+  rule("StringOrURI", JwtIssuer.either, Subject.either, AudienceMember.either)(
     "client-1",
     "https://as.example/a?b#c",
     "urn:example:a",

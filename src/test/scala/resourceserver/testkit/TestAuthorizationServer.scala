@@ -63,7 +63,7 @@ object TestAuthorizationServer {
         if kind == (ClientAssertionType.JwtBearer: String)
         signed <- SignedMessage.read(assertion)
         if signed.isSignedBy(clientKey.toPublicJWK)
-        claims <- signed.claims[AssertionClaims].toOption
+        claims <- signed.claims[ClientAssertionClaims].toOption
         if claims.iss == "api" && claims.exp.isAfter(java.time.Instant.now)
       } yield Answer(200, s"""{"active":${!revoked.get.contains(token)}}""")
       answer.getOrElse(Answer(401, """{"error":"invalid_client"}"""))

@@ -4,11 +4,17 @@ import io.github.iltotore.iron.*
 import io.github.iltotore.iron.constraint.all.*
 
 /**
-  * A name of a host, a database or a user. Only these characters, because it becomes part of a URL.
+  * The name of the database on its server.
   */
 type DatabaseName = DatabaseName.T
-object DatabaseName
-    extends RefinedSubtype[String, DescribedAs[
-      Match["[A-Za-z0-9_.-]+"],
-      "Should be letters, digits, '_', '.' or '-', and not empty"
-    ]]
+object DatabaseName extends RefinedSubtype[String, DatabaseText]
+
+/**
+  * The rule of [[DatabaseHost]], [[DatabaseName]] and [[DatabaseUser]]. Only these characters,
+  * because the first two become part of a URL.
+  */
+type DatabaseText =
+  DescribedAs[
+    Match["[A-Za-z0-9_.-]+"],
+    "Should be letters, digits, '_', '.' or '-', and not empty"
+  ]

@@ -9,7 +9,7 @@ import scala.util.Using
 
 import zio.*
 
-import resourceserver.model.{Port, PositiveDuration, RequestLimit}
+import resourceserver.model.{ConcurrentRequestLimit, Port, PositiveDuration}
 import resourceserver.testkit.TestResourceServer
 
 /**
@@ -33,7 +33,7 @@ object ResourceServerLoadTest extends ZIOAppDefault {
   def run: ZIO[Any, Any, Any] = ZIO.scoped {
     for {
       server <- TestResourceServer.start(
-                  requestLimit = RequestLimit(200),
+                  requestLimit = ConcurrentRequestLimit(200),
                   cacheTime = PositiveDuration(10, SECONDS)
                 )
       _ <- round(server, 64).debug("warm-up")

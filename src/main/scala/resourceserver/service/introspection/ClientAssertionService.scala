@@ -56,9 +56,9 @@ object ClientAssertionService {
         id  <- ZIO.succeed(JwtId.assume(UUID.randomUUID.toString))
         jwt <- ZIO.succeed(
                  sign(
-                   AssertionClaims(
+                   ClientAssertionClaims(
                      // IntrospectionConfig checked the client id for these two as well
-                     iss = TokenIssuer.assume(clientId),
+                     iss = JwtIssuer.assume(clientId),
                      sub = Subject.assume(clientId),
                      aud = Audience(AudienceMember.assume(authorizationServer)),
                      exp = JwtInstant(now.plusSeconds(LifetimeSeconds)),
@@ -70,7 +70,7 @@ object ClientAssertionService {
         assertion <- ZIO.fromEither(ClientAssertion.either(jwt)).orDieWith(IllegalStateException(_))
       } yield ClientAuthentication(assertion)
 
-    private def sign(claims: AssertionClaims): String = {
+    private def sign(claims: ClientAssertionClaims): String = {
       val header = JWSHeader.Builder(key.algorithm).`type`(Type)
       key.keyId.foreach(id => header.keyID(id))
       val jws = JWSObject(header.build, Payload(claims.toJson))

@@ -25,8 +25,8 @@ object ClientAssertionType extends RefinedSubtype[String, AbsoluteUri] {
   * An `iss` (RFC 7519 section 4.1.1). Not always an authorization server: in a client assertion it
   * is the client id. For an authorization server, see [[resourceserver.model.Issuer]].
   */
-type TokenIssuer = TokenIssuer.T
-object TokenIssuer extends RefinedSubtype[String, StringOrUri] {
+type JwtIssuer = JwtIssuer.T
+object JwtIssuer extends RefinedSubtype[String, StringOrUri] {
   given CanEqual[T, T] = CanEqual.derived
 }
 

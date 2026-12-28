@@ -108,10 +108,10 @@ object TestDatabase {
     )
     new TestDatabase(
       DatabaseConfig(
-        host = DatabaseName.assume(server.getHost),
+        host = DatabaseHost.assume(server.getHost),
         port = Port.assume(server.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)),
         name = DatabaseName.assume(name),
-        user = DatabaseName.assume(ApiUser),
+        user = DatabaseUser.assume(ApiUser),
         password = Config.Secret(Password),
         tls = DatabaseTls.Disabled
       )

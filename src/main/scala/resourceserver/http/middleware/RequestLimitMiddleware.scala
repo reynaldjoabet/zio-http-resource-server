@@ -4,7 +4,7 @@ import zio.*
 import zio.http.{Handler, Middleware, Response, Routes}
 
 import resourceserver.http.error.{ApiError, RefusalCounter}
-import resourceserver.model.RequestLimit
+import resourceserver.model.ConcurrentRequestLimit
 
 /**
   * Works on a limited number of requests at the same moment. One more is refused at once and does
@@ -12,7 +12,7 @@ import resourceserver.model.RequestLimit
   *
   * The server reads the whole body before a request gets here, so slow clients take no places.
   */
-final class RequestLimitMiddleware private (active: Ref[Int], limit: RequestLimit) {
+final class RequestLimitMiddleware private (active: Ref[Int], limit: ConcurrentRequestLimit) {
 
   val limitConcurrency: Middleware[Any] = new Middleware[Any] {
     def apply[Env1 <: Any, Err](routes: Routes[Env1, Err]): Routes[Env1, Err] =
@@ -37,7 +37,7 @@ final class RequestLimitMiddleware private (active: Ref[Int], limit: RequestLimi
 
 object RequestLimitMiddleware {
 
-  def make(limit: RequestLimit): UIO[RequestLimitMiddleware] =
+  def make(limit: ConcurrentRequestLimit): UIO[RequestLimitMiddleware] =
     Ref.make(0).map(new RequestLimitMiddleware(_, limit))
 
 }
