@@ -112,12 +112,12 @@ object ServerConfig {
               limit,
               unsent,
               drain,
-              metrics,
-              token,
-              keys,
+              metricsConfig,
+              accessTokenConfig,
+              signingKeyConfig,
               introspection,
-              nonce,
-              (store, environment)
+              dpopNonceConfig,
+              (proofStoreConfig, environment)
             ) =>
           ServerConfig(
             host,
@@ -126,20 +126,20 @@ object ServerConfig {
             limit,
             unsent,
             drain,
-            metrics,
-            token,
-            keys,
+            metricsConfig,
+            accessTokenConfig,
+            signingKeyConfig,
             introspection,
-            nonce,
-            store,
+            dpopNonceConfig,
+            proofStoreConfig,
             environment
           )
       }
-      .mapOrFail(config =>
+      .mapOrFail(serverConfig =>
         // 0 is a free port, and the system never chooses the same one twice
-        if (config.port == config.metrics.port && config.port != 0)
+        if (serverConfig.port == serverConfig.metrics.port && serverConfig.port != 0)
           Left(SettingReader.refused(MetricsConfig.PortSetting, "Should not be the same as PORT"))
-        else Right(config)
+        else Right(serverConfig)
       )
 
 }

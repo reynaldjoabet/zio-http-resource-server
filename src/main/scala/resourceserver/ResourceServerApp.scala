@@ -71,9 +71,9 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
         found =>
           (beforeStart(found).mapError(StartupFailure("Before the start", _)) *>
             ResourceServer.run(serverConfig(found), api(found, _)))
-            .catchAll(failure =>
-              (ZIO.logErrorCause("The server did not start", Cause.fail(failure.reason)) @@
-                LogContext.details("part" -> failure.part)) *> stop
+            .catchAll(startupFailure =>
+              (ZIO.logErrorCause("The server did not start", Cause.fail(startupFailure.reason)) @@
+                LogContext.details("part" -> startupFailure.part)) *> stop
             )
       )
 

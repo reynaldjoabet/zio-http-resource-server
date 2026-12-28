@@ -19,11 +19,11 @@ final class CommonLogLimiter private (state: Ref[CommonLogLimiter.State], linesP
       case Outcome.Skip           => ZIO.unit
     }
 
-  private def enter(before: State, second: Long): (Outcome, State) = {
-    val written = if (before.second == second) before.written else 0
+  private def enter(beforeState: State, second: Long): (Outcome, State) = {
+    val written = if (beforeState.second == second) beforeState.written else 0
     if (written < linesPerSecond)
-      (Outcome.Write(before.skipped), State(second, written + 1, skipped = 0))
-    else (Outcome.Skip, before.copy(skipped = before.skipped + 1))
+      (Outcome.Write(beforeState.skipped), State(second, written + 1, skipped = 0))
+    else (Outcome.Skip, beforeState.copy(skipped = beforeState.skipped + 1))
   }
 
 }

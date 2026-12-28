@@ -14,7 +14,7 @@ import resourceserver.infra.CommonDatabase
 object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identity) {
 
   def api(
-      config: ServerConfig,
+      serverConfig: ServerConfig,
       database: Option[CommonDatabase]
   ): ZIO[Scope, Throwable, ApiDefinition] = ZIO.succeed(ProfileRoutes.api)
 

@@ -16,9 +16,10 @@ final case class Audience private (members: Set[AudienceMember]) derives CanEqua
 
 object Audience {
 
-  def apply(first: AudienceMember, others: AudienceMember*): Audience = new Audience(
-    others.toSet + first
-  )
+  def apply(firstAudienceMember: AudienceMember, otherAudienceMembers: AudienceMember*): Audience =
+    new Audience(
+      otherAudienceMembers.toSet + firstAudienceMember
+    )
 
   given JsonCodec[Audience] = JsonCodec(
     new JsonEncoder[Audience] {

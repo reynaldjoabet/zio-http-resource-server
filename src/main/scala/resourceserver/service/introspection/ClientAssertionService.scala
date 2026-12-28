@@ -27,19 +27,20 @@ object ClientAssertionService {
 
   def apply(
       clientId: ClientId,
-      key: ClientSigningKey,
+      clientSigningKey: ClientSigningKey,
       authorizationServer: Issuer
-  ): ClientAssertionService = LiveClientAssertionService(clientId, key, authorizationServer)
+  ): ClientAssertionService =
+    LiveClientAssertionService(clientId, clientSigningKey, authorizationServer)
 
   val layer: URLayer[IntrospectionConfig & AccessTokenConfig, ClientAssertionService] =
     ZLayer {
       for {
-        introspection <- ZIO.service[IntrospectionConfig]
-        accessToken   <- ZIO.service[AccessTokenConfig]
+        introspection     <- ZIO.service[IntrospectionConfig]
+        accessTokenConfig <- ZIO.service[AccessTokenConfig]
       } yield ClientAssertionService(
         introspection.clientId,
         introspection.key,
-        accessToken.issuer
+        accessTokenConfig.issuer
       )
     }
 
@@ -70,10 +71,10 @@ object ClientAssertionService {
         assertion <- ZIO.fromEither(ClientAssertion.either(jwt)).orDieWith(IllegalStateException(_))
       } yield ClientAuthentication(assertion)
 
-    private def sign(claims: ClientAssertionClaims): String = {
+    private def sign(clientAssertionClaims: ClientAssertionClaims): String = {
       val header = JWSHeader.Builder(key.algorithm).`type`(Type)
       key.keyId.foreach(id => header.keyID(id))
-      val jws = JWSObject(header.build, Payload(claims.toJson))
+      val jws = JWSObject(header.build, Payload(clientAssertionClaims.toJson))
       jws.sign(key.signer)
       jws.serialize
     }

@@ -41,7 +41,7 @@ trait RequestVerifier {
   def verify(
       authorizationHeaders: List[String],
       proofHeaders: List[String],
-      request: ReceivedRequest,
+      receivedRequest: ReceivedRequest,
       required: AccessRequirement
   ): IO[RefusedRequest, VerifiedRequest]
 
@@ -69,55 +69,61 @@ object RequestVerifier {
     def verify(
         authorizationHeaders: List[String],
         proofHeaders: List[String],
-        request: ReceivedRequest,
+        receivedRequest: ReceivedRequest,
         required: AccessRequirement
     ): IO[RefusedRequest, VerifiedRequest] =
       for {
-        (token, claims) <- ZIO
-                             .fromEither(accessToken(authorizationHeaders))
-                             .flatMap(token => tokenVerifier.verify(token).map((token, _)))
-                             .mapError(RefusedRequest(_, None))
-        nextNonce <- check(token, claims, proofHeaders, request, required)
-                       .mapError(RefusedRequest(_, Some(claims)))
-      } yield VerifiedRequest(claims, nextNonce)
+        (accessToken, accessTokenClaims) <-
+          ZIO
+            .fromEither(accessToken(authorizationHeaders))
+            .flatMap(token => tokenVerifier.verify(token).map((token, _)))
+            .mapError(RefusedRequest(_, None))
+        nextNonce <- check(accessToken, accessTokenClaims, proofHeaders, receivedRequest, required)
+                       .mapError(RefusedRequest(_, Some(accessTokenClaims)))
+      } yield VerifiedRequest(accessTokenClaims, nextNonce)
 
     /**
       * What a valid token still needs. Gives the nonce for the next requests.
       */
     private def check(
-        token: AccessToken,
-        claims: AccessTokenClaims,
+        accessToken: AccessToken,
+        accessTokenClaims: AccessTokenClaims,
         proofHeaders: List[String],
-        request: ReceivedRequest,
+        receivedRequest: ReceivedRequest,
         required: AccessRequirement
     ): IO[AuthError, Option[DpopNonce]] =
       for {
-        key <- ZIO.fromEither(boundKey(claims))
+        key <- ZIO.fromEither(boundKey(accessTokenClaims))
         _   <- ZIO
-               .fromEither(UnsupportedClaims.refuse(claims.authorizationDetails, claims.act))
+               .fromEither(
+                 UnsupportedClaims
+                   .refuse(accessTokenClaims.authorizationDetails, accessTokenClaims.act)
+               )
                .mapError(AuthError.InvalidToken(_))
-        nextNonce <- proofVerifier.verify(proofHeaders, request, token, key)
+        nextNonce <- proofVerifier.verify(proofHeaders, receivedRequest, accessToken, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
-        _ <- introspectionService.check(token)
+        _ <- introspectionService.check(accessToken)
         _ <- ZIO
                .fail(AuthError.InsufficientScope(required.scope))
-               .unless(claims.scope.exists(_.includes(required.scope)))
+               .unless(accessTokenClaims.scope.exists(_.includes(required.scope)))
         now <- Clock.instant
         _   <- ZIO.foreachDiscard(required.login)(login =>
                ZIO
                  .fail(AuthError.InsufficientUserAuthentication(login))
-                 .unless(isLoggedIn(claims, login, now))
+                 .unless(isLoggedIn(accessTokenClaims, login, now))
              )
       } yield nextNonce
 
     private def isLoggedIn(
-        claims: AccessTokenClaims,
+        accessTokenClaims: AccessTokenClaims,
         login: AuthenticationRequirements,
         now: Instant
     ): Boolean =
-      claims.authTime.exists(at => !now.isAfter(at.plusNanos(login.maxAge.toNanos))) &&
+      accessTokenClaims.authTime.exists(at => !now.isAfter(at.plusNanos(login.maxAge.toNanos))) &&
         (login.acrValues.isEmpty ||
-          claims.acr.exists(sent => login.acrValues.exists(accepted => (accepted: String) == sent)))
+          accessTokenClaims.acr.exists(sent =>
+            login.acrValues.exists(accepted => (accepted: String) == sent)
+          ))
 
     private def accessToken(authorizationHeaders: List[String]): Either[AuthError, AccessToken] =
       authorizationHeaders match {
@@ -140,8 +146,8 @@ object RequestVerifier {
         case _ => Left(AuthError.InvalidRequest)
       }
 
-    private def boundKey(claims: AccessTokenClaims): Either[AuthError, JwkThumbprint] =
-      claims.cnf.map(_.senderConstraint) match {
+    private def boundKey(accessTokenClaims: AccessTokenClaims): Either[AuthError, JwkThumbprint] =
+      accessTokenClaims.cnf.map(_.senderConstraint) match {
         case Some(SenderConstraint.Dpop(key)) => Right(key)
         case None | Some(SenderConstraint.Certificate(_)) |
             Some(SenderConstraint.DpopAndCertificate(_, _)) | Some(SenderConstraint.Other) =>

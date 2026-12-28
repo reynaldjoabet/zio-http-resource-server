@@ -16,5 +16,5 @@ trait UsedProofRepository {
     * Records the proof until this time, that moment included, and says whether this was its first
     * use. Both in one step: of several calls at the same moment, exactly one gets `true`.
     */
-  def useOnce(proof: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean]
+  def useOnce(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean]
 }

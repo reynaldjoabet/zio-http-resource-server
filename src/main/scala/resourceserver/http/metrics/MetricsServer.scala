@@ -29,11 +29,11 @@ object MetricsServer {
     * @return
     *   the port: the one that the system chose, if the setting is 0
     */
-  def start(config: MetricsConfig): ZIO[Scope, Throwable, Port] =
+  def start(metricsConfig: MetricsConfig): ZIO[Scope, Throwable, Port] =
     for {
       _         <- DefaultJvmMetrics.liveV2.build
       publisher <- publisherLayer.build.map(_.get[PrometheusPublisher])
-      server    <- serverLayer(config).build
+      server    <- serverLayer(metricsConfig).build
       // zio-http dies when the port is taken. As a failure, the log says which server it was
       port <-
         Server.install(routes(publisher.get)).catchAllDefect(ZIO.fail(_)).provideEnvironment(server)
@@ -47,10 +47,10 @@ object MetricsServer {
       prometheus.prometheusLayer
     )
 
-  private def serverLayer(config: MetricsConfig): TaskLayer[Server] =
+  private def serverLayer(metricsConfig: MetricsConfig): TaskLayer[Server] =
     (ZLayer.succeed(
       Server.Config.default
-        .binding(config.host, config.port)
+        .binding(metricsConfig.host, metricsConfig.port)
         .gracefulShutdownTimeout(1.second)
     ) ++ ZLayer.succeed(NettyConfig.defaultWithFastShutdown.maxThreads(1))) >>> Server.customized
 

@@ -47,9 +47,9 @@ final class RemoteSigningKeyRepository private (
       findLoaded(keyId).flatMap {
         case Nil =>
           for {
-            now  <- Clock.instant
-            last <- lastReload.get
-            isDue = !now.isBefore(last.at.plusNanos(config.reloadPause.toNanos))
+            now            <- Clock.instant
+            previousReload <- lastReload.get
+            isDue           = !now.isBefore(previousReload.at.plusNanos(config.reloadPause.toNanos))
             // Written before the call, so that a call that dies counts as well
             _         <- lastReload.set(Reload(now, succeeded = false)).when(isDue)
             _         <- refresh.tap(ok => lastReload.set(Reload(now, ok))).when(isDue)
@@ -86,10 +86,10 @@ object RemoteSigningKeyRepository {
   ] =
     ZLayer.scoped {
       for {
-        client     <- ZIO.service[SigningKeyClient]
-        config     <- ZIO.service[SigningKeyConfig]
-        repository <- scoped(client.load, config)
-      } yield repository
+        signingKeyClient     <- ZIO.service[SigningKeyClient]
+        signingKeyConfig     <- ZIO.service[SigningKeyConfig]
+        signingKeyRepository <- scoped(signingKeyClient.load, signingKeyConfig)
+      } yield signingKeyRepository
     }
 
   private val lastLoad = Metric.gauge(
@@ -110,22 +110,29 @@ object RemoteSigningKeyRepository {
     */
   def scoped(
       load: IO[SigningKeyClient.Failure, List[JWK]],
-      config: SigningKeyConfig
+      signingKeyConfig: SigningKeyConfig
   ): ZIO[Scope, SigningKeyClient.Failure, SigningKeyRepository] =
     for {
-      scope      <- ZIO.scope
-      keys       <- load.retry(CommonRetry.untilUp.whileInput(_.isTemporary))
-      now        <- Clock.instant
-      _          <- recordLoad(now)
-      loadedKeys <- Ref.make(Loaded(keys, now))
-      lastReload <- Ref.make(Reload(Instant.EPOCH, succeeded = true))
-      reloadLock <- Semaphore.make(1)
-      repository  =
-        new RemoteSigningKeyRepository(load, config, loadedKeys, lastReload, reloadLock, scope)
-      _ <- repository.refresh
-             .schedule(Schedule.spaced(Duration.fromScala(config.refreshEvery)).jittered)
+      scope                     <- ZIO.scope
+      keys                      <- load.retry(CommonRetry.untilUp.whileInput(_.isTemporary))
+      now                       <- Clock.instant
+      _                         <- recordLoad(now)
+      loadedKeys                <- Ref.make(Loaded(keys, now))
+      lastReload                <- Ref.make(Reload(Instant.EPOCH, succeeded = true))
+      reloadLock                <- Semaphore.make(1)
+      remoteSigningKeyRepository =
+        new RemoteSigningKeyRepository(
+          load,
+          signingKeyConfig,
+          loadedKeys,
+          lastReload,
+          reloadLock,
+          scope
+        )
+      _ <- remoteSigningKeyRepository.refresh
+             .schedule(Schedule.spaced(Duration.fromScala(signingKeyConfig.refreshEvery)).jittered)
              .forkScoped
       _ <- ZIO.logInfo("Signing keys loaded") @@ LogContext.details("count" -> keys.size)
-    } yield repository
+    } yield remoteSigningKeyRepository
 
 }

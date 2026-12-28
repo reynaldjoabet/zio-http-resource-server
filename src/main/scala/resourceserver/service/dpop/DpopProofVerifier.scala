@@ -40,8 +40,8 @@ trait DpopProofVerifier {
     */
   def verify(
       proofHeaders: List[String],
-      request: ReceivedRequest,
-      token: AccessToken,
+      receivedRequest: ReceivedRequest,
+      accessToken: AccessToken,
       boundTo: JwkThumbprint
   ): IO[AuthError, Option[DpopNonce]]
 
@@ -50,10 +50,10 @@ trait DpopProofVerifier {
 object DpopProofVerifier {
 
   def apply(
-      config: DpopProofConfig,
+      dpopProofConfig: DpopProofConfig,
       nonceService: DpopNonceService,
       usedProofs: UsedProofRepository
-  ): DpopProofVerifier = LiveDpopProofVerifier(config, nonceService, usedProofs)
+  ): DpopProofVerifier = LiveDpopProofVerifier(dpopProofConfig, nonceService, usedProofs)
 
   val layer: URLayer[
     DpopProofConfig & DpopNonceService & UsedProofRepository,
@@ -68,59 +68,63 @@ object DpopProofVerifier {
 
     def verify(
         proofHeaders: List[String],
-        request: ReceivedRequest,
-        token: AccessToken,
+        receivedRequest: ReceivedRequest,
+        accessToken: AccessToken,
         boundTo: JwkThumbprint
     ): IO[AuthError, Option[DpopNonce]] =
       for {
-        now       <- Clock.instant
-        claims    <- ZIO.fromEither(check(proofHeaders, request, token, boundTo, now))
-        nextNonce <- nonceService.check(claims.nonce).flatMap {
+        now             <- Clock.instant
+        dpopProofClaims <-
+          ZIO.fromEither(check(proofHeaders, receivedRequest, accessToken, boundTo, now))
+        nextNonce <- nonceService.check(dpopProofClaims.nonce).flatMap {
                        case DpopNonceService.CheckResult.Accepted(nextNonce) =>
                          ZIO.succeed(nextNonce)
                        case DpopNonceService.CheckResult.Refused(freshNonce) =>
                          ZIO.fail(AuthError.UseDpopNonce(freshNonce))
                      }
         // Last, so that a proof that is refused does not use up its `jti`
-        isFirstUse <- usedProofs.useOnce(ProofId(boundTo, claims.jti), until = lastMoment(claims))
-        _          <- ZIO.fail(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
+        isFirstUse <- usedProofs.useOnce(
+                        ProofId(boundTo, dpopProofClaims.jti),
+                        until = lastMoment(dpopProofClaims)
+                      )
+        _ <- ZIO.fail(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
       } yield nextNonce
 
     private def check(
         proofHeaders: List[String],
-        request: ReceivedRequest,
-        token: AccessToken,
+        receivedRequest: ReceivedRequest,
+        accessToken: AccessToken,
         boundTo: JwkThumbprint,
         now: Instant
     ): Either[AuthError, DpopProofClaims] =
       for {
-        proof   <- singleProof(proofHeaders)
-        message <- SignedJwt.read(proof.value).toRight(invalid(DpopProofError.Malformed))
-        _       <- require(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
-        _       <- require(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
-        key     <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
-        _       <- require(message.canBeSignedBy(key), DpopProofError.BadSignature)
+        dpopProof <- singleProof(proofHeaders)
+        message   <- SignedJwt.read(dpopProof.value).toRight(invalid(DpopProofError.Malformed))
+        _         <- require(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
+        _         <- require(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
+        key       <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
+        _         <- require(message.canBeSignedBy(key), DpopProofError.BadSignature)
         // Before the signature, so that the server only calculates with a key that the token names
         _ <- Either.cond(
                thumbprint(key) == boundTo,
                (),
                AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
              )
-        _      <- require(message.isSignedBy(key), DpopProofError.BadSignature)
-        claims <-
+        _               <- require(message.isSignedBy(key), DpopProofError.BadSignature)
+        dpopProofClaims <-
           message
             .claims[DpopProofClaims]
             .left
             .map(text => invalid(DpopProofError.InvalidClaims(text)))
-        _ <- require(claims.ath.contains(hash(token)), DpopProofError.OtherToken)
-        _ <- require(claims.htm == request.method, DpopProofError.OtherMethod)
-        _ <- require(isSameUri(claims.htu, request.uri), DpopProofError.OtherUri)
-        _ <- require(!now.isAfter(lastMoment(claims)), DpopProofError.TooOld)
+        _ <- require(dpopProofClaims.ath.contains(hash(accessToken)), DpopProofError.OtherToken)
+        _ <- require(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
+        _ <- require(isSameUri(dpopProofClaims.htu, receivedRequest.uri), DpopProofError.OtherUri)
+        _ <- require(!now.isAfter(lastMoment(dpopProofClaims)), DpopProofError.TooOld)
         _ <- require(
-               !claims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
+               !dpopProofClaims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
                DpopProofError.InTheFuture
              )
-      } yield claims
+      } yield dpopProofClaims
 
     private def singleProof(proofHeaders: List[String]): Either[AuthError, DpopProof] =
       proofHeaders match {
@@ -133,29 +137,33 @@ object DpopProofVerifier {
     /**
       * The last moment at which the proof is accepted.
       */
-    private def lastMoment(claims: DpopProofClaims): Instant =
-      claims.iat.plusNanos(config.maxAge.toNanos)
+    private def lastMoment(dpopProofClaims: DpopProofClaims): Instant =
+      dpopProofClaims.iat.plusNanos(config.maxAge.toNanos)
 
-    private def require(valid: Boolean, error: DpopProofError): Either[AuthError, Unit] =
-      Either.cond(valid, (), invalid(error))
+    private def require(valid: Boolean, dpopProofError: DpopProofError): Either[AuthError, Unit] =
+      Either.cond(valid, (), invalid(dpopProofError))
 
-    private def invalid(error: DpopProofError): AuthError = AuthError.InvalidDpopProof(error)
+    private def invalid(dpopProofError: DpopProofError): AuthError =
+      AuthError.InvalidDpopProof(dpopProofError)
 
     // Both are SHA-256 as base64url text without padding, which is the rule of the two types
 
     private def thumbprint(key: JWK): JwkThumbprint =
       JwkThumbprint.assume(key.computeThumbprint("SHA-256").toString)
 
-    private def hash(token: AccessToken): AccessTokenHash =
+    private def hash(accessToken: AccessToken): AccessTokenHash =
       AccessTokenHash.assume(
         Base64.getUrlEncoder.withoutPadding.encodeToString(
-          MessageDigest.getInstance("SHA-256").digest(token.value.getBytes(US_ASCII))
+          MessageDigest.getInstance("SHA-256").digest(accessToken.value.getBytes(US_ASCII))
         )
       )
 
-    private def isSameUri(sent: HttpTargetUri, expected: HttpTargetUri): Boolean =
-      normalized(sent)
-        .exists(normalized(expected).contains)
+    private def isSameUri(
+        sentHttpTargetUri: HttpTargetUri,
+        expectedHttpTargetUri: HttpTargetUri
+    ): Boolean =
+      normalized(sentHttpTargetUri)
+        .exists(normalized(expectedHttpTargetUri).contains)
 
   }
 

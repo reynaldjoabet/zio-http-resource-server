@@ -47,7 +47,9 @@ object DpopNonceService {
 
   }
 
-  def apply(config: DpopNonceConfig): DpopNonceService = LiveDpopNonceService(config)
+  def apply(dpopNonceConfig: DpopNonceConfig): DpopNonceService = LiveDpopNonceService(
+    dpopNonceConfig
+  )
 
   val layer: URLayer[DpopNonceConfig, DpopNonceService] =
     ZLayer.fromFunction(DpopNonceService(_))
@@ -110,7 +112,7 @@ object DpopNonceService {
     */
   private val Purpose = "dpop-nonce-v1".getBytes(US_ASCII)
 
-  private def lifetime(config: DpopNonceConfig): Long = config.lifetime.toMillis
+  private def lifetime(dpopNonceConfig: DpopNonceConfig): Long = dpopNonceConfig.lifetime.toMillis
 
   private def decode(nonce: DpopNonce): Option[Array[Byte]] =
     if (nonce.length > 100) None

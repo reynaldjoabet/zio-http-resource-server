@@ -69,39 +69,39 @@ object ResourceServer {
     *   gets the port of the metrics, which are there before the API and longer than it
     */
   def run(
-      config: ServerConfig,
+      serverConfig: ServerConfig,
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore,
       onListening: Port => UIO[Unit] = _ => ZIO.unit,
       onMetricsListening: Port => UIO[Unit] = _ => ZIO.unit
   ): IO[StartupFailure, Nothing] =
     ZIO.scoped(
-      logWarnings(config) *> logSlowSignatures *>
+      logWarnings(serverConfig) *> logSlowSignatures *>
         MetricsServer
-          .start(config.metrics)
+          .start(serverConfig.metrics)
           .mapError(StartupFailure("Metrics server", _))
           .flatMap(onMetricsListening) *>
-        serveApi(config, api, trustedCertificates, onListening)
+        serveApi(serverConfig, api, trustedCertificates, onListening)
     )
 
   private def serveApi(
-      config: ServerConfig,
+      serverConfig: ServerConfig,
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig,
       onListening: Port => UIO[Unit]
   ): IO[StartupFailure, Nothing] =
-    serve(config, api, onListening).provide(
-      ZLayer.succeed(config.accessToken),
-      ZLayer.succeed(config.signingKey),
-      ZLayer.succeed(config.introspection),
-      ZLayer.succeed(config.dpopNonce),
+    serve(serverConfig, api, onListening).provide(
+      ZLayer.succeed(serverConfig.accessToken),
+      ZLayer.succeed(serverConfig.signingKey),
+      ZLayer.succeed(serverConfig.introspection),
+      ZLayer.succeed(serverConfig.dpopNonce),
       ZLayer.succeed(DpopProofConfig()),
       CommonHttpClient.verifying(trustedCertificates).mapError(StartupFailure("HTTP client", _)),
       httpClient,
       signingKeyClient,
       introspectionClient,
       RemoteSigningKeyRepository.layer.mapError(StartupFailure("Signing keys", _)),
-      database(config.proofStore).mapError(StartupFailure("Database", _)),
+      database(serverConfig.proofStore).mapError(StartupFailure("Database", _)),
       ClientAssertionService.layer,
       IntrospectionService.layer,
       DpopNonceService.layer,
@@ -111,7 +111,7 @@ object ResourceServer {
     )
 
   private def serve(
-      config: ServerConfig,
+      serverConfig: ServerConfig,
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       onListening: Port => UIO[Unit]
   ): ZIO[RequestVerifier & Option[CommonDatabase], StartupFailure, Nothing] = ZIO.scoped {
@@ -119,25 +119,25 @@ object ResourceServer {
       database               <- ZIO.service[Option[CommonDatabase]]
       definition             <- api(database).mapError(StartupFailure("API", _))
       requestVerifier        <- ZIO.service[RequestVerifier]
-      requestLimitMiddleware <- RequestLimitMiddleware.make(config.requestLimit)
-      largeAnswerMiddleware  <- LargeAnswerMiddleware.make(config.unsentLimit)
+      requestLimitMiddleware <- RequestLimitMiddleware.make(serverConfig.requestLimit)
+      largeAnswerMiddleware  <- LargeAnswerMiddleware.make(serverConfig.unsentLimit)
       refusalLog             <- RefusalLog.make
       metadataRoutes          = MetadataRoutes(
-                         config.publicUrl,
-                         config.accessToken.issuer,
+                         serverConfig.publicUrl,
+                         serverConfig.accessToken.issuer,
                          definition.scopes
                        )
       protectedRoutes =
         definition.routes(
           AuthMiddleware(
             requestVerifier,
-            config.publicUrl,
+            serverConfig.publicUrl,
             metadataRoutes.metadataUrl,
             refusalLog
           )
         )
       never <- ReadinessDrain
-                 .serve(Duration.fromScala(config.drainTime), onListening)(draining =>
+                 .serve(Duration.fromScala(serverConfig.drainTime), onListening)(draining =>
                    HealthRoutes.routes(draining) ++ SecurityHeadersMiddleware.withSecurityHeaders(
                      RequestIdMiddleware.withRequestId(
                        // Around the limits, so that what they refuse is measured too
@@ -153,7 +153,7 @@ object ResourceServer {
                      )
                    )
                  )
-                 .provideLayer(ZLayer.succeed(settings(config)) >>> Server.live)
+                 .provideLayer(ZLayer.succeed(settings(serverConfig)) >>> Server.live)
                  .mapError(StartupFailure("Server", _))
     } yield never
   }
@@ -164,9 +164,9 @@ object ResourceServer {
   private val signingKeyClient: URLayer[CommonHttpClient & SigningKeyConfig, SigningKeyClient] =
     ZLayer {
       for {
-        httpClient <- ZIO.service[CommonHttpClient]
-        config     <- ZIO.service[SigningKeyConfig]
-      } yield SigningKeyClient(httpClient, config.uri)
+        httpClient       <- ZIO.service[CommonHttpClient]
+        signingKeyConfig <- ZIO.service[SigningKeyConfig]
+      } yield SigningKeyClient(httpClient, signingKeyConfig.uri)
     }
 
   private val introspectionClient: URLayer[
@@ -175,18 +175,18 @@ object ResourceServer {
   ] =
     ZLayer {
       for {
-        httpClient       <- ZIO.service[CommonHttpClient]
-        config           <- ZIO.service[IntrospectionConfig]
-        assertionService <- ZIO.service[ClientAssertionService]
-      } yield IntrospectionClient(httpClient, config.uri, assertionService.create)
+        httpClient          <- ZIO.service[CommonHttpClient]
+        introspectionConfig <- ZIO.service[IntrospectionConfig]
+        assertionService    <- ZIO.service[ClientAssertionService]
+      } yield IntrospectionClient(httpClient, introspectionConfig.uri, assertionService.create)
     }
 
   private def database(
-      config: ProofStoreConfig
+      proofStoreConfig: ProofStoreConfig
   ): TaskLayer[UsedProofRepository & Option[CommonDatabase]] =
-    config match {
-      case ProofStoreConfig.Postgres(database) =>
-        ZLayer.scoped(CommonDatabase.scoped(database)) >>>
+    proofStoreConfig match {
+      case ProofStoreConfig.Postgres(databaseConfig) =>
+        ZLayer.scoped(CommonDatabase.scoped(databaseConfig)) >>>
           (PostgresUsedProofRepository.layer ++
             ZLayer.fromFunction((shared: CommonDatabase) => Option(shared)))
       case ProofStoreConfig.Memory =>
@@ -196,19 +196,19 @@ object ResourceServer {
   /**
     * What was allowed on purpose, but is risky.
     */
-  private def logWarnings(config: ServerConfig): UIO[Unit] =
+  private def logWarnings(serverConfig: ServerConfig): UIO[Unit] =
     ZIO
       .logWarning("Settings that are not safe in production are allowed (ENVIRONMENT=development)")
-      .when(config.environment == Environment.Development) *>
-      (config.proofStore match {
+      .when(serverConfig.environment == Environment.Development) *>
+      (serverConfig.proofStore match {
         case ProofStoreConfig.Memory =>
           ZIO.logWarning(
             "Used proofs are kept in memory (PROOF_STORE=memory): for development only, because another server would accept them again"
           )
-        case ProofStoreConfig.Postgres(database) =>
+        case ProofStoreConfig.Postgres(databaseConfig) =>
           ZIO
             .logWarning("The connection to the database is not encrypted (DATABASE_TLS=disabled)")
-            .when(database.tls == DatabaseTls.Disabled)
+            .when(databaseConfig.tls == DatabaseTls.Disabled)
             .unit
       })
 
@@ -218,9 +218,9 @@ object ResourceServer {
       .when(SignatureProvider.native.isEmpty)
       .unit
 
-  private def settings(config: ServerConfig): Server.Config =
+  private def settings(serverConfig: ServerConfig): Server.Config =
     Server.Config.default
-      .binding(config.host, config.port)
+      .binding(serverConfig.host, serverConfig.port)
       .disableRequestStreaming(MaxBodyBytes)
       .maxHeaderSize(NettyMaxHeaderBytes)
       .idleTimeout(IdleTimeout)

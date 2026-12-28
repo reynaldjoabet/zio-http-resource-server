@@ -96,7 +96,9 @@ object JwtType extends RefinedSubtype[String, MinLength[1]] {
       * Whether both are the same type. A type without a `/` means the one that starts with
       * `application/`, and upper and lower case do not matter (RFC 7515 section 4.1.9).
       */
-    def sameAs(other: JwtType): Boolean = mediaType(jwtType).equalsIgnoreCase(mediaType(other))
+    def sameAs(otherJwtType: JwtType): Boolean =
+      mediaType(jwtType).equalsIgnoreCase(mediaType(otherJwtType))
+
   }
 
   private def mediaType(jwtType: JwtType): String =

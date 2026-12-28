@@ -37,7 +37,7 @@ final class RequestLimitMiddleware private (active: Ref[Int], limit: ConcurrentR
 
 object RequestLimitMiddleware {
 
-  def make(limit: ConcurrentRequestLimit): UIO[RequestLimitMiddleware] =
-    Ref.make(0).map(new RequestLimitMiddleware(_, limit))
+  def make(concurrentRequestLimit: ConcurrentRequestLimit): UIO[RequestLimitMiddleware] =
+    Ref.make(0).map(new RequestLimitMiddleware(_, concurrentRequestLimit))
 
 }

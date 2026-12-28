@@ -50,12 +50,12 @@ enum ApiError derives CanEqual {
 
 object ApiError {
 
-  extension (error: ApiError) {
+  extension (apiError: ApiError) {
 
     /**
       * For a refusal, as in RFC 6750 section 3.1 and RFC 9449 section 7.1.
       */
-    def status: Status = error match {
+    def status: Status = apiError match {
       case Refused(AuthError.NoCredentials)                     => Status.Unauthorized
       case Refused(AuthError.InvalidRequest)                    => Status.BadRequest
       case Refused(AuthError.InvalidToken(_))                   => Status.Unauthorized
@@ -81,14 +81,14 @@ object ApiError {
       */
     def response: Response = {
       val refusal = Response(
-        status = error.status,
-        body = Body.fromString(error.document.toJson)
+        status = apiError.status,
+        body = Body.fromString(apiError.document.toJson)
       ).addHeader(Header.ContentType(MediaType.application.json))
         .addHeader(Header.CacheControl.NoStore)
-      if (error.status.code == 503) refusal.addHeader("Retry-After", "1") else refusal
+      if (apiError.status.code == 503) refusal.addHeader("Retry-After", "1") else refusal
     }
 
-    private def document: ErrorResponse = error match {
+    private def document: ErrorResponse = apiError match {
       case Refused(refused)   => refusal(refused)
       case Busy | TookTooLong => unavailable
       case HeadersTooLarge    =>
@@ -108,27 +108,27 @@ object ApiError {
   /**
     * The `WWW-Authenticate` header of a refusal. None when new credentials would not help.
     */
-  def challenge(error: AuthError): Option[DpopChallenge] = error match {
+  def challenge(authError: AuthError): Option[DpopChallenge] = authError match {
     // Without credentials there should be no error code (RFC 6750 section 3.1)
     case AuthError.NoCredentials       => Some(DpopChallenge())
     case AuthError.InvalidRequest      => Some(DpopChallenge(error = Some(ErrorCode.InvalidRequest)))
     case AuthError.InvalidToken(_)     => Some(DpopChallenge(error = Some(ErrorCode.InvalidToken)))
     case AuthError.InvalidDpopProof(_) =>
       Some(DpopChallenge(error = Some(ErrorCode.InvalidDpopProof)))
-    case AuthError.UseDpopNonce(_)             => Some(DpopChallenge(error = Some(ErrorCode.UseDpopNonce)))
-    case AuthError.InsufficientScope(required) =>
-      Some(DpopChallenge(scope = Some(required), error = Some(ErrorCode.InsufficientScope)))
-    case AuthError.InsufficientUserAuthentication(required) =>
+    case AuthError.UseDpopNonce(_)                  => Some(DpopChallenge(error = Some(ErrorCode.UseDpopNonce)))
+    case AuthError.InsufficientScope(requiredScope) =>
+      Some(DpopChallenge(scope = Some(requiredScope), error = Some(ErrorCode.InsufficientScope)))
+    case AuthError.InsufficientUserAuthentication(authenticationRequirements) =>
       Some(
         DpopChallenge(
           error = Some(ErrorCode.InsufficientUserAuthentication),
-          login = Some(required)
+          login = Some(authenticationRequirements)
         )
       )
     case AuthError.Unavailable(_) => None
   }
 
-  private def refusal(error: AuthError): ErrorResponse = error match {
+  private def refusal(authError: AuthError): ErrorResponse = authError match {
     case AuthError.NoCredentials =>
       ErrorResponse(ErrorCode("unauthorized"), Some(ErrorDescription("An access token is needed")))
     case AuthError.InvalidRequest =>

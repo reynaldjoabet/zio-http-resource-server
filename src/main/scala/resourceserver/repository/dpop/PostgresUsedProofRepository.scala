@@ -27,11 +27,11 @@ final class PostgresUsedProofRepository private (database: CommonDatabase)
     * The database adds the remaining time to its own clock, so it does not matter how far that
     * clock is from ours.
     */
-  def useOnce(proof: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
+  def useOnce(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
     Clock.instant.flatMap { now =>
       val seconds = JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
       database
-        .connect(use(hash(proof), seconds).run() == 1)
+        .connect(use(hash(proofId), seconds).run() == 1)
         .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
         .mapError(_ => AuthError.Unavailable("used proofs"))
     }
@@ -86,7 +86,7 @@ object PostgresUsedProofRepository {
     * is open.
     */
   def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] = {
-    val repository = new PostgresUsedProofRepository(database)
+    val postgresUsedProofRepository = new PostgresUsedProofRepository(database)
     for {
       hasTable <-
         database.connect(
@@ -103,7 +103,7 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(mayUse)
-      _ <- repository.deleteExpired
+      _ <- postgresUsedProofRepository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)
@@ -112,11 +112,11 @@ object PostgresUsedProofRepository {
              .catchAllCause(cause => ZIO.logErrorCause("Expired proofs not deleted", cause))
              .schedule(Schedule.spaced(1.minute).jittered)
              .forkScoped
-    } yield repository
+    } yield postgresUsedProofRepository
   }
 
-  private def hash(proof: ProofId): Array[Byte] =
+  private def hash(proofId: ProofId): Array[Byte] =
     // The thumbprint always has 43 characters, so two proofs never give the same text
-    MessageDigest.getInstance("SHA-256").digest(s"${proof.key} ${proof.jti}".getBytes(UTF_8))
+    MessageDigest.getInstance("SHA-256").digest(s"${proofId.key} ${proofId.jti}".getBytes(UTF_8))
 
 }

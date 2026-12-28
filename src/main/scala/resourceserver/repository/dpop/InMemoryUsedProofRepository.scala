@@ -18,8 +18,8 @@ import resourceserver.model.dpop.ProofId
 final class InMemoryUsedProofRepository private (state: Ref[InMemoryUsedProofRepository.State])
     extends UsedProofRepository {
 
-  def useOnce(proof: ProofId, until: Instant): UIO[Boolean] =
-    Clock.instant.flatMap(now => state.modify(_.without(expiredBefore = now).use(proof, until)))
+  def useOnce(proofId: ProofId, until: Instant): UIO[Boolean] =
+    Clock.instant.flatMap(now => state.modify(_.without(expiredBefore = now).use(proofId, until)))
 
   private[dpop] def size: UIO[Int] = state.get.map(_.used.size)
 
@@ -43,12 +43,12 @@ object InMemoryUsedProofRepository {
       else State(used -- expired.values.flatten, byExpiry.rangeFrom(expiredBefore))
     }
 
-    def use(proof: ProofId, until: Instant): (Boolean, State) =
-      if (used.contains(proof)) (false, this)
+    def use(proofId: ProofId, until: Instant): (Boolean, State) =
+      if (used.contains(proofId)) (false, this)
       else
         (
           true,
-          State(used + proof, byExpiry.updated(until, proof :: byExpiry.getOrElse(until, Nil)))
+          State(used + proofId, byExpiry.updated(until, proofId :: byExpiry.getOrElse(until, Nil)))
         )
 
   }

@@ -71,8 +71,8 @@ object LargeAnswerMiddleware {
   def isLarge(response: Response): Boolean =
     response.body.isComplete && response.body.knownContentLength.exists(_ > PieceBytes)
 
-  def make(limit: ByteLimit): UIO[LargeAnswerMiddleware] =
-    Ref.make(0L).map(new LargeAnswerMiddleware(_, limit))
+  def make(byteLimit: ByteLimit): UIO[LargeAnswerMiddleware] =
+    Ref.make(0L).map(new LargeAnswerMiddleware(_, byteLimit))
 
   private def pieces(body: Body, bytes: Chunk[Byte]): Body = {
     val stream = ZStream.unfoldChunk(0)(sent =>

@@ -50,7 +50,7 @@ The application is one object:
 object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identity) {
 
   def api(
-      config: ServerConfig,
+      serverConfig: ServerConfig,
       database: Option[CommonDatabase]
   ): ZIO[Scope, Throwable, ApiDefinition] =
     ZIO.succeed(ApiDefinition(List(ScopeToken("accounts:read")), auth => AccountRoutes(auth).routes))

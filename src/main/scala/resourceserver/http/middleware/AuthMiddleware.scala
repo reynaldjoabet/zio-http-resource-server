@@ -100,14 +100,14 @@ final class AuthMiddleware(
   ): Handler[AccessTokenClaims, Response, Request, Response] =
     Handler.scoped[AccessTokenClaims](
       Handler.fromFunctionZIO[Request](request =>
-        ZIO.serviceWithZIO[AccessTokenClaims](claims =>
+        ZIO.serviceWithZIO[AccessTokenClaims](accessTokenClaims =>
           handler(request).onExit(exit =>
             ZIO.logInfo("Request answered") @@ LogContext.details(
               "method" -> request.method.name,
               "route"  -> route,
               "status" -> status(exit)
             )
-          ) @@ LogContext.details(RefusalLog.senderOf(claims)*)
+          ) @@ LogContext.details(RefusalLog.senderOf(accessTokenClaims)*)
         )
       )
     )
@@ -150,16 +150,16 @@ final class AuthMiddleware(
       required: AccessRequirement
   ): IO[RefusedRequest, VerifiedRequest] =
     for {
-      received <- ZIO
-                    .fromEither(readRequest(request))
-                    .orElseFail(RefusedRequest(AuthError.InvalidRequest, None))
-      found <- requestVerifier.verify(
-                 headerValues(request, "Authorization"),
-                 headerValues(request, "DPoP"),
-                 received,
-                 required
-               )
-    } yield found
+      receivedRequest <- ZIO
+                           .fromEither(readRequest(request))
+                           .orElseFail(RefusedRequest(AuthError.InvalidRequest, None))
+      foundVerifiedRequest <- requestVerifier.verify(
+                                headerValues(request, "Authorization"),
+                                headerValues(request, "DPoP"),
+                                receivedRequest,
+                                required
+                              )
+    } yield foundVerifiedRequest
 
   /**
     * The value of every header with this name.
@@ -176,24 +176,24 @@ final class AuthMiddleware(
   private def refuse(
       request: Request,
       route: String,
-      refused: RefusedRequest
+      refusedRequest: RefusedRequest
   ): IO[Response, Nothing] = {
-    val error = refused.error
-    val nonce = error match {
+    val authError = refusedRequest.error
+    val nonce     = authError match {
       case AuthError.UseDpopNonce(freshNonce) => Some(freshNonce)
       case _                                  => None
     }
-    val response = ApiError.Refused(error).response
+    val response = ApiError.Refused(authError).response
     val answer   = ApiError
-      .challenge(error)
+      .challenge(authError)
       .fold(response)(challenge =>
         response.addHeader(
           "WWW-Authenticate",
           challenge.copy(resourceMetadata = Some(metadataUrl)).render
         )
       )
-    refusalLog.write(request.method.name, route, refused) *> RefusalCounter.count(
-      ApiError.Refused(error)
+    refusalLog.write(request.method.name, route, refusedRequest) *> RefusalCounter.count(
+      ApiError.Refused(authError)
     ) *>
       ZIO.fail(withNonce(answer, nonce))
   }

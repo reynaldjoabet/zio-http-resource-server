@@ -53,7 +53,7 @@ object AuthScheme extends RefinedSubtype[String, HttpToken] {
       * Whether both are the same scheme. Upper and lower case do not matter (RFC 9110 section
       * 11.1).
       */
-    def sameAs(other: AuthScheme): Boolean = scheme.equalsIgnoreCase(other)
+    def sameAs(otherAuthScheme: AuthScheme): Boolean = scheme.equalsIgnoreCase(otherAuthScheme)
   }
 
 }

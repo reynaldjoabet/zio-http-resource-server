@@ -9,8 +9,8 @@ import java.nio.charset.StandardCharsets.UTF_8
   */
 final class FormParameters private (entries: List[(String, String)]) {
 
-  def ++(others: FormParameters): FormParameters =
-    new FormParameters(entries ++ others.toList)
+  def ++(otherFormParameters: FormParameters): FormParameters =
+    new FormParameters(entries ++ otherFormParameters.toList)
 
   private def toList: List[(String, String)] = entries
 

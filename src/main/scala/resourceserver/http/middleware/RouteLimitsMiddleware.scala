@@ -61,8 +61,8 @@ object RouteLimitsMiddleware {
     )
   }
 
-  private def refuse(error: ApiError): UIO[Response] =
-    RefusalCounter.count(error).as(error.response)
+  private def refuse(apiError: ApiError): UIO[Response] =
+    RefusalCounter.count(apiError).as(apiError.response)
 
   private def headerBytes(request: Request): Int =
     request.headers.iterator

@@ -16,17 +16,17 @@ object RefusalCounter {
   private val refusals =
     Metric.counter("requests_refused_total", "Requests that were not answered, by the reason")
 
-  def count(error: ApiError): UIO[Unit] = {
-    val (name, problem) = labels(error)
+  def count(apiError: ApiError): UIO[Unit] = {
+    val (name, problem) = labels(apiError)
     refusals.tagged("error", name).tagged("problem", problem).increment
   }
 
   /**
     * The error, and what exactly is wrong if there is more to say.
     */
-  private[error] def labels(error: ApiError): (String, String) = error match {
-    case ApiError.Refused(refused) =>
-      val problem = refused match {
+  private[error] def labels(apiError: ApiError): (String, String) = apiError match {
+    case ApiError.Refused(refusedAuthError) =>
+      val problem = refusedAuthError match {
         // Only the name of the case. InvalidClaims has a text as well
         case AuthError.InvalidToken(tokenError)     => tokenError.productPrefix
         case AuthError.InvalidDpopProof(proofError) => proofError.productPrefix
@@ -35,7 +35,7 @@ object RefusalCounter {
             AuthError.InsufficientScope(_) | AuthError.InsufficientUserAuthentication(_) =>
           ""
       }
-      (refused.productPrefix, problem)
+      (refusedAuthError.productPrefix, problem)
     case other => (other.productPrefix, "")
   }
 

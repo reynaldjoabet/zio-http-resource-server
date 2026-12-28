@@ -17,13 +17,15 @@ final case class Scope private (tokens: Set[ScopeToken]) derives CanEqual {
     * Whether this scope has every token of the other one, for example of the scope that an API
     * needs.
     */
-  def includes(other: Scope): Boolean = other.tokens.subsetOf(tokens)
+  def includes(otherScope: Scope): Boolean = otherScope.tokens.subsetOf(tokens)
 
 }
 
 object Scope {
 
-  def apply(first: ScopeToken, others: ScopeToken*): Scope = new Scope(others.toSet + first)
+  def apply(firstScopeToken: ScopeToken, otherScopeTokens: ScopeToken*): Scope = new Scope(
+    otherScopeTokens.toSet + firstScopeToken
+  )
 
   /**
     * Reads tokens separated by single spaces. The empty text, and a space at either end or doubled,
@@ -34,9 +36,9 @@ object Scope {
       .split(" ", -1)
       .foldLeft[Either[String, Set[ScopeToken]]](Right(Set.empty)) { (tokens, text) =>
         for {
-          found <- tokens
-          token <- ScopeToken.either(text)
-        } yield found + token
+          foundScopeTokens <- tokens
+          token            <- ScopeToken.either(text)
+        } yield foundScopeTokens + token
       }
       .map(new Scope(_))
 

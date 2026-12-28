@@ -30,21 +30,24 @@ final class IntrospectionClient(
     * Asked once and not again, also after "too many requests": a client is waiting, and it can
     * repeat its own request.
     */
-  def ask(token: AccessToken): IO[Failure, IntrospectionResponse] =
+  def ask(accessToken: AccessToken): IO[Failure, IntrospectionResponse] =
     CommonCallTimer.timed(CommonCallTimer.Dependency.Introspection)(for {
       clientAuthentication <- authenticate
-      parameters            = IntrospectionRequest(token, TokenTypeHint.AccessToken).parameters ++
+      parameters            = IntrospectionRequest(accessToken, TokenTypeHint.AccessToken).parameters ++
                      clientAuthentication.parameters
-      answer <- httpClient.postForm(uri, parameters.render).mapError(Failure.Unreachable(_))
-      found  <- answer.status match {
-                 case 200 =>
-                   ZIO
-                     .fromEither(JsonReader.read[IntrospectionResponse](answer.body.toArray))
-                     .mapError(Failure.Malformed(_))
-                 case 429    => ZIO.fail(Failure.TooManyRequests)
-                 case status => ZIO.fail(Failure.Refused(status))
-               }
-    } yield found)
+      answer                     <- httpClient.postForm(uri, parameters.render).mapError(Failure.Unreachable(_))
+      foundIntrospectionResponse <- answer.status match {
+                                      case 200 =>
+                                        ZIO
+                                          .fromEither(
+                                            JsonReader
+                                              .read[IntrospectionResponse](answer.body.toArray)
+                                          )
+                                          .mapError(Failure.Malformed(_))
+                                      case 429    => ZIO.fail(Failure.TooManyRequests)
+                                      case status => ZIO.fail(Failure.Refused(status))
+                                    }
+    } yield foundIntrospectionResponse)
 
 }
 

@@ -21,17 +21,17 @@ final class RefusalLog private (
     undecided: CommonLogLimiter
 ) {
 
-  def write(method: String, route: String, refused: RefusedRequest): UIO[Unit] = {
-    val line = refused.error match {
+  def write(method: String, route: String, refusedRequest: RefusedRequest): UIO[Unit] = {
+    val line = refusedRequest.error match {
       // Part of the normal start of a client
       case AuthError.UseDpopNonce(_)                   => ZIO.logDebug("Nonce sent")
-      case AuthError.InvalidToken(error)               => refusal(refused, error.toString)
-      case AuthError.InvalidDpopProof(error)           => refusal(refused, error.toString)
-      case AuthError.NoCredentials                     => refusal(refused, "NoCredentials")
-      case AuthError.InvalidRequest                    => refusal(refused, "InvalidRequest")
-      case AuthError.InsufficientScope(_)              => refusal(refused, "InsufficientScope")
+      case AuthError.InvalidToken(error)               => refusal(refusedRequest, error.toString)
+      case AuthError.InvalidDpopProof(error)           => refusal(refusedRequest, error.toString)
+      case AuthError.NoCredentials                     => refusal(refusedRequest, "NoCredentials")
+      case AuthError.InvalidRequest                    => refusal(refusedRequest, "InvalidRequest")
+      case AuthError.InsufficientScope(_)              => refusal(refusedRequest, "InsufficientScope")
       case AuthError.InsufficientUserAuthentication(_) =>
-        refusal(refused, "InsufficientUserAuthentication")
+        refusal(refusedRequest, "InsufficientUserAuthentication")
       case AuthError.Unavailable(dependency) =>
         undecided.limit(
           ZIO.logError("Request not decided") @@ LogContext.details("dependency" -> dependency)
@@ -39,13 +39,13 @@ final class RefusalLog private (
     }
     line @@ LogContext.details(
       ("method"   -> method) :: ("route" -> route) ::
-        ("status" -> ApiError.Refused(refused.error).status.code) ::
-        refused.token.toList.flatMap(RefusalLog.senderOf)*
+        ("status" -> ApiError.Refused(refusedRequest.error).status.code) ::
+        refusedRequest.token.toList.flatMap(RefusalLog.senderOf)*
     )
   }
 
-  private def refusal(refused: RefusedRequest, problem: String): UIO[Unit] =
-    (if (refused.token.isDefined) withToken else withoutToken)
+  private def refusal(refusedRequest: RefusedRequest, problem: String): UIO[Unit] =
+    (if (refusedRequest.token.isDefined) withToken else withoutToken)
       .limit(ZIO.logInfo("Request refused") @@ LogContext.details("problem" -> problem))
 
 }
@@ -64,7 +64,11 @@ object RefusalLog {
   /**
     * Which user, app and token a line is about. The `jti` only names the token: nobody can use it.
     */
-  def senderOf(token: AccessTokenClaims): List[(String, Any)] =
-    List("subject" -> token.sub, "clientId" -> token.clientId, "tokenId" -> token.jti)
+  def senderOf(accessTokenClaims: AccessTokenClaims): List[(String, Any)] =
+    List(
+      "subject"  -> accessTokenClaims.sub,
+      "clientId" -> accessTokenClaims.clientId,
+      "tokenId"  -> accessTokenClaims.jti
+    )
 
 }

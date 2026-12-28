@@ -123,19 +123,19 @@ object CommonDatabase {
     * Connects at once, so that a server does not start without its database. One that cannot be
     * reached yet is tried again for up to 2 minutes; a wrong password is not.
     */
-  def scoped(config: DatabaseConfig): ZIO[Scope, Throwable, CommonDatabase] =
+  def scoped(databaseConfig: DatabaseConfig): ZIO[Scope, Throwable, CommonDatabase] =
     for {
       dataSource <- ZIO.fromAutoCloseable(
                       ZIO
-                        .attemptBlocking(HikariDataSource(settings(config)))
+                        .attemptBlocking(HikariDataSource(settings(databaseConfig)))
                         .retry(CommonRetry.untilUp.whileInput[Throwable](isUnreachable))
                     )
       _ <- measureConnections(dataSource)
              .schedule(Schedule.spaced(MeasureEvery))
              .forkScoped
-      _          <- maxConnections.set(config.poolSize.toDouble)
+      _          <- maxConnections.set(databaseConfig.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
-      permits    <- Semaphore.make(config.poolSize.toLong)
+      permits    <- Semaphore.make(databaseConfig.poolSize.toLong)
     } yield new CommonDatabase(transactor.get, permits)
 
   private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
@@ -144,13 +144,15 @@ object CommonDatabase {
       activeConnections.set(pool.getActiveConnections.toDouble)
     )
 
-  private def settings(config: DatabaseConfig): HikariConfig = {
+  private def settings(databaseConfig: DatabaseConfig): HikariConfig = {
     val hikari = HikariConfig()
     hikari.setPoolName("database")
-    hikari.setJdbcUrl(s"jdbc:postgresql://${config.host}:${config.port}/${config.name}")
-    hikari.setUsername(config.user)
-    hikari.setPassword(config.password.stringValue)
-    hikari.setMaximumPoolSize(config.poolSize)
+    hikari.setJdbcUrl(
+      s"jdbc:postgresql://${databaseConfig.host}:${databaseConfig.port}/${databaseConfig.name}"
+    )
+    hikari.setUsername(databaseConfig.user)
+    hikari.setPassword(databaseConfig.password.stringValue)
+    hikari.setMaximumPoolSize(databaseConfig.poolSize)
     hikari.setConnectionTimeout(5000L)
     hikari.addDataSourceProperty("ApplicationName", "zio-http-resource-server")
     // For a network that goes silent, when statement_timeout cannot be heard either
@@ -160,7 +162,7 @@ object CommonDatabase {
       s"-c statement_timeout=${CallTimeout.toMillis} -c lock_timeout=${CallTimeout.toMillis} " +
         "-c idle_in_transaction_session_timeout=10000"
     )
-    config.tls match {
+    databaseConfig.tls match {
       case DatabaseTls.Verified =>
         hikari.addDataSourceProperty("sslmode", "verify-full")
         // The certificates that the JVM trusts, and not a file in the home directory

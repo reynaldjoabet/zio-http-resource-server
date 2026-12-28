@@ -14,7 +14,7 @@ import zio.http.{Response, Routes}
   */
 final class ApiRoutes private (val routes: Routes[Any, Response]) {
 
-  def ++(other: ApiRoutes): ApiRoutes = new ApiRoutes(routes ++ other.routes)
+  def ++(otherApiRoutes: ApiRoutes): ApiRoutes = new ApiRoutes(routes ++ otherApiRoutes.routes)
 
   /**
     * For what holds for every route, such as a time limit. It must not add routes of a feature.

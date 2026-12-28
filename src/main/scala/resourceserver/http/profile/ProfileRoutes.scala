@@ -18,10 +18,14 @@ final class ProfileRoutes(authMiddleware: AuthMiddleware) {
   val routes: ApiRoutes = authMiddleware.protect(ProfileRoutes.ReadScope)(
     Routes(
       Method.GET / "me" -> handler { (_: Request) =>
-        zio.ZIO.serviceWith[AccessTokenClaims](claims =>
+        zio.ZIO.serviceWith[AccessTokenClaims](accessTokenClaims =>
           Response(
             body = Body.fromString(
-              Profile(claims.sub, claims.clientId, claims.scope).toJson
+              Profile(
+                accessTokenClaims.sub,
+                accessTokenClaims.clientId,
+                accessTokenClaims.scope
+              ).toJson
             )
           ).addHeader(Header.ContentType(MediaType.application.json))
         )

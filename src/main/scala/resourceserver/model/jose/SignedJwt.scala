@@ -35,10 +35,10 @@ final class SignedJwt private (jws: JWSObject) {
     */
   val embeddedKey: Option[JWK] = Option(header.getJWK)
 
-  def hasType(expected: JwtType): Boolean =
+  def hasType(expectedJwtType: JwtType): Boolean =
     Option(header.getType)
       .flatMap(found => JwtType.option(found.getType))
-      .exists(_.sameAs(expected))
+      .exists(_.sameAs(expectedJwtType))
 
   def claims[A: JsonDecoder]: Either[String, A] = JsonReader.read[A](jws.getPayload.toBytes)
 
