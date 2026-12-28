@@ -1,0 +1,85 @@
+package resourceserver.http.middleware
+
+import zio.*
+import zio.http.{Body, Handler, Request, Response}
+import zio.stream.ZStream
+
+import resourceserver.http.error.{ApiError, RefusalCounter}
+import resourceserver.http.ApiRoutes
+import resourceserver.model.ByteLimit
+
+/**
+  * Sends large answers in small pieces, each after the client has taken the one before, and limits
+  * how many bytes of them wait at the same moment.
+  *
+  * zio-http (3.12.1) gives the network a finished answer as a whole, which copies it outside the
+  * heap until the client has read it. Without this, a few clients that ask for large answers and
+  * never read them take all the memory of the server.
+  *
+  * While an answer is sent, zio-http reads nothing from the client. So the idle timeout of the
+  * server ends every answer that takes longer than it, also when the client goes on sending.
+  *
+  * @param waiting
+  *   bytes of large answers that are not sent yet
+  */
+final class LargeAnswerMiddleware private (waiting: Ref[Long], limit: ByteLimit) {
+
+  import LargeAnswerMiddleware.*
+
+  def limitUnsent(routes: ApiRoutes): ApiRoutes =
+    routes.transform(
+      _.transform(handler =>
+        Handler.scoped(
+          Handler.fromFunctionZIO[Request](request => handler(request).foldZIO(inPieces, inPieces))
+        )
+      )
+    )
+
+  /**
+    * The scope of a request ends when its answer is sent, or cannot be sent any more. An answer
+    * without a place is refused, and its body is let go.
+    */
+  private def inPieces(response: Response): URIO[Scope, Response] =
+    if (!isLarge(response)) ZIO.succeed(response)
+    else
+      response.body.asChunk.orDie.flatMap { bytes =>
+        ZIO
+          .acquireRelease(enter(bytes.size))(entered =>
+            waiting.update(_ - bytes.size).when(entered)
+          )
+          .flatMap { entered =>
+            if (entered) ZIO.succeed(response.copy(body = pieces(response.body, bytes)))
+            else RefusalCounter.count(ApiError.Busy).as(ApiError.Busy.response)
+          }
+      }
+
+  private def enter(bytes: Int): UIO[Boolean] = waiting.modify(before =>
+    if (before + bytes <= limit) (true, before + bytes) else (false, before)
+  )
+
+}
+
+object LargeAnswerMiddleware {
+
+  // What waits outside the heap for each client. A smaller answer is sent at once and not counted
+  private val PieceBytes = 64 * 1024
+
+  /**
+    * Whether an answer is sent in pieces, so that sending it can take a while. An application can
+    * keep the place of a user until then, with a finalizer in the scope of the request.
+    */
+  def isLarge(response: Response): Boolean =
+    response.body.isComplete && response.body.knownContentLength.exists(_ > PieceBytes)
+
+  def make(limit: ByteLimit): UIO[LargeAnswerMiddleware] =
+    Ref.make(0L).map(new LargeAnswerMiddleware(_, limit))
+
+  private def pieces(body: Body, bytes: Chunk[Byte]): Body = {
+    val stream = ZStream.unfoldChunk(0)(sent =>
+      Option.when(sent < bytes.size)((bytes.slice(sent, sent + PieceBytes), sent + PieceBytes))
+    )
+    val sent = Body.fromStream(stream, bytes.size.toLong)
+    body.contentType.fold(sent)(sent.contentType)
+  }
+
+}

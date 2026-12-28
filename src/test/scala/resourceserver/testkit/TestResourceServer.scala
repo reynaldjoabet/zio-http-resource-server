@@ -17,6 +17,7 @@ import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
 import resourceserver.infra.CommonDatabase
 import resourceserver.model.{
+  ByteLimit,
   ClientId,
   Environment,
   HostName,
@@ -168,6 +169,7 @@ object TestResourceServer {
                  Port(0),
                  PublicUrl("https://api.example/v1"),
                  requestLimit,
+                 ByteLimit(64 * 1024 * 1024),
                  PositiveDuration(0, SECONDS),
                  MetricsConfig(HostName("127.0.0.1"), Port(0)),
                  AccessTokenConfig(

@@ -66,6 +66,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
           "SHUTDOWN_DRAIN_SECONDS"      -> "0",
           "INTROSPECTION_CACHE_SECONDS" -> "0",
           "MAX_CONCURRENT_REQUESTS"     -> "5",
+          "MAX_UNSENT_BYTES"            -> "6",
           "CLIENT_PRIVATE_KEY"          -> serverRsaKey.toJSONString,
           "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
           "DATABASE_TLS"                -> "disabled"
@@ -78,6 +79,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
           config.drainTime.toSeconds == 0L,
           config.introspection.cacheTime.toSeconds == 0L,
           config.requestLimit == 5,
+          config.unsentLimit == 6,
           config.dpopNonce.previousKey.isDefined
         )
       )
@@ -113,6 +115,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
         // The default of PORT
         "METRICS_PORT"                -> "8080",
         "MAX_CONCURRENT_REQUESTS"     -> "-1",
+        "MAX_UNSENT_BYTES"            -> "64MB",
         "SHUTDOWN_DRAIN_SECONDS"      -> "5s",
         "INTROSPECTION_CACHE_SECONDS" -> "3600",
         "PROOF_STORE"                 -> "Memory",

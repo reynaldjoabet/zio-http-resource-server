@@ -30,7 +30,7 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0-SNAPSHOT" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.1-SNAPSHOT" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs, except the native crypto library, whose jar is a different one for each
@@ -260,6 +260,7 @@ mistake by name, and stops with status 1.
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where the server listens |
 | `METRICS_HOST`, `METRICS_PORT` | `0.0.0.0`, `9464` | Where Prometheus reads the metrics. The port must differ from `PORT` |
 | `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Not measured |
+| `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
 | `ENVIRONMENT` | `production` | `development` allows `PROOF_STORE=memory` |
 | `PROOF_STORE` | `postgres` | `memory` needs no database, but is only safe with a single server that never restarts |

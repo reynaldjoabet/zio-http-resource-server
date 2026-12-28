@@ -8,11 +8,22 @@ import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
 import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.AccessTokenConfig
-import resourceserver.model.{Environment, HostName, Port, PositiveDuration, PublicUrl, RequestLimit}
+import resourceserver.model.{
+  ByteLimit,
+  Environment,
+  HostName,
+  Port,
+  PositiveDuration,
+  PublicUrl,
+  RequestLimit
+}
 
 /**
   * @param requestLimit
   *   how many requests are worked on at the same moment. A starting value and not measured
+  * @param unsentLimit
+  *   how much of large answers can wait in memory for slow clients, all together. A larger answer
+  *   is never sent
   * @param drainTime
   *   how long the server still answers after it says that it is not ready
   */
@@ -21,6 +32,7 @@ final case class ServerConfig(
     port: Port,
     publicUrl: PublicUrl,
     requestLimit: RequestLimit,
+    unsentLimit: ByteLimit,
     drainTime: PositiveDuration,
     metrics: MetricsConfig,
     accessToken: AccessTokenConfig,
@@ -77,6 +89,9 @@ object ServerConfig {
       SettingReader
         .number("MAX_CONCURRENT_REQUESTS")(RequestLimit.either)
         .withDefault(RequestLimit(200)) ++
+      SettingReader
+        .number("MAX_UNSENT_BYTES")(ByteLimit.either)
+        .withDefault(ByteLimit(64 * 1024 * 1024)) ++
       ShutdownLimit.drain ++
       MetricsConfig.config ++
       AccessTokenConfig.config ++
@@ -95,6 +110,7 @@ object ServerConfig {
               port,
               url,
               limit,
+              unsent,
               drain,
               metrics,
               token,
@@ -108,6 +124,7 @@ object ServerConfig {
             port,
             url,
             limit,
+            unsent,
             drain,
             metrics,
             token,

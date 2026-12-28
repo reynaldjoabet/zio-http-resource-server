@@ -16,6 +16,7 @@ import resourceserver.http.metadata.MetadataRoutes
 import resourceserver.http.metrics.MetricsServer
 import resourceserver.http.middleware.{
   AuthMiddleware,
+  LargeAnswerMiddleware,
   RequestIdMiddleware,
   RequestLimitMiddleware,
   RequestMetricsMiddleware,
@@ -118,6 +119,7 @@ object ResourceServer {
       definition             <- api(database).mapError(StartupFailure("API", _))
       requestVerifier        <- ZIO.service[RequestVerifier]
       requestLimitMiddleware <- RequestLimitMiddleware.make(config.requestLimit)
+      largeAnswerMiddleware  <- LargeAnswerMiddleware.make(config.unsentLimit)
       metadataRoutes          = MetadataRoutes(
                          config.publicUrl,
                          config.accessToken.issuer,
@@ -133,10 +135,12 @@ object ResourceServer {
                      RequestIdMiddleware.withRequestId(
                        // Around the limits, so that what they refuse is measured too
                        RequestMetricsMiddleware.withMetrics(
-                         RouteLimitsMiddleware.withLimits(
-                           protectedRoutes,
-                           requestLimitMiddleware,
-                           cheapRoutes = metadataRoutes.routes
+                         largeAnswerMiddleware.limitUnsent(
+                           RouteLimitsMiddleware.withLimits(
+                             protectedRoutes,
+                             requestLimitMiddleware,
+                             cheapRoutes = metadataRoutes.routes
+                           )
                          )
                        )
                      )

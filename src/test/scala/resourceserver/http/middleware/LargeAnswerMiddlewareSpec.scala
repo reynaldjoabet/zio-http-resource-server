@@ -1,0 +1,119 @@
+package resourceserver.http.middleware
+
+import java.net.{InetSocketAddress, Socket}
+import java.nio.charset.StandardCharsets.US_ASCII
+
+import zio.*
+import zio.http.{handler, Body, Method, Response, Routes, Server, Status}
+import zio.test.*
+
+import resourceserver.http.ApiRoutes
+import resourceserver.model.{ByteLimit, Port}
+import resourceserver.testkit.TestHttpClient
+
+/**
+  * With a real server and real connections, because what counts is when the network has taken an
+  * answer.
+  */
+object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
+
+  // Far more than the buffers of the two sockets hold
+  private val Large = 20_000_000
+  private val text  = "0123456789" * (Large / 10)
+
+  /**
+    * A server that keeps one large answer at most. It closes a connection from which it reads
+    * nothing for this long.
+    */
+  private def server(idle: Duration): RIO[Scope, Port] =
+    for {
+      middleware <- LargeAnswerMiddleware.make(ByteLimit(30_000_000))
+      routes      = middleware
+                 .limitUnsent(
+                   ApiRoutes.public(
+                     Routes(
+                       Method.GET / "large"  -> handler(Response.text(text)),
+                       Method.GET / "failed" -> handler(
+                         ZIO.fail(Response(Status.Conflict, body = Body.fromString(text)))
+                       ),
+                       Method.GET / "small" -> handler(Response.text("small"))
+                     )
+                   )
+                 )
+                 .routes
+      running <-
+        (ZLayer.succeed(Server.Config.default.port(0).idleTimeout(idle)) >>> Server.live).build
+      port <- running.get[Server].install(routes) *> running.get[Server].port.map(Port.assume(_))
+    } yield port
+
+  /**
+    * A client that asks and reads only the first line of the answer.
+    */
+  private def stalled(port: Port, path: String): RIO[Scope, (Socket, String)] =
+    ZIO
+      .fromAutoCloseable(ZIO.attemptBlocking {
+        val socket = Socket()
+        socket.setReceiveBufferSize(4096)
+        socket.connect(InetSocketAddress("127.0.0.1", port), 5000)
+        socket
+      })
+      .flatMap(socket =>
+        ZIO.attemptBlocking {
+          send(socket, s"GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n")
+          val in = Option(socket.getInputStream).get
+          socket -> Iterator.continually(in.read()).takeWhile(_ != '\r').map(_.toChar).mkString
+        }
+      )
+
+  private def send(socket: Socket, text: String): Unit =
+    Option(socket.getOutputStream).foreach(_.write(text.getBytes(US_ASCII)))
+
+  private def get(port: Port, path: String) = TestHttpClient.send(port, path, Nil)
+
+  def spec = suite("LargeAnswerMiddleware")(
+    test("sends a large answer whole, one after the other") {
+      for {
+        port <- server(30.seconds)
+        all  <- ZIO.foreach(1 to 3)(_ => get(port, "/large"))
+      } yield assertTrue(
+        all.forall(_.status == 200),
+        all.forall(_.headers.get("content-length").contains(Large.toString)),
+        all.forall(_.headers.get("content-type").exists(_.startsWith("text/plain")))
+      ) && assertTrue(all.forall(_.body == text))
+    },
+    test("refuses a large answer while another client does not read its own, and small ones not") {
+      for {
+        port       <- server(30.seconds)
+        hangUp     <- Scope.make
+        (_, first) <- hangUp.extend(stalled(port, "/large"))
+        refused    <- get(port, "/large")
+        failed     <- get(port, "/failed")
+        small      <- get(port, "/small")
+        _          <- hangUp.close(Exit.unit)
+        // The server hears of it a moment later
+        after <- get(port, "/large").repeatUntil(_.status == 200)
+      } yield assertTrue(
+        first.contains("200"),
+        refused.status == 503,
+        refused.headers.get("retry-after").contains("1"),
+        failed.status == 503,
+        small.status == 200,
+        after.body.length == Large
+      )
+    },
+    test("ends an answer that nobody reads, also when the client goes on sending") {
+      for {
+        port        <- server(1.second)
+        (socket, _) <- stalled(port, "/large")
+        _           <- ZIO
+               .attemptBlocking(send(socket, "GET /small HTTP/1.1\r\nX: y"))
+               .ignore
+               .repeat(Schedule.spaced(100.millis))
+               .forkScoped
+        refused <- get(port, "/large")
+        after   <- get(port, "/large").repeatUntil(_.status == 200)
+      } yield assertTrue(refused.status == 503, after.body.length == Large)
+    }
+  ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
+
+}
