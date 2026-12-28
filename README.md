@@ -73,9 +73,8 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   server.
 - **Calls to other systems:** `CommonHttpClient` has `get`, `post`, `postForm`, `put` and `delete`, with a limit for the
   time and for the size of the answer. Build its client with `CommonHttpClient.verifying`, which checks certificates.
-  When somebody else can choose the address, such as a user, pass `outgoingAddresses = OutgoingAddresses.PublicOnly`:
-  otherwise they can make the server call itself or others inside its network. `post` is never sent twice; use `put` and
-  `delete` only where doing it twice has the same result.
+  It calls any address that it is given, also inside your network, so check one that a user can choose. `post` is
+  never sent twice; use `put` and `delete` only where doing it twice has the same result.
 - **Migration:** copy `V1__used_proofs.sql` into the migrations of the application, and give its database user the
   rights in `src/main/resources/db/migration/afterMigrate.sql`.
 

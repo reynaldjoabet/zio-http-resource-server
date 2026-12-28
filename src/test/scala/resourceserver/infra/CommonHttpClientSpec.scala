@@ -94,27 +94,6 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
         negative <- wait("-1")
       } yield assertTrue(seconds.contains(30.seconds), date.isEmpty, negative.isEmpty)
     },
-    test("does not connect to an address inside our network when somebody else chose it") {
-      val count = AtomicInteger()
-      for {
-        testHttpsServer <- TestHttpsServer.start() { _ =>
-                             val _ = count.incrementAndGet()
-                             Some(Answer(200, "{}"))
-                           }
-        clients <- ZIO.foreach(
-                     List(OutgoingAddresses.PublicOnly, OutgoingAddresses.PrivateNetworksAllowed)
-                   )(rule => CommonHttpClient.verifying(testHttpsServer.trust, rule).build)
-        found <-
-          ZIO.foreach(
-            clients.flatMap(client =>
-              List("localhost", "127.0.0.1").map(host =>
-                CommonHttpClient(client.get[Client], PositiveDuration(2, SECONDS), ByteLimit(1000))
-                  .get(HttpsUrl.assume(s"https://$host:${testHttpsServer.port}/a"))
-              )
-            )
-          )(_.either)
-      } yield assertTrue(found.size == 4, found.forall(isNoAnswer), count.get == 0)
-    },
     test("refuses a server whose certificate is not trusted") {
       for {
         testHttpsServer <- TestHttpsServer.start()(_ => Some(Answer(200, "{}")))

@@ -170,13 +170,9 @@ object CommonHttpClient {
     * @param trustedCertificates
     *   the certificates to trust: those of the JVM, or `FromCertFile` for a private authority.
     *   Never `ClientSSLConfig.Default`, which trusts all
-    * @param outgoingAddresses
-    *   `PublicOnly` or `PrivateNetworksAllowed` for a client whose addresses somebody else can
-    *   choose, such as a user. Without a check for the addresses in our own configuration
     */
   def verifying(
-      trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore,
-      outgoingAddresses: OutgoingAddresses = OutgoingAddresses.Unrestricted
+      trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore
   ): TaskLayer[Client] =
     (ZLayer.succeed(
       Client.Config.default
@@ -185,6 +181,6 @@ object CommonHttpClient {
         .copy(connectionPool = ConnectionPoolConfig.Dynamic(1, 64, 30.seconds))
         .connectionTimeout(5.seconds)
     ) ++ ZLayer.succeed(NettyConfig.defaultWithFastShutdown) ++
-      OutgoingAddressResolver.layer(outgoingAddresses)) >>> Client.live
+      DnsResolver.default) >>> Client.live
 
 }
