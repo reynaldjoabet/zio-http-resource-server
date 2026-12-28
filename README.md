@@ -33,15 +33,16 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.4-SNAPSHOT" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs, except the native crypto library, whose jar is a different one for each
   platform. Copy `nativeCrypto` from `project/Dependencies.scala`: without it the server does not work.
 - `test->test` adds the test kit: `resourceserver.testkit.TestResourceServer` starts the whole server with the API
   of the application. It reads `src/main/resources/db/migration` of the application: the migrations and `afterMigrate.sql`.
-- After every change here, above all after a security fix, raise `version`, publish again, and use the new version
-  in the application.
+- After every change here, publish again. The version stays the same, and the application finds the new code.
+- After a change to the libraries it uses, stop sbt in the application (`sbt --client shutdown`) and delete its `target`
+  and `project/target` too. sbt remembers the old list of libraries for a version, also after `clean`.
 - Other computers cannot find it, GitHub included, until it is published somewhere that they can reach.
 
 The application is one object:
