@@ -33,7 +33,7 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.3-SNAPSHOT" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.4-SNAPSHOT" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs, except the native crypto library, whose jar is a different one for each
@@ -60,6 +60,9 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
 
 - **Routes:** `ApiDefinition` has the routes and every scope that they need, which clients read in the
   metadata. `/me` is only there with `ProfileRoutes.api`.
+- **Large bodies:** a body can have at most 64 KB. For a route that takes files, give `ApiDefinition` a
+  `LargeBodies(limit, isTakenBy)` as its third argument. Everything else keeps the usual limit. A file is in memory as
+  a whole, so limit how many can come at once.
 - **Database:** `database` is the pool that the used proofs share, with a limit of 2 seconds for each call.
   It is `None` with `PROOF_STORE=memory`. `requireTables` stops the start when a migration is missing.
 - **Before the database opens:** override `beforeStart`, which runs before the server looks for its tables.
@@ -68,6 +71,11 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   mistakes are then reported at once.
 - **Errors:** `ApiError.Invalid`, `Forbidden`, `Missing` and `Conflict` have the same JSON as the errors of the
   server.
+- **Calls to other systems:** `CommonHttpClient` has `get`, `post`, `postForm`, `put` and `delete`, with a limit for the
+  time and for the size of the answer. Build its client with `CommonHttpClient.verifying`, which checks certificates.
+  When somebody else can choose the address, such as a user, pass `outgoingAddresses = OutgoingAddresses.PublicOnly`:
+  otherwise they can make the server call itself or others inside its network. `post` is never sent twice; use `put` and
+  `delete` only where doing it twice has the same result.
 - **Migration:** copy `V1__used_proofs.sql` into the migrations of the application, and give its database user the
   rights in `src/main/resources/db/migration/afterMigrate.sql`.
 
