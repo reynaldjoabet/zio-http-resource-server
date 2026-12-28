@@ -33,13 +33,13 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.2-SNAPSHOT" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.3-SNAPSHOT" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs, except the native crypto library, whose jar is a different one for each
   platform. Copy `nativeCrypto` from `project/Dependencies.scala`: without it the server does not work.
 - `test->test` adds the test kit: `resourceserver.testkit.TestResourceServer` starts the whole server with the API
-  of the application. It reads the migrations and `deploy/migrations/afterMigrate.sql` of the application.
+  of the application. It reads `src/main/resources/db/migration` of the application: the migrations and `afterMigrate.sql`.
 - After every change here, above all after a security fix, raise `version`, publish again, and use the new version
   in the application.
 - Other computers cannot find it, GitHub included, until it is published somewhere that they can reach.
@@ -62,13 +62,14 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   metadata. `/me` is only there with `ProfileRoutes.api`.
 - **Database:** `database` is the pool that the used proofs share, with a limit of 2 seconds for each call.
   It is `None` with `PROOF_STORE=memory`. `requireTables` stops the start when a migration is missing.
+- **Before the database opens:** override `beforeStart`, which runs before the server looks for its tables.
 - **Background work:** start it with `forkScoped`. It stops after the last request and before the database closes.
 - **Settings of its own:** give a class with both, and `(ServerConfig.config ++ MyConfig.config).map(...)`. All
   mistakes are then reported at once.
 - **Errors:** `ApiError.Invalid`, `Forbidden`, `Missing` and `Conflict` have the same JSON as the errors of the
   server.
 - **Migration:** copy `V1__used_proofs.sql` into the migrations of the application, and give its database user the
-  rights in `deploy/migrations/afterMigrate.sql`.
+  rights in `src/main/resources/db/migration/afterMigrate.sql`.
 
 `src/test/scala/application/ApplicationSpec.scala` is a small application with a database.
 
@@ -302,7 +303,7 @@ This project is not deployed itself: an application that uses it is. This is wha
   `/.well-known/oauth-protected-resource<path>` here unchanged.
 - Run `src/main/resources/db/migration` with the user that owns the tables, before the new version
   starts. The user of the server itself needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on
-  `used_proof`, as in `deploy/migrations/afterMigrate.sql`, and the server does not start without them.
+  `used_proof`, as in `src/main/resources/db/migration/afterMigrate.sql`, and the server does not start without them.
 - The certificates of the authorization server and the database must be trusted by the JVM. For a
   private authority, use `-Djavax.net.ssl.trustStore`.
 - ES256 and PS256 signatures are checked by Amazon's native crypto library. Its jar holds the library

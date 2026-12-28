@@ -1,5 +1,7 @@
 package resourceserver
 
+import scala.annotation.unused
+
 import zio.*
 import zio.logging.{consoleJsonLogger, ConsoleLoggerConfig, LogFilter, LogFormat}
 import zio.logging.slf4j.bridge.Slf4jBridge
@@ -7,6 +9,7 @@ import zio.logging.slf4j.bridge.Slf4jBridge
 import resourceserver.config.{ServerConfig, SettingReader, ShutdownLimit}
 import resourceserver.http.ApiDefinition
 import resourceserver.infra.{CommonDatabase, LogContext}
+import resourceserver.model.error.StartupFailure
 
 /**
   * The main class of an application: reads its settings from the environment, checks all of them,
@@ -40,6 +43,12 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
   ): ZIO[Scope, Throwable, ApiDefinition]
 
   /**
+    * Runs once the settings are accepted, before the server opens its database and looks for its
+    * tables. A failure stops the start. Does nothing unless an application overrides it.
+    */
+  def beforeStart(@unused config: C): Task[Unit] = ZIO.unit
+
+  /**
     * One JSON object for each line, also for the libraries.
     */
   override val bootstrap: ZLayer[ZIOAppArgs, Any, Any] = {
@@ -60,8 +69,8 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
       .foldZIO(
         error => ZIO.foreachDiscard(SettingReader.problems(error))(report) *> stop,
         found =>
-          ResourceServer
-            .run(serverConfig(found), api(found, _))
+          (beforeStart(found).mapError(StartupFailure("Before the start", _)) *>
+            ResourceServer.run(serverConfig(found), api(found, _)))
             .catchAll(failure =>
               (ZIO.logErrorCause("The server did not start", Cause.fail(failure.reason)) @@
                 LogContext.kv("part" -> failure.part)) *> stop

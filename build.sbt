@@ -2,7 +2,7 @@ import com.typesafe.sbt.packager.docker.CmdLike
 import Dependencies._
 
 ThisBuild / scalaVersion     := "3.9.0"
-ThisBuild / version          := "0.1.2-SNAPSHOT"
+ThisBuild / version          := "0.1.3-SNAPSHOT"
 ThisBuild / organization     := "moneystack"
 ThisBuild / organizationName := "MoneyStack"
 
@@ -99,6 +99,8 @@ lazy val root = (project in file("."))
       testcontainersPostgresql % Test
     ),
     Compile / mainClass := Some("resourceserver.Main"),
+    // An application has its own copy. Flyway would find both, and could take our afterMigrate.sql, with fewer rights
+    Compile / packageBin / mappings ~= (_.filterNot { case (_, path) => path.startsWith("db/") }),
     // Publish the test kit as well: applications start the whole server in their tests with it
     Test / publishArtifact := true,
     // A JVM of their own, so that Testcontainers removes its container when the tests end

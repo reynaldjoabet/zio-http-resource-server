@@ -41,6 +41,9 @@ object TestDatabase {
   private val Template = "template_with_tables"
   private val count    = AtomicInteger()
 
+  // Of the application, which runs the tests in its own folder
+  private val Migrations = Path.of("src/main/resources/db/migration")
+
   // By tag and digest, so that it does not change by itself. Nothing proposes updates: do it with the version that
   // production uses
   private val Image =
@@ -68,7 +71,7 @@ object TestDatabase {
     execute(
       Template,
       Files
-        .readString(Path.of("deploy/migrations/afterMigrate.sql"))
+        .readString(Migrations.resolve("afterMigrate.sql"))
         .replace("${api_user}", ApiUser)
     )
     // A database with a connection cannot be copied, so nobody may connect to this one any more
@@ -79,9 +82,10 @@ object TestDatabase {
   // In the order of their versions, as Flyway runs them
   private def migrations: List[String] =
     Using
-      .resource(Files.list(Path.of("src/main/resources/db/migration")))(_.toList)
+      .resource(Files.list(Migrations))(_.toList)
       .asScala
       .toList
+      .filter(_.getFileName.toString.startsWith("V"))
       .sortBy(_.getFileName.toString.drop(1).takeWhile(_.isDigit).toInt)
       .map(Files.readString)
 
