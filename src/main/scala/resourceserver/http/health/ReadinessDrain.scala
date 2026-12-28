@@ -1,7 +1,7 @@
 package resourceserver.http.health
 
 import zio.*
-import zio.http.Server
+import zio.http.{Handler, Request, Response, Routes, Server}
 
 import resourceserver.http.ApiRoutes
 import resourceserver.infra.LogContext
@@ -27,7 +27,9 @@ object ReadinessDrain {
     Ref.make(false).flatMap { draining =>
       val listen = for {
         // zio-http dies when the port is taken. As a failure, the log says which server it was
-        _    <- Server.install(routes(draining.get).routes).catchAllDefect(ZIO.fail(_))
+        _ <- Server
+               .install(withTimeToSend(routes(draining.get).routes, draining.get))
+               .catchAllDefect(ZIO.fail(_))
         port <- ZIO.serviceWithZIO[Server](_.port).map(Port.assume(_))
         _    <- ZIO.logInfo("Server listening") @@ LogContext.details("port" -> port)
         _    <- onListening(port)
@@ -39,5 +41,22 @@ object ReadinessDrain {
           ZIO.sleep(delay)
       )
     }
+
+  /**
+    * zio-http (3.12.1) counts a request as finished once its answer is queued, and Netty closes the
+    * connections before it sends what is queued. So the last answers could get lost when the server
+    * stops. The scope of a request closes between the two: waiting there leaves time to send.
+    */
+  private def withTimeToSend(
+      routes: Routes[Any, Response],
+      draining: UIO[Boolean]
+  ): Routes[Any, Response] =
+    routes.transform(handler =>
+      Handler.scoped[Any](
+        Handler.fromFunctionZIO[Request](request =>
+          ZIO.addFinalizer(ZIO.sleep(50.millis).whenZIO(draining)) *> handler(request)
+        )
+      )
+    )
 
 }
