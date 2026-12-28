@@ -11,12 +11,14 @@ import resourceserver.config.*
 import resourceserver.config.dpop.*
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
+import resourceserver.http.{ApiDefinition, ApiRoutes, LargeBodies}
 import resourceserver.http.error.RefusalLog
 import resourceserver.http.health.{HealthRoutes, ReadinessDrain}
 import resourceserver.http.metadata.MetadataRoutes
 import resourceserver.http.metrics.MetricsServer
 import resourceserver.http.middleware.{
   AuthMiddleware,
+  BodyLimitMiddleware,
   LargeAnswerMiddleware,
   RequestIdMiddleware,
   RequestLimitMiddleware,
@@ -24,7 +26,6 @@ import resourceserver.http.middleware.{
   RouteLimitsMiddleware,
   SecurityHeadersMiddleware
 }
-import resourceserver.http.ApiDefinition
 import resourceserver.infra.*
 import resourceserver.model.{ByteLimit, Environment, Port, PositiveDuration}
 import resourceserver.model.database.*
@@ -43,7 +44,6 @@ import resourceserver.service.token.*
 object ResourceServer {
 
   private val IdleTimeout: Duration = 30.seconds
-  private val MaxBodyBytes: Int     = 64 * 1024
   // Where zio-http itself stops reading headers. Far above our own limit and what proxies let through, because
   // zio-http (3.12.1) never answers again on a connection on which that happened, although it leaves it open. A proxy
   // would send the requests of other clients there
@@ -138,22 +138,28 @@ object ResourceServer {
         )
       never <- ReadinessDrain
                  .serve(Duration.fromScala(serverConfig.drainTime), onListening)(draining =>
-                   HealthRoutes.routes(draining) ++ SecurityHeadersMiddleware.withSecurityHeaders(
-                     RequestIdMiddleware.withRequestId(
-                       // Around the limits, so that what they refuse is measured too
-                       RequestMetricsMiddleware.withMetrics(
-                         largeAnswerMiddleware.limitUnsent(
-                           RouteLimitsMiddleware.withLimits(
-                             protectedRoutes,
-                             requestLimitMiddleware,
-                             cheapRoutes = metadataRoutes.routes
+                   definition.largeBodies.fold(identity[ApiRoutes])(
+                     BodyLimitMiddleware.withBodyLimit
+                   )(
+                     HealthRoutes.routes(draining) ++ SecurityHeadersMiddleware.withSecurityHeaders(
+                       RequestIdMiddleware.withRequestId(
+                         // Around the limits, so that what they refuse is measured too
+                         RequestMetricsMiddleware.withMetrics(
+                           largeAnswerMiddleware.limitUnsent(
+                             RouteLimitsMiddleware.withLimits(
+                               protectedRoutes,
+                               requestLimitMiddleware,
+                               cheapRoutes = metadataRoutes.routes
+                             )
                            )
                          )
                        )
                      )
                    )
                  )
-                 .provideLayer(ZLayer.succeed(settings(serverConfig)) >>> Server.live)
+                 .provideLayer(
+                   ZLayer.succeed(settings(serverConfig, definition.largeBodies)) >>> Server.live
+                 )
                  .mapError(StartupFailure("Server", _))
     } yield never
   }
@@ -218,10 +224,18 @@ object ResourceServer {
       .when(SignatureProvider.native.isEmpty)
       .unit
 
-  private def settings(serverConfig: ServerConfig): Server.Config =
+  private def settings(
+      serverConfig: ServerConfig,
+      largeBodies: Option[LargeBodies]
+  ): Server.Config =
     Server.Config.default
       .binding(serverConfig.host, serverConfig.port)
-      .disableRequestStreaming(MaxBodyBytes)
+      .requestStreaming(
+        // zio-http refuses what is larger itself, unless some route takes it: then BodyLimitMiddleware does
+        largeBodies.fold(Server.RequestStreaming.Disabled(BodyLimitMiddleware.UsualLimit))(_ =>
+          Server.RequestStreaming.Hybrid(BodyLimitMiddleware.UsualLimit)
+        )
+      )
       .maxHeaderSize(NettyMaxHeaderBytes)
       .idleTimeout(IdleTimeout)
       .gracefulShutdownTimeout(ShutdownLimit.RequestsInFlight)

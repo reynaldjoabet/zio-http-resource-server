@@ -23,6 +23,11 @@ enum ApiError derives CanEqual {
     * The headers together are longer than any token and proof need.
     */
   case HeadersTooLarge
+
+  /**
+    * Longer than this route takes.
+    */
+  case BodyTooLarge
   case NotFound
 
   // What the routes of an application refuse. The problem is for the developer of the client, and says nothing about data of others
@@ -67,6 +72,7 @@ object ApiError {
       case Busy                                                 => Status.ServiceUnavailable
       case TookTooLong                                          => Status.ServiceUnavailable
       case HeadersTooLarge                                      => Status.RequestHeaderFieldsTooLarge
+      case BodyTooLarge                                         => Status.RequestEntityTooLarge
       case NotFound                                             => Status.NotFound
       case Invalid(_)                                           => Status.BadRequest
       case Forbidden(_)                                         => Status.Forbidden
@@ -93,6 +99,8 @@ object ApiError {
       case Busy | TookTooLong => unavailable
       case HeadersTooLarge    =>
         ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The headers are too large")))
+      case BodyTooLarge =>
+        ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The body is too large")))
       case NotFound =>
         ErrorResponse(ErrorCode("not_found"), Some(ErrorDescription("There is nothing here")))
       case Invalid(problem)   => ErrorResponse(ErrorCode.InvalidRequest, describe(problem))
