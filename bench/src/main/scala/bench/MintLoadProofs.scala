@@ -17,9 +17,9 @@ import resourceserver.testkit.TestCredentials
   * its own, and DPoP proofs that are sent once. They are valid for a minute, so make them just
   * before they are used.
   *
-  * Arguments: the folder of [[LoadTestAuthorizationServer]], the address of the server, and how many
-  * tokens and proofs. Writes `tokens.txt`, and `proofs.txt`, whose lines are the number of a token
-  * and a proof for it.
+  * Arguments: the folder of [[LoadTestAuthorizationServer]], the address of the server, and how
+  * many tokens and proofs. Writes `tokens.txt`, and `proofs.txt`, whose lines are the number of a
+  * token and a proof for it.
   */
 object MintLoadProofs {
 
@@ -82,7 +82,9 @@ object MintLoadProofs {
     val response = HttpClient.newHttpClient.send(request, HttpResponse.BodyHandlers.ofString)
     response.headers
       .firstValue("DPoP-Nonce")
-      .orElseThrow(() => IllegalStateException(s"No nonce: ${response.statusCode} ${response.body}"))
+      .orElseThrow(() =>
+        IllegalStateException(s"No nonce: ${response.statusCode} ${response.body}")
+      )
   }
 
   private def inParallel[A](count: Int)(make: Int => A): Vector[A] =

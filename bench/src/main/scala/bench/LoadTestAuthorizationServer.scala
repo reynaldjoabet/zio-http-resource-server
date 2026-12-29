@@ -15,11 +15,11 @@ import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import resourceserver.testkit.TestAuthorizationServer
 
 /**
-  * The authorization server of `bench/loadtest/run.sh`, in a process of its own, so that its work is
-  * not measured as work of the resource server.
+  * The authorization server of `bench/loadtest/run.sh`, in a process of its own, so that its work
+  * is not measured as work of the resource server.
   *
-  * Writes to the folder in its argument: `signing-key.json` for [[MintLoadProofs]], `trust.p12` with
-  * its certificate, and last `server.env` with the settings for the resource server.
+  * Writes to the folder in its argument: `signing-key.json` for [[MintLoadProofs]], `trust.p12`
+  * with its certificate, and last `server.env` with the settings for the resource server.
   */
 object LoadTestAuthorizationServer extends ZIOAppDefault {
 
