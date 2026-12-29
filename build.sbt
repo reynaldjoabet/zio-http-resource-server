@@ -85,7 +85,7 @@ lazy val root = (project in file("."))
       zio,
       zioHttp,
       zioJson,
-      zioCache,
+      caffeine,
       zioLogging,
       zioLoggingSlf4jBridge,
       zioMetricsPrometheus,

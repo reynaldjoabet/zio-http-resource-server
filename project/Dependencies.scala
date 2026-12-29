@@ -5,6 +5,7 @@ object Dependencies {
   private object Version {
 
     val accp           = "2.6.0"
+    val caffeine       = "3.3.1"
     val hikari         = "7.1.0"
     val iron           = "3.4.1"
     val magnum         = "2.0.0"
@@ -13,7 +14,6 @@ object Dependencies {
     val postgresql     = "42.7.15"
     val testcontainers = "2.0.5"
     val zio            = "2.1.28"
-    val zioCache       = "0.4.1"
     val zioHttp        = "3.12.1"
     val zioJson        = "1.1.3"
     val zioLogging     = "2.5.5"
@@ -34,8 +34,8 @@ object Dependencies {
   // The server, and the client for the calls to the authorization server
   lazy val zioHttp = "dev.zio" %% "zio-http" % Version.zioHttp
 
-  // Keeps the answers about tokens for a few seconds
-  lazy val zioCache = "dev.zio" %% "zio-cache" % Version.zioCache
+  // Remembers the access tokens that were checked, and for a few seconds what the authorization server said about them
+  lazy val caffeine = "com.github.ben-manes.caffeine" % "caffeine" % Version.caffeine
 
   // Logs as JSON, those of Netty and Hikari (SLF4J) included
   lazy val zioLogging            = "dev.zio" %% "zio-logging"               % Version.zioLogging

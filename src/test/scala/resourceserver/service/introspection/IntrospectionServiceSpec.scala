@@ -84,10 +84,11 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
     },
     test("a client that hangs up does not stop the call for the others") {
       for {
+        calls   <- Ref.make(0)
         begun   <- Promise.make[Nothing, Unit]
         finish  <- Promise.make[Nothing, Unit]
         service <- IntrospectionService.scoped(
-                     _ => begun.succeed(()) *> finish.await.as(active),
+                     _ => calls.update(_ + 1) *> begun.succeed(()) *> finish.await.as(active),
                      config
                    )
         first  <- service.check(token).fork
@@ -96,7 +97,46 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         _      <- first.interrupt
         _      <- finish.succeed(())
         found  <- second.await
-      } yield assertTrue(found.isSuccess)
+        count  <- calls.get
+      } yield assertTrue(found.isSuccess, count == 1)
+    },
+    test("many requests that share a failed call all get the failure, and the next one asks again") {
+      for {
+        calls   <- Ref.make(0)
+        finish  <- Promise.make[Nothing, Unit]
+        service <- IntrospectionService.scoped(
+                     _ =>
+                       calls.update(_ + 1) *> finish.await *>
+                         ZIO.fail(IntrospectionClient.Failure.TooManyRequests),
+                     config
+                   )
+        waiting <- ZIO.foreach(1 to 50)(_ => service.check(token).either.fork)
+        _       <- calls.get.repeatUntil(_ > 0)
+        _       <-
+          ZIO.foreachDiscard(waiting)(_.status.repeatUntil(_.isInstanceOf[Fiber.Status.Suspended]))
+        _          <- finish.succeed(())
+        answers    <- ZIO.foreach(waiting)(_.join)
+        shared     <- calls.get
+        _          <- service.check(token).either
+        afterwards <- calls.get
+      } yield assertTrue(
+        answers.forall(_ == Left(AuthError.Unavailable("introspection"))),
+        shared == 1,
+        afterwards == 2
+      )
+    },
+    test("the end of the service ends the call, and those that wait for it") {
+      for {
+        begun   <- Promise.make[Nothing, Unit]
+        scope   <- Scope.make
+        service <- scope.extend(
+                     IntrospectionService.scoped(_ => begun.succeed(()) *> ZIO.never, config)
+                   )
+        waiting <- service.check(token).fork
+        _       <- begun.await
+        _       <- scope.close(Exit.unit)
+        found   <- waiting.await
+      } yield assertTrue(found.isFailure)
     }
   ) @@ TestAspect.silentLogging @@ TestAspect.timeout(30.seconds)
 

@@ -5,13 +5,13 @@ import java.time.Instant
 import java.util.HexFormat
 
 import zio.*
-import zio.cache.{Cache, Lookup}
 
 import resourceserver.config.token.AccessTokenConfig
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.{JwtType, SignedJwt}
 import resourceserver.model.token.{AccessToken, AccessTokenClaims}
 import resourceserver.repository.keys.SigningKeyRepository
+import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import com.nimbusds.jose.jwk.JWK
 
 /**
@@ -29,23 +29,24 @@ object AccessTokenVerifier {
   /**
     * How many tokens it remembers, and for how long. A client uses its token for many requests.
     */
-  private val RememberedTokens       = 10_000
+  private val RememberedTokens       = 10_000L
   private val RememberTime: Duration = 5.minutes
 
   def make(
       accessTokenConfig: AccessTokenConfig,
       signingKeys: SigningKeyRepository
   ): UIO[AccessTokenVerifier] =
-    Cache
-      .makeWithKey(RememberedTokens, Lookup((signedToken: SignedToken) => signedToken.readClaims))(
-        {
-          case Exit.Success(_) => RememberTime
-          // In the past. The verifier removes it as well
-          case Exit.Failure(_) => Duration.fromNanos(-1L)
-        },
-        _.key
+    ZIO.succeed(
+      LiveAccessTokenVerifier(
+        accessTokenConfig,
+        signingKeys,
+        Caffeine
+          .newBuilder()
+          .maximumSize(RememberedTokens)
+          .expireAfterWrite(RememberTime)
+          .build[(String, List[JWK]), AccessTokenClaims]()
       )
-      .map(LiveAccessTokenVerifier(accessTokenConfig, signingKeys, _))
+    )
 
   val layer: URLayer[AccessTokenConfig & SigningKeyRepository, AccessTokenVerifier] =
     ZLayer {
@@ -92,7 +93,7 @@ object AccessTokenVerifier {
   private final class LiveAccessTokenVerifier(
       config: AccessTokenConfig,
       signingKeys: SigningKeyRepository,
-      claimsCache: Cache[SignedToken, AccessTokenError, AccessTokenClaims]
+      claimsCache: Cache[(String, List[JWK]), AccessTokenClaims]
   ) extends AccessTokenVerifier {
 
     def verify(accessToken: AccessToken): IO[AuthError, AccessTokenClaims] =
@@ -104,17 +105,27 @@ object AccessTokenVerifier {
         _           <- ZIO
                .fail(AuthError.InvalidToken(AccessTokenError.UnknownKey))
                .when(suitableKeys.isEmpty)
-        signedToken        = SignedToken(accessToken, message, suitableKeys)
-        accessTokenClaims <-
-          claimsCache
-            .get(signedToken)
-            // A cache keeps the place of a failure too, and anybody can send tokens that are not valid
-            .tapError(_ => claimsCache.invalidate(signedToken))
-            // Otherwise a client that hangs up could stop the check for others that wait for it. It takes no time
-            .uninterruptible
-            .mapError(AuthError.InvalidToken(_))
+        accessTokenClaims <- claimsOf(SignedToken(accessToken, message, suitableKeys))
+                               .mapError(AuthError.InvalidToken(_))
         _ <- ZIO.fromEither(checkClaims(accessTokenClaims, now)).mapError(AuthError.InvalidToken(_))
       } yield accessTokenClaims
+
+    /**
+      * Remembers only tokens that are valid: anybody can send others, and they would take the
+      * places. Requests that bring a new token at the same moment each check it, so none of them
+      * has to wait for another.
+      */
+    private def claimsOf(signedToken: SignedToken): IO[AccessTokenError, AccessTokenClaims] =
+      ZIO.suspendSucceed {
+        val key = signedToken.key
+        Option(claimsCache.getIfPresent(key)) match {
+          case Some(accessTokenClaims) => ZIO.succeed(accessTokenClaims)
+          case None                    =>
+            signedToken.readClaims.tap(accessTokenClaims =>
+              ZIO.succeed(claimsCache.put(key, accessTokenClaims))
+            )
+        }
+      }
 
     private def read(accessToken: AccessToken): Either[AccessTokenError, SignedJwt] =
       for {

@@ -4,7 +4,6 @@ import java.security.MessageDigest
 import java.util.HexFormat
 
 import zio.*
-import zio.cache.{Cache, Lookup}
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
@@ -12,6 +11,7 @@ import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.token.AccessToken
 import resourceserver.service.UnsupportedClaims
+import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 
 /**
   * Refuses tokens that the authorization server has revoked, and those that it says something about
@@ -24,6 +24,8 @@ trait IntrospectionService {
 
 object IntrospectionService {
 
+  private type Answer = Promise[IntrospectionClient.Failure, IntrospectionResponse]
+
   val layer: URLayer[IntrospectionClient & IntrospectionConfig, IntrospectionService] =
     ZLayer.scoped {
       for {
@@ -34,24 +36,60 @@ object IntrospectionService {
     }
 
   /**
-    * Keeps the answers of the authorization server for a short time. Requests with the same token
-    * share one call. The tokens themselves are not kept, only their hashes.
+    * Keeps the answers of the authorization server for a short time, counted from the moment it is
+    * asked. A promise is kept, not the answer, so that requests with the same token share one call
+    * that has not ended yet. The tokens themselves are not kept, only their hashes.
     */
   private final class LiveIntrospectionService(
-      answerCache: Cache[AccessToken, IntrospectionClient.Failure, IntrospectionResponse],
+      introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
+      answerCache: Cache[String, Answer],
       scope: Scope
   ) extends IntrospectionService {
 
     def check(accessToken: AccessToken): IO[AuthError, Unit] =
-      answerCache
-        .get(accessToken)
-        // In a fiber of its own: others may wait for this answer when the client hangs up
-        .forkIn(scope)
-        .flatMap(_.join)
+      ZIO
+        .suspendSucceed {
+          val key = hash(accessToken)
+          Option(answerCache.getIfPresent(key)) match {
+            case Some(answer) => answer.await
+            case None         => ask(accessToken, key)
+          }
+        }
         .mapError(_ => AuthError.Unavailable("introspection"))
         .flatMap(introspectionResponse =>
           ZIO.fromEither(checkResponse(introspectionResponse)).mapError(AuthError.InvalidToken(_))
         )
+
+    private def ask(
+        accessToken: AccessToken,
+        key: String
+    ): IO[IntrospectionClient.Failure, IntrospectionResponse] =
+      ZIO.uninterruptibleMask { restore =>
+        for {
+          ownAnswer <- Promise.make[IntrospectionClient.Failure, IntrospectionResponse]
+          earlier   <- ZIO.succeed(Option(answerCache.asMap.putIfAbsent(key, ownAnswer)))
+          // In a fiber of its own: others may wait for this answer when the client hangs up
+          _                     <- complete(ownAnswer, accessToken, key).forkIn(scope).when(earlier.isEmpty)
+          introspectionResponse <- restore(earlier.getOrElse(ownAnswer).await)
+        } yield introspectionResponse
+      }
+
+    /**
+      * Only the call itself can be interrupted, when the server stops. The promise is always
+      * completed, or those that wait for it would wait forever.
+      */
+    private def complete(answer: Answer, accessToken: AccessToken, key: String): UIO[Unit] =
+      for {
+        exit <- introspect(accessToken)
+                  .tapErrorCause(cause =>
+                    ZIO.logErrorCause("The authorization server was not asked", cause)
+                  )
+                  .interruptible
+                  .exit
+        // A failure is not kept: the next request asks again
+        _ <- ZIO.succeed(answerCache.asMap.remove(key, answer)).when(exit.isFailure)
+        _ <- answer.done(exit)
+      } yield ()
 
     private def checkResponse(
         introspectionResponse: IntrospectionResponse
@@ -68,23 +106,22 @@ object IntrospectionService {
   def scoped(
       introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
       introspectionConfig: IntrospectionConfig
-  ): URIO[Scope, IntrospectionService] = {
-    val lookup = (accessToken: AccessToken) =>
-      introspect(accessToken)
-        .tapErrorCause(cause => ZIO.logErrorCause("The authorization server was not asked", cause))
+  ): URIO[Scope, IntrospectionService] =
     for {
-      scope       <- ZIO.scope
-      answerCache <- Cache.makeWithKey(introspectionConfig.cacheSize, Lookup(lookup))(
-                       {
-                         case Exit.Success(_) if introspectionConfig.cacheTime.toNanos > 0 =>
-                           Duration.fromScala(introspectionConfig.cacheTime)
-                         // In the past: 0 would keep it for the rest of this moment
-                         case _ => Duration.fromNanos(-1L)
-                       },
-                       hash
-                     )
-    } yield new LiveIntrospectionService(answerCache, scope)
-  }
+      scope <- ZIO.scope
+      clock <- ZIO.clock
+    } yield new LiveIntrospectionService(
+      introspect,
+      Caffeine
+        .newBuilder()
+        .maximumSize(introspectionConfig.cacheSize.toLong)
+        // With 0, an answer has expired at once
+        .expireAfterWrite(Duration.fromScala(introspectionConfig.cacheTime))
+        // The clock of ZIO, so that the tests can set the time
+        .ticker(() => Unsafe.unsafe(implicit unsafe => clock.unsafe.nanoTime()))
+        .build[String, Answer](),
+      scope
+    )
 
   private def hash(accessToken: AccessToken): String =
     HexFormat.of.formatHex(
