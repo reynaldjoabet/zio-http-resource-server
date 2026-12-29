@@ -41,6 +41,21 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
                   )
       } yield assertTrue(rounds.forall(_.count(identity) == 1))
     },
+    test("of servers that get the same proofs together with others, one is the first for each") {
+      for {
+        testDatabase <- TestDatabase.scoped()
+        servers      <- ZIO.foreach(1 to 3)(_ => connect(testDatabase))
+        until        <- inAMinute
+        // Each in another order, and each proof twice on each server
+        found <- ZIO.foreachPar(servers.toVector.zipWithIndex)((server, seed) =>
+                   ZIO.foreachPar(
+                     scala.util.Random(seed).shuffle(Vector.range(0, 400) ++ Vector.range(0, 400))
+                   )(n => server.markUsed(proof.copy(jti = JwtId.assume(s"$n")), until).map(n -> _))
+                 )
+        first = found.flatten.collect { case (n, true) => n }
+        rows <- testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
+      } yield assertTrue(first.sorted == Vector.range(0, 400), rows == 400L)
+    },
     test("of many calls for an expired proof that is still there, one is the first") {
       for {
         testDatabase                <- TestDatabase.scoped()

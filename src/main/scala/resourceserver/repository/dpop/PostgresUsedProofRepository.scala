@@ -2,12 +2,14 @@ package resourceserver.repository.dpop
 
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
+import java.sql.{PreparedStatement, ResultSet, Types}
 import java.time.{Duration as JavaDuration, Instant}
+import java.util.HexFormat
 
 import zio.*
 
 import com.augustnagro.magnum.*
-import resourceserver.infra.{CommonDatabase, LogContext}
+import resourceserver.infra.{CommonBatcher, CommonDatabase, LogContext}
 import resourceserver.model.dpop.ProofId
 import resourceserver.model.error.AuthError
 
@@ -15,24 +17,22 @@ import resourceserver.model.error.AuthError
   * Keeps the used proofs in PostgreSQL, for several servers. The table is made by
   * `db/migration/V1__used_proofs.sql`, which the deployment runs.
   */
-final class PostgresUsedProofRepository private (database: CommonDatabase)
-    extends UsedProofRepository {
+final class PostgresUsedProofRepository private (
+    database: CommonDatabase,
+    batcher: CommonBatcher[PostgresUsedProofRepository.UsedProof, Boolean]
+) extends UsedProofRepository {
 
   import PostgresUsedProofRepository.*
 
   /**
-    * One statement, so of several servers at the same moment one changes the row. An expired row
-    * that was not deleted yet is used again.
-    *
     * The database adds the remaining time to its own clock, so it does not matter how far that
     * clock is from ours.
     */
   def markUsed(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
     Clock.instant.flatMap { now =>
       val seconds = JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
-      database
-        .attemptConnect(insertUnlessUsed(hash(proofId), seconds).run() == 1)
-        .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
+      batcher
+        .attemptCall(UsedProof(hash(proofId), seconds))
         .mapError(_ => AuthError.Unavailable("used proofs"))
     }
 
@@ -61,11 +61,87 @@ object PostgresUsedProofRepository {
 
   private val BatchSize = 5000
 
-  private def insertUnlessUsed(proofHash: Array[Byte], seconds: Double): Update =
+  // One batch is sent after the other. Two at the same moment were not faster in the load test (`bench/loadtest`), and
+  // slower with a slow disk, because one waited for the other
+  private val MaxBatch = 500
+  // Far more than the requests that the server works on. An answer takes at most as long as three calls
+  private val MaxWaiting = 1000
+
+  /**
+    * @param seconds
+    *   how long to keep it
+    */
+  private final class UsedProof(val hash: Array[Byte], val seconds: Double) {
+
+    /**
+      * The hash as text, because arrays are compared by reference.
+      */
+    val key: String = HexFormat.of.formatHex(hash)
+
+  }
+
+  /**
+    * For each proof, whether this is its first use. The same one can be there several times: only
+    * the first of them can get `true`.
+    */
+  private def markAll(
+      database: CommonDatabase
+  )(usedProofs: Chunk[UsedProof]): Task[Chunk[Boolean]] =
+    database
+      .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
+      .map { inserted =>
+        val newKeys = scala.collection.mutable.HashSet.from(inserted.map(HexFormat.of.formatHex(_)))
+        usedProofs.map(usedProof => newKeys.remove(usedProof.key))
+      }
+      .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
+
+  /**
+    * Gives the hashes of those that were not used before.
+    *
+    * One statement, so of several servers at the same moment one changes the row. An expired row
+    * that was not deleted yet is used again. Always in the same order, so that two servers with the
+    * same proofs do not wait for each other for ever.
+    */
+  private def insertUnlessUsed(usedProofs: Chunk[UsedProof]): Returning[Array[Byte]] = {
+    val hashes  = SqlArray("bytea", usedProofs.map(_.hash).toArray)
+    val seconds = SqlArray("float8", usedProofs.map(proof => Double.box(proof.seconds)).toArray)
     sql"""INSERT INTO used_proof (proof_hash, expires_at)
-      |VALUES ($proofHash, now() + make_interval(secs => $seconds))
+      |SELECT proof_hash, now() + make_interval(secs => seconds)
+      |FROM unnest($hashes, $seconds) AS sent (proof_hash, seconds)
+      |ORDER BY proof_hash
       |ON CONFLICT (proof_hash) DO UPDATE SET expires_at = excluded.expires_at
-      |WHERE used_proof.expires_at <= now()""".stripMargin.update
+      |WHERE used_proof.expires_at <= now()
+      |RETURNING proof_hash""".stripMargin.returning[Array[Byte]]
+  }
+
+  /**
+    * A list as one parameter, so that the statement is the same for every number of proofs and is
+    * prepared once.
+    */
+  private final class SqlArray(val elementType: String, val elements: Array[? <: AnyRef])
+
+  private given DbCodec[SqlArray] with {
+
+    val queryRepr: String = "?"
+    val cols: IArray[Int] = IArray(Types.ARRAY)
+
+    def writeSingle(sqlArray: SqlArray, statement: PreparedStatement, position: Int): Unit =
+      statement.setArray(
+        position,
+        statement.getConnection.createArrayOf(
+          sqlArray.elementType,
+          sqlArray.elements.asInstanceOf[Array[AnyRef | Null]]
+        )
+      )
+
+    // It is only sent
+    def readSingle(resultSet: ResultSet, position: Int): SqlArray =
+      throw UnsupportedOperationException()
+
+    def readSingleOption(resultSet: ResultSet, position: Int): Option[SqlArray] =
+      throw UnsupportedOperationException()
+
+  }
 
   // Several rights in one call would mean any of them, not all
   private val hasRights: Query[Boolean] =
@@ -85,8 +161,7 @@ object PostgresUsedProofRepository {
     * start and then refuse every request. Deletes expired rows every minute, as long as the scope
     * is open.
     */
-  def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] = {
-    val postgresUsedProofRepository = new PostgresUsedProofRepository(database)
+  def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
     for {
       hasTable <-
         database.attemptConnect(
@@ -103,7 +178,9 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(mayUse)
-      _ <- postgresUsedProofRepository.deleteExpired
+      batcher                    <- CommonBatcher.scoped(MaxBatch, MaxWaiting)(markAll(database))
+      postgresUsedProofRepository = new PostgresUsedProofRepository(database, batcher)
+      _                          <- postgresUsedProofRepository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)
@@ -113,7 +190,6 @@ object PostgresUsedProofRepository {
              .schedule(Schedule.spaced(1.minute).jittered)
              .forkScoped
     } yield postgresUsedProofRepository
-  }
 
   private def hash(proofId: ProofId): Array[Byte] =
     // The thumbprint always has 43 characters, so two proofs never give the same text
