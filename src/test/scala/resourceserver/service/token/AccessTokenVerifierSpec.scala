@@ -19,9 +19,8 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       token: String,
       signingKeyRepository: SigningKeyRepository = signingKeys
   ): IO[AuthError, AccessTokenClaims] =
-    TestClock.setTime(now) *> AccessTokenVerifier(config, signingKeyRepository).verify(
-      accessToken(token)
-    )
+    TestClock.setTime(now) *>
+      AccessTokenVerifier.make(config, signingKeyRepository).flatMap(_.verify(accessToken(token)))
 
   private def refuses(name: String, accessTokenError: AccessTokenError)(token: => String) =
     test(s"refuses $name") {
@@ -32,6 +31,9 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
 
   private def accepts(name: String)(token: => String) =
     test(s"accepts $name")(verify(token).as(assertCompletes))
+
+  // Valid until 300 seconds after `now`, and 10 more for the clocks
+  private val remembered: String = token()
 
   private def withKey(key: JWK): SigningKeyRepository = fixedKeys(key)
   private def seconds(offset: Long): String           = (now.getEpochSecond + offset).toString
@@ -171,6 +173,78 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
           }
         }
         .map(found => assertTrue(found.forall(identity)))
+    },
+    test("refuses a token that it remembers once it has expired") {
+      for {
+        accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
+        _                   <- TestClock.setTime(now)
+        first               <- accessTokenVerifier.verify(accessToken(remembered)).either
+        _                   <- TestClock.setTime(now.plusSeconds(309))
+        justBefore          <- accessTokenVerifier.verify(accessToken(remembered)).either
+        _                   <- TestClock.setTime(now.plusSeconds(310))
+        after               <- accessTokenVerifier.verify(accessToken(remembered)).either
+      } yield assertTrue(
+        first.isRight,
+        justBefore == first,
+        after == Left(AuthError.InvalidToken(AccessTokenError.Expired))
+      )
+    },
+    test("refuses a token that it remembers once its key is withdrawn, replaced or not readable") {
+      val available: IO[AuthError.Unavailable, List[JWK]] =
+        ZIO.succeed(List(serverKey.toPublicJWK))
+      val unavailable = new AuthError.Unavailable("keys")
+      for {
+        keys                <- Ref.make(available)
+        accessTokenVerifier <- AccessTokenVerifier.make(config, _ => keys.get.flatten)
+        _                   <- TestClock.setTime(now)
+        ask                  = accessTokenVerifier.verify(accessToken(remembered)).either
+        first               <- ask
+        _                   <- keys.set(ZIO.succeed(Nil))
+        withdrawn           <- ask
+        _                   <- keys.set(ZIO.succeed(List(otherKey.toPublicJWK)))
+        replaced            <- ask
+        _                   <- keys.set(ZIO.fail(unavailable))
+        notReadable         <- ask
+        _                   <- keys.set(available)
+        back                <- ask
+      } yield assertTrue(
+        first.isRight,
+        withdrawn == Left(AuthError.InvalidToken(AccessTokenError.UnknownKey)),
+        replaced == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)),
+        notReadable == Left(unavailable),
+        back == first
+      )
+    },
+    test("refuses a changed token after the right one, and the right one still works") {
+      val other = token(claims = _.updated("sub", "\"admin\""))
+      val parts = remembered.split('.')
+      val wrong = List(
+        s"${parts(0)}.${other.split('.')(1)}.${parts(2)}",
+        s"${parts(0)}.${parts(1)}.${other.split('.')(2)}"
+      )
+      for {
+        accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
+        _                   <- TestClock.setTime(now)
+        first               <- accessTokenVerifier.verify(accessToken(remembered)).either
+        found               <- ZIO.foreach(wrong ++ wrong)(changed =>
+                   accessTokenVerifier.verify(accessToken(changed)).either
+                 )
+        again <- accessTokenVerifier.verify(accessToken(remembered)).either
+      } yield assertTrue(
+        first.isRight,
+        found.forall(_ == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))),
+        again == first
+      )
+    },
+    test("gives each of many tokens at the same moment its own claims") {
+      val tokens = Vector.tabulate(20)(n => token(claims = _.updated("sub", s"\"user-$n\"")))
+      for {
+        accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
+        _                   <- TestClock.setTime(now)
+        found               <- ZIO.foreachPar(Vector.range(0, 400))(n =>
+                   accessTokenVerifier.verify(accessToken(tokens(n % 20))).map(n % 20 -> _.sub)
+                 )
+      } yield assertTrue(found.forall((n, subject) => subject == Subject.assume(s"user-$n")))
     },
     test("says when the keys cannot be read") {
       val unavailableSigningKeyRepository: SigningKeyRepository =

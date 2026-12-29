@@ -54,7 +54,7 @@ class RequestVerifierBench {
       claims = _ ++ Map("iat" -> sent.toString, "nonce" -> s"\"$nonce\"")
     )
     key = JwkThumbprint.assume(TestCredentials.thumbprint(TestCredentials.clientKey))
-    tokenVerifier = AccessTokenVerifier(TestCredentials.config, TestCredentials.signingKeys)
+    tokenVerifier = run(AccessTokenVerifier.make(TestCredentials.config, TestCredentials.signingKeys))
     // The same proof is sent again and again
     val alwaysFirst: UsedProofRepository = (_, _) => ZIO.succeed(true)
     proofVerifier = DpopProofVerifier(
@@ -79,7 +79,7 @@ class RequestVerifierBench {
   def wholeRequest(): Any =
     run(
       requestVerifier.verify(
-        List(s"DPoP $token"),
+        List(s"DPoP ${token.value}"),
         List(proof),
         TestCredentials.request,
         required

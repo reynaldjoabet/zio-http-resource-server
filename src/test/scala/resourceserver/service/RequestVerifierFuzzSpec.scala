@@ -40,9 +40,10 @@ object RequestVerifierFuzzSpec extends ZIOSpecDefault {
                       _ => ZIO.succeed(IntrospectionResponse(active = true)),
                       introspection
                     )
-      requestVerifier =
+      accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
+      requestVerifier      =
         RequestVerifier(
-          AccessTokenVerifier(config, signingKeys),
+          accessTokenVerifier,
           DpopProofVerifier(DpopProofConfig(), nonceService, inMemoryUsedProofRepository),
           revocation
         )

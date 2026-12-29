@@ -49,9 +49,10 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       _                           <- TestClock.setTime(now)
       inMemoryUsedProofRepository <- InMemoryUsedProofRepository.make
       revocation                  <- IntrospectionService.scoped(_ => ask, introspection)
+      accessTokenVerifier         <- AccessTokenVerifier.make(config, signingKeys)
       requestVerifier              =
         RequestVerifier(
-          AccessTokenVerifier(config, signingKeys),
+          accessTokenVerifier,
           DpopProofVerifier(DpopProofConfig(), nonceService, inMemoryUsedProofRepository),
           revocation
         )
