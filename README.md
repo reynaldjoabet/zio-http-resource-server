@@ -418,12 +418,18 @@ tokens, and nothing that a client sent. They can still be read while the server 
 | `http_requests_active` | `route`, `method` | Requests that are worked on now |
 | `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken` and `Expired`. `UseDpopNonce` is normal: every client starts with it |
 | `dependency_call_duration_seconds` | `dependency`, `result` | Calls to `database`, `introspection` and `signing_keys`: `ok`, `failed` or `cancelled` |
+| `cache_lookups_total` | `cache`, `result` | Whether a cache had the answer, `hit` or `miss`. `access_tokens` are the tokens whose signature was checked before (only valid ones are counted), `introspection` what the authorization server said about them |
 | `signing_keys_loaded_timestamp_seconds` | | When the keys of the authorization server were last loaded |
 | `database_connections_active`, `_max` | | Use of the connection pool. Only with PostgreSQL |
 | `jvm_*`, `process_*` | | Memory, garbage collection, threads and open files |
 
 The slowest 1% of the requests of each route:
 `histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))`.
+
+The share of lookups that each cache could answer:
+`sum by (cache) (rate(cache_lookups_total{result="hit"}[5m])) / sum by (cache) (rate(cache_lookups_total[5m]))`.
+A new token is always a miss, and so is one whose answer has expired. So a low share means a cache that is too small only
+when clients use their tokens for many requests.
 
 ## Development
 

@@ -239,6 +239,9 @@ object ResourceServerSpec extends ZIOSpecDefault {
                      List("dependency=\"introspection\"", "result=\"failed\""),
                      List("dependency=\"introspection\"", "result=\"ok\""),
                      List("dependency=\"database\"", "result=\"ok\""),
+                     List("cache_lookups_total{", "cache=\"access_tokens\"", "result=\"hit\""),
+                     List("cache_lookups_total{", "cache=\"access_tokens\"", "result=\"miss\""),
+                     List("cache_lookups_total{", "cache=\"introspection\"", "result=\"miss\""),
                      List("signing_keys_loaded_timestamp_seconds "),
                      List("database_connections_max "),
                      List("jvm_memory_used_bytes{")

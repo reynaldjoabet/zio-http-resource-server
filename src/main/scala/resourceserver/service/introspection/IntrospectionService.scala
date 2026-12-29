@@ -1,12 +1,11 @@
 package resourceserver.service.introspection
 
-import java.security.MessageDigest
-import java.util.HexFormat
-
 import zio.*
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
+import resourceserver.infra.CommonCacheCounter
+import resourceserver.model.dpop.AccessTokenHash
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.token.AccessToken
@@ -42,17 +41,17 @@ object IntrospectionService {
     */
   private final class LiveIntrospectionService(
       introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
-      answerCache: Cache[String, Answer],
+      answerCache: Cache[AccessTokenHash, Answer],
       scope: Scope
   ) extends IntrospectionService {
 
     def check(accessToken: AccessToken): IO[AuthError, Unit] =
       ZIO
         .suspendSucceed {
-          val key = hash(accessToken)
-          Option(answerCache.getIfPresent(key)) match {
-            case Some(answer) => answer.await
-            case None         => ask(accessToken, key)
+          val accessTokenHash = AccessTokenHash.of(accessToken)
+          Option(answerCache.getIfPresent(accessTokenHash)) match {
+            case Some(answer) => CommonCacheCounter.Introspection.countHit *> answer.await
+            case None         => ask(accessToken, accessTokenHash)
           }
         }
         .mapError(_ => AuthError.Unavailable("introspection"))
@@ -62,14 +61,16 @@ object IntrospectionService {
 
     private def ask(
         accessToken: AccessToken,
-        key: String
+        accessTokenHash: AccessTokenHash
     ): IO[IntrospectionClient.Failure, IntrospectionResponse] =
       ZIO.uninterruptibleMask { restore =>
         for {
           ownAnswer <- Promise.make[IntrospectionClient.Failure, IntrospectionResponse]
-          earlier   <- ZIO.succeed(Option(answerCache.asMap.putIfAbsent(key, ownAnswer)))
+          earlier   <- ZIO.succeed(Option(answerCache.asMap.putIfAbsent(accessTokenHash, ownAnswer)))
           // In a fiber of its own: others may wait for this answer when the client hangs up
-          _                     <- complete(ownAnswer, accessToken, key).forkIn(scope).when(earlier.isEmpty)
+          _ <- complete(ownAnswer, accessToken, accessTokenHash).forkIn(scope).when(earlier.isEmpty)
+          _ <- if (earlier.isEmpty) CommonCacheCounter.Introspection.countMiss
+               else CommonCacheCounter.Introspection.countHit
           introspectionResponse <- restore(earlier.getOrElse(ownAnswer).await)
         } yield introspectionResponse
       }
@@ -78,7 +79,11 @@ object IntrospectionService {
       * Only the call itself can be interrupted, when the server stops. The promise is always
       * completed, or those that wait for it would wait forever.
       */
-    private def complete(answer: Answer, accessToken: AccessToken, key: String): UIO[Unit] =
+    private def complete(
+        answer: Answer,
+        accessToken: AccessToken,
+        accessTokenHash: AccessTokenHash
+    ): UIO[Unit] =
       for {
         exit <- introspect(accessToken)
                   .tapErrorCause(cause =>
@@ -87,7 +92,7 @@ object IntrospectionService {
                   .interruptible
                   .exit
         // A failure is not kept: the next request asks again
-        _ <- ZIO.succeed(answerCache.asMap.remove(key, answer)).when(exit.isFailure)
+        _ <- ZIO.succeed(answerCache.asMap.remove(accessTokenHash, answer)).when(exit.isFailure)
         _ <- answer.done(exit)
       } yield ()
 
@@ -119,13 +124,8 @@ object IntrospectionService {
         .expireAfterWrite(Duration.fromScala(introspectionConfig.cacheTime))
         // The clock of ZIO, so that the tests can set the time
         .ticker(() => Unsafe.unsafe(implicit unsafe => clock.unsafe.nanoTime()))
-        .build[String, Answer](),
+        .build[AccessTokenHash, Answer](),
       scope
-    )
-
-  private def hash(accessToken: AccessToken): String =
-    HexFormat.of.formatHex(
-      MessageDigest.getInstance("SHA-256").digest(accessToken.value.getBytes("UTF-8"))
     )
 
 }

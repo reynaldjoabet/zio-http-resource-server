@@ -3,6 +3,7 @@ package resourceserver.service.token
 import zio.*
 import zio.test.*
 
+import resourceserver.infra.CommonCacheCounter
 import resourceserver.model.{Scope, ScopeToken}
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.Subject
@@ -235,6 +236,24 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         found.forall(_ == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))),
         again == first
       )
+    },
+    test("counts the lookups of valid tokens, and not those of tokens that anybody can make up") {
+      val forged = token(sign = withES256(otherKey))
+      // A label of its own, because the counters are shared by all tests
+      ZIO.tagged("test", "token lookups") {
+        for {
+          accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
+          _                   <- TestClock.setTime(now)
+          _                   <- accessTokenVerifier.verify(accessToken(remembered)).repeatN(3)
+          refused             <- accessTokenVerifier.verify(accessToken(forged)).either.repeatN(4)
+          hits                <- CommonCacheCounter.AccessTokens.hits.value
+          misses              <- CommonCacheCounter.AccessTokens.misses.value
+        } yield assertTrue(
+          refused == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)),
+          hits.count == 3.0,
+          misses.count == 1.0
+        )
+      }
     },
     test("gives each of many tokens at the same moment its own claims") {
       val tokens = Vector.tabulate(20)(n => token(claims = _.updated("sub", s"\"user-$n\"")))

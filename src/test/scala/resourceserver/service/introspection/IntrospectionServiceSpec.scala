@@ -5,6 +5,7 @@ import zio.test.*
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
+import resourceserver.infra.CommonCacheCounter
 import resourceserver.model.{ClientId, HttpsUrl}
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.{ClientSigningKey, IntrospectionResponse}
@@ -69,6 +70,19 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         _     <- ZIO.foreachParDiscard(1 to 200)(_ => service.check(token))
         count <- calls.get
       } yield assertTrue(count == 1)
+    },
+    test("counts each call as a miss, and the requests that share it as hits") {
+      // A label of its own, because the counters are shared by all tests
+      ZIO.tagged("test", "introspection lookups") {
+        for {
+          service <- IntrospectionService.scoped(_ => ZIO.yieldNow.as(active), config)
+          _       <- ZIO.foreachParDiscard(1 to 200)(_ => service.check(token))
+          _       <- TestClock.adjust(11.seconds)
+          _       <- service.check(token)
+          hits    <- CommonCacheCounter.Introspection.hits.value
+          misses  <- CommonCacheCounter.Introspection.misses.value
+        } yield assertTrue(hits.count == 199.0, misses.count == 2.0)
+      }
     },
     test("a failure is not kept") {
       for {
