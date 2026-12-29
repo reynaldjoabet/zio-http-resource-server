@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Load test of the packaged server (`sbt stage`) with its production settings and logs, a PostgreSQL that waits for the
+# disk, and an authorization server. Each is a process of its own. Everything is in $WORK and is stopped at the end.
+#
+# Needs wrk, and PostgreSQL 19 from Homebrew or in PG_BIN.
+#
+#   bench/loadtest/run.sh                              # builds this folder and measures it
+#   BUILDS="before=/tmp/a after=/tmp/b" bench/loadtest/run.sh   # compares copies of `stage`, taking turns
+#   ROUNDS=3 DURATION=15 CONNECTIONS=64 bench/loadtest/run.sh
+#   PG_OPTIONS="-c wal_sync_method=fsync_writethrough" ...      # macOS: really waits for the disk
+#   SCENARIOS="dpop" PROFILE=/tmp/jfr ...              # also records each scenario with Java Flight Recorder
+#
+# Scenarios:
+#   health       the HTTP server alone, without our limits, logs and metrics
+#   refused      no token: what everything around the checks costs
+#   dpop         a valid token and a new proof in each request
+#   dpop-memory  the same without the database
+#
+# wrk and the database share the processor with the server. So compare results of one computer with each other, and
+# trust the processor time for each request more than the requests per second.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+WORK=${WORK:-$(mktemp -d)}
+ROUNDS=${ROUNDS:-1}
+DURATION=${DURATION:-12}
+WARMUP=${WARMUP:-12}
+CONNECTIONS=${CONNECTIONS:-64}
+THREADS=${THREADS:-2}
+TOKENS=${TOKENS:-1000}
+# Proofs for each second of a run. More than the server can answer
+RATE=${RATE:-22000}
+SCENARIOS=${SCENARIOS:-"health refused dpop dpop-memory"}
+PROFILE=${PROFILE:-}
+SERVER_OPTIONS=${SERVER_OPTIONS:-}
+PG_BIN=${PG_BIN:-/opt/homebrew/opt/postgresql@19/bin}
+PG_OPTIONS=${PG_OPTIONS:-}
+export PATH="$PG_BIN:$PATH"
+
+PORT=18080
+PG_PORT=55432
+ADDRESS="http://127.0.0.1:$PORT"
+RESULTS="$WORK/results.txt"
+SERVER_PID=""
+AUTHORIZATION_PID=""
+
+cleanup() {
+  set +e
+  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" && wait "$SERVER_PID"
+  [[ -n "$AUTHORIZATION_PID" ]] && kill "$AUTHORIZATION_PID" && wait "$AUTHORIZATION_PID"
+  [[ -f "$WORK/pg/postmaster.pid" ]] && pg_ctl -D "$WORK/pg" -m fast stop
+} >/dev/null 2>&1
+trap cleanup EXIT
+trap 'exit 143' INT TERM HUP
+
+(cd "$ROOT" && sbt --client "stage; bench/stage") >"$WORK/build.log" 2>&1 || { tail -30 "$WORK/build.log" >&2; exit 1; }
+STAGE=$(ls -d "$ROOT"/target/out/jvm/scala-*/zio-http-resource-server/universal/stage)
+BENCH=$(ls -d "$ROOT"/target/out/jvm/scala-*/zio-http-resource-server-bench/universal/stage)
+BUILDS=${BUILDS:-"current=$STAGE"}
+
+java -cp "$BENCH/lib/*" bench.LoadTestAuthorizationServer "$WORK" >"$WORK/authorization.log" 2>&1 &
+AUTHORIZATION_PID=$!
+
+initdb -D "$WORK/pg" -U owner -A trust -E UTF8 --no-sync >/dev/null
+pg_ctl -D "$WORK/pg" -l "$WORK/pg.log" -w \
+  -o "-p $PG_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' $PG_OPTIONS" start >/dev/null
+sql() { psql -h 127.0.0.1 -p "$PG_PORT" -U owner -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
+sql -c "CREATE ROLE api LOGIN" -f "$ROOT/src/main/resources/db/migration/V1__used_proofs.sql" \
+  -c "GRANT SELECT, INSERT, UPDATE, DELETE ON used_proof TO api"
+
+for _ in $(seq 60); do [[ -f "$WORK/server.env" ]] && break; sleep 0.5; done
+[[ -f "$WORK/server.env" ]] || { cat "$WORK/authorization.log" >&2; exit 1; }
+NONCE_KEY=$(openssl rand -base64 32)
+
+start_server() { # folder of the build, PROOF_STORE
+  # shellcheck disable=SC2086
+  (
+    set -a
+    # shellcheck disable=SC1091
+    source "$WORK/server.env"
+    HOST=127.0.0.1 PORT=$PORT METRICS_HOST=127.0.0.1 METRICS_PORT=19464 PUBLIC_URL=https://api.example/v1
+    ISSUER=https://as.example AUDIENCE=https://api.example CLIENT_ID=api DPOP_NONCE_KEY=$NONCE_KEY
+    ENVIRONMENT=development PROOF_STORE=$2 SHUTDOWN_DRAIN_SECONDS=0
+    DATABASE_HOST=127.0.0.1 DATABASE_PORT=$PG_PORT DATABASE_NAME=postgres DATABASE_USER=api
+    DATABASE_PASSWORD=unused DATABASE_TLS=disabled
+    exec java -Xms2g -Xmx2g --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow \
+      -XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints \
+      -Djavax.net.ssl.trustStore="$WORK/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit \
+      $SERVER_OPTIONS -cp "$1/lib/*" resourceserver.Main
+  ) >"$WORK/server.log" 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 60); do
+    curl -fs "$ADDRESS/health/ready" >/dev/null 2>&1 && return
+    sleep 0.5
+  done
+  tail -20 "$WORK/server.log" >&2
+  exit 1
+}
+
+stop_server() { kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null || true; SERVER_PID=""; }
+
+# Processor time in seconds, from [[dd-]hh:]mm:ss.cc
+seconds() { awk '{ n = split($1, part, /[-:]/); s = 0; for (i = 1; i <= n; i++) s = s * (i == 2 && n == 4 ? 24 : 60) + part[i]; sum += s } END { print sum + 0 }'; }
+server_time() { ps -o time= -p "$SERVER_PID" | seconds; }
+# Also of the processes that have ended, such as those of an earlier server, so only a difference means something
+database_time() { ps -Ao time=,command= | grep -E "[p]ostgres(:|.* -D $WORK)" | seconds; }
+
+load() { # scenario, seconds
+  case "$1" in
+    health) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/health/live" ;;
+    refused) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/me" ;;
+    dpop*)
+      java -cp "$BENCH/lib/*" bench.MintLoadProofs "$WORK" "$ADDRESS" "$TOKENS" $((RATE * $2)) >&2
+      before_load
+      wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency -s "$HERE/dpop.lua" "$ADDRESS" -- "$WORK" "$THREADS"
+      ;;
+  esac
+}
+before_load() { server_time >"$WORK/server-time"; database_time >"$WORK/database-time"; }
+
+measure() { # round, name of the build, scenario
+  load "$3" "$WARMUP" >/dev/null
+  [[ -n "$PROFILE" ]] && jcmd "$SERVER_PID" JFR.start name=load settings=profile >/dev/null
+  before_load
+  load "$3" "$DURATION" >"$WORK/wrk.txt"
+  local server database
+  server=$(server_time) database=$(database_time)
+  if [[ -n "$PROFILE" ]]; then
+    mkdir -p "$PROFILE"
+    jcmd "$SERVER_PID" JFR.dump name=load filename="$PROFILE/$2-$3-$1.jfr" >/dev/null
+    jcmd "$SERVER_PID" JFR.stop name=load >/dev/null
+  fi
+  awk -v round="$1" -v build="$2" -v scenario="$3" \
+    -v server="$server" -v server_before="$(cat "$WORK/server-time")" \
+    -v database="$database" -v database_before="$(cat "$WORK/database-time")" '
+    /requests in/ { requests = $1 }
+    /Requests\/sec/ { rate = $2 }
+    $1 == "50%" { median = $2 }
+    $1 == "99%" { slowest = $2 }
+    /Non-2xx/ { refused = $NF }
+    /Socket errors/ { errors = " " $0 }
+    END {
+      printf "%-5s %-10s %-12s %9.0f %9s %9s %9.0f %9.0f %9d%s\n", round, build, scenario, rate, median, slowest,
+        (server - server_before) * 1e6 / requests, (database - database_before) * 1e6 / requests, refused, errors
+    }' "$WORK/wrk.txt" | tee -a "$RESULTS"
+}
+
+printf '%-5s %-10s %-12s %9s %9s %9s %9s %9s %9s\n' round build scenario req/s median 99% server-us db-us not-2xx | tee "$RESULTS"
+for round in $(seq "$ROUNDS"); do
+  # The other way round in every second round, so that no build always comes first
+  order=$BUILDS
+  ((round % 2 == 0)) && order=$(tr ' ' '\n' <<<"$BUILDS" | tail -r 2>/dev/null || tr ' ' '\n' <<<"$BUILDS" | tac)
+  for build in $order; do
+    store=""
+    for scenario in $SCENARIOS; do
+      needed=postgres
+      [[ "$scenario" == dpop-memory ]] && needed=memory
+      if [[ "$store" != "$needed" ]]; then
+        [[ -n "$SERVER_PID" ]] && stop_server
+        start_server "${build#*=}" "$needed"
+        store=$needed
+      fi
+      measure "$round" "${build%%=*}" "$scenario"
+    done
+    stop_server
+    sql -c "TRUNCATE used_proof"
+  done
+done
+grep -hoE '"(ERROR|WARN)[^}]*' "$WORK/server.log" | sort | uniq -c | sort -rn | head -5 >&2 || true
+echo "Results: $RESULTS" >&2

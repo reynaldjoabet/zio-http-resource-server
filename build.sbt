@@ -109,11 +109,12 @@ lazy val root = (project in file("."))
     Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )
 
-// Measures single steps of a request with JMH. Not part of the library: `sbt --client "bench/Jmh/run"`
+// Measures single steps of a request with JMH (`sbt --client "bench/Jmh/run"`) and the whole server with
+// `bench/loadtest/run.sh`. Not part of the library
 lazy val bench = (project in file("bench"))
   // The test kit makes the tokens and proofs
   .dependsOn(root % "compile->test")
-  .enablePlugins(JmhPlugin)
+  .enablePlugins(JmhPlugin, JavaAppPackaging)
   .settings(
     name           := "zio-http-resource-server-bench",
     publish / skip := true,

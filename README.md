@@ -65,7 +65,7 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   `LargeBodies(limit, isTakenBy)` as its third argument. Everything else keeps the usual limit. A file is in memory as
   a whole, so limit how many can come at once.
 - **Database:** `database` is the pool that the used proofs share, with a limit of 2 seconds for each call.
-  It is `None` with `PROOF_STORE=memory`. `requireTables` stops the start when a migration is missing.
+  The used proofs need one connection of it at a time. It is `None` with `PROOF_STORE=memory`. `requireTables` stops the start when a migration is missing.
 - **Before the database opens:** override `beforeStart`, which runs before the server looks for its tables.
 - **Background work:** start it with `forkScoped`. It stops after the last request and before the database closes.
 - **Settings of its own:** give a class with both, and `(ServerConfig.config ++ MyConfig.config).map(...)`. All
@@ -441,13 +441,25 @@ GitHub runs them on Java 21 and 25 for every push and pull request to `main`, an
 Nothing warns about known vulnerabilities in the libraries: GitHub cannot read an sbt build. The scan of
 the [image](#image) finds them, so run it regularly.
 
-`sbt --client "Test/runMain resourceserver.ResourceServerLoadTest"` measures how many requests per
-second the whole server answers. It takes about a minute, and is not one of the tests. On an Apple M1
-that also ran the client and the database, with 64 connections:
+### Load test
 
-| Signatures checked by | Requests per second | Slowest 1% |
-|---|---|---|
-| Java | 3,000 to 3,300 | over 41 to 61 ms |
-| The native library | 4,100 to 6,400 | over 36 to 82 ms |
+`bench/loadtest/run.sh` builds the server and measures it with its production settings and logs, PostgreSQL and an
+authorization server, each in a process of its own. It needs `wrk` and PostgreSQL 19. The start of the script says how
+to compare two builds, use a slow disk or record a profile. `sbt --client "bench/Jmh/run"` measures single steps.
 
-The database of this test does not wait for the disk, so a real one is slower.
+Requests with a DPoP proof on an Apple M1 (8 cores) that also ran the client and the database, with 64 connections:
+
+| Database | Requests per second | Median | Slowest 1% |
+|---|---|---|---|
+| Fast disk | about 15,000 | 3.4 ms | over 29 to 42 ms |
+| Slow disk (about 10 ms for each write) | about 5,300 | 11 ms | over 45 ms |
+
+Other programs on the computer change these numbers by a third, so compare two builds in the same run. Two things
+keep a request cheap:
+
+- **The token** is checked once for each key that is in use, and the result is remembered for 5 minutes. Its times,
+  issuer and audience, and whether it was revoked, are still checked for each request, and a key that was withdrawn
+  stops counting at once when the keys are loaded again.
+- **The used proofs** that arrive while the database is writing are written together, in one statement.
+
+`sbt --client "Test/runMain resourceserver.ResourceServerLoadTest"` is a simpler one that needs only Docker.
