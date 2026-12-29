@@ -6,6 +6,7 @@ import resourceserver.model.jose.*
 import resourceserver.model.metadata.ResourceIdentifier
 import resourceserver.model.token.{AccessToken, CertificateThumbprint}
 import resourceserver.testkit.{RegisteredValues, TypeSuite}
+import resourceserver.testkit.TestCredentials.accessToken
 
 /**
   * The values of the extensions of OAuth 2.0.
@@ -72,6 +73,13 @@ class OAuthValuesSuite extends TypeSuite {
     "",
     "jwt"
   )
+  test("the hash of an access token is the one of the example in RFC 9449, figures 13 and 14") {
+    assertEquals(
+      AccessTokenHash.of(accessToken("Kz~8mXK1EalYznwH-LC-1fBAo.4Ljp~zsPE_NeO.gxU")),
+      AccessTokenHash("fUHyO2r2Z3DZ53EsNrWBb0xWXoaNy59IiKCAqksmQEo")
+    )
+  }
+
   test("the order of scopes does not matter") {
     assertEquals(Scope.either("b a"), Scope.either("a b"))
     assertEquals(Scope.either("b a").map(_.render), Right("a b"))

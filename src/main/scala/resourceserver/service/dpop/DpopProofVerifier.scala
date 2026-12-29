@@ -1,10 +1,8 @@
 package resourceserver.service.dpop
 
 import java.net.{URI, URISyntaxException}
-import java.nio.charset.StandardCharsets.US_ASCII
-import java.security.MessageDigest
 import java.time.Instant
-import java.util.{Base64, Locale}
+import java.util.Locale
 
 import zio.{Clock, IO, URLayer, ZIO, ZLayer}
 
@@ -116,7 +114,10 @@ object DpopProofVerifier {
             .claims[DpopProofClaims]
             .left
             .map(text => invalid(DpopProofError.InvalidClaims(text)))
-        _ <- require(dpopProofClaims.ath.contains(hash(accessToken)), DpopProofError.OtherToken)
+        _ <- require(
+               dpopProofClaims.ath.contains(AccessTokenHash.of(accessToken)),
+               DpopProofError.OtherToken
+             )
         _ <- require(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
         _ <- require(isSameUri(dpopProofClaims.htu, receivedRequest.uri), DpopProofError.OtherUri)
         _ <- require(!now.isAfter(acceptedUntil(dpopProofClaims)), DpopProofError.TooOld)
@@ -146,17 +147,9 @@ object DpopProofVerifier {
     private def invalid(dpopProofError: DpopProofError): AuthError =
       AuthError.InvalidDpopProof(dpopProofError)
 
-    // Both are SHA-256 as base64url text without padding, which is the rule of the two types
-
+    // SHA-256 as base64url text without padding, which is the rule of the type
     private def thumbprint(key: JWK): JwkThumbprint =
       JwkThumbprint.assume(key.computeThumbprint("SHA-256").toString)
-
-    private def hash(accessToken: AccessToken): AccessTokenHash =
-      AccessTokenHash.assume(
-        Base64.getUrlEncoder.withoutPadding.encodeToString(
-          MessageDigest.getInstance("SHA-256").digest(accessToken.value.getBytes(US_ASCII))
-        )
-      )
 
     private def isSameUri(
         sentHttpTargetUri: HttpTargetUri,

@@ -1,8 +1,13 @@
 package resourceserver.model.dpop
 
+import java.nio.charset.StandardCharsets.US_ASCII
+import java.security.MessageDigest
+import java.util.Base64
+
 import io.github.iltotore.iron.*
 import io.github.iltotore.iron.constraint.all.*
 import resourceserver.model.*
+import resourceserver.model.token.AccessToken
 
 // RFC 9449, OAuth 2.0 Demonstrating Proof of Possession (DPoP). `jkt` is a [[resourceserver.model.jose.JwkThumbprint]].
 
@@ -17,10 +22,21 @@ object DpopNonce extends RefinedSubtype[String, UnquotedAscii] {
 
 /**
   * An `ath`: the SHA-256 hash of the access token sent along with the proof (RFC 9449 section 4.2).
+  * What is remembered about a token is found by it too, so that the token itself is not kept.
   */
 type AccessTokenHash = AccessTokenHash.T
 object AccessTokenHash extends RefinedSubtype[String, SHA256Text] {
+
   given CanEqual[T, T] = CanEqual.derived
+
+  // Base64url text without padding of 32 bytes, which is the rule of the type
+  def of(accessToken: AccessToken): AccessTokenHash =
+    assume(
+      Base64.getUrlEncoder.withoutPadding.encodeToString(
+        MessageDigest.getInstance("SHA-256").digest(accessToken.value.getBytes(US_ASCII))
+      )
+    )
+
 }
 
 /**
