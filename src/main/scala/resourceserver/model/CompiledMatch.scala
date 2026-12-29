@@ -1,6 +1,6 @@
 package resourceserver.model
 
-import java.util.regex.Pattern
+import java.util.regex.{Matcher, Pattern}
 
 import scala.collection.concurrent.TrieMap
 import scala.compiletime.constValue
@@ -25,7 +25,32 @@ object CompiledMatch {
     * that has the rule.
     */
   def matches(value: String, regex: String): Boolean =
-    patterns.getOrElseUpdate(regex, Pattern.compile(regex)).matcher(value).matches
+    patterns.getOrElseUpdate(regex, Pattern.compile(listCharacters(regex))).matcher(value).matches
+
+  /**
+    * Characters in brackets, such as `[a-z0-9]`.
+    */
+  private val CharacterClass = Pattern.compile("""\\.|(\[(?:\\.|[^\\\]])+\])""")
+
+  /**
+    * The same expression with every character of a class instead of its ranges. Java finds a
+    * character of a list in a table, but goes through the ranges one after the other, which takes 2
+    * to 3 times as long for a token. A class with characters outside ASCII stays as it is.
+    */
+  private[model] def listCharacters(regex: String): String =
+    CharacterClass
+      .matcher(regex)
+      .replaceAll { found =>
+        val characterClass = Option(found.group(1)).map(Pattern.compile(_).asMatchPredicate)
+        val listed         = characterClass.map(isInClass =>
+          (Char.MinValue to Char.MaxValue).filter(char => isInClass.test(char.toString))
+        )
+        Matcher.quoteReplacement(listed match {
+          case Some(chars) if chars.nonEmpty && chars.last < 128 =>
+            chars.map(char => f"\\x${char.toInt}%02X").mkString("[", "", "]")
+          case _ => found.group
+        })
+      }
 
   inline given [V <: String] => Constraint[String, CompiledMatch[V]] {
 
