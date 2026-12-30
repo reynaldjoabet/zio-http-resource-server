@@ -81,9 +81,9 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     * The message and the details of each line since then. Not the entries themselves: they hold the
     * whole state of a fiber, which a failed assertion cannot print.
     */
-  private def lines(before: Int): UIO[List[(String, Map[String, String])]] =
+  private def lines(before: Int): UIO[List[(message: String, details: Map[String, String])]] =
     ZTestLogger.logOutput.map(
-      _.drop(before).toList.map(entry => (entry.message(), entry.annotations))
+      _.drop(before).toList.map(entry => (message = entry.message(), details = entry.annotations))
     )
 
   private val count = ZTestLogger.logOutput.map(_.size)
@@ -93,20 +93,20 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
       ZIO
         .foreach(List("found" -> "200", "missing" -> "404", "broken" -> "failed")) { (id, status) =>
           for {
-            routes <- protect(accepts)
-            before <- count
-            _      <- get(routes, id).exit
-            logged <- lines(before)
-            line    = logged.filter((message, _) => message == "Request answered")
+            routes     <- protect(accepts)
+            before     <- count
+            _          <- get(routes, id).exit
+            logged     <- lines(before)
+            answerLines = logged.filter(_.message == "Request answered")
           } yield assertTrue(
-            line.map((_, details) => details) ==
+            answerLines.map(_.details) ==
               List(
                 sender ++ Map("method" -> "GET", "route" -> "/accounts/{id}", "status" -> status)
               ),
             // The lines of the route itself say who as well
             logged
-              .filter((message, _) => message == "Working")
-              .map((_, details) => details) == List.fill(if (id == "found") 1 else 0)(sender)
+              .filter(_.message == "Working")
+              .map(_.details) == List.fill(if (id == "found") 1 else 0)(sender)
           )
         }
         .map(_.reduce(_ && _))
@@ -120,7 +120,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         _       <- begun.await
         _       <- running.interrupt
         logged  <- lines(before)
-      } yield assertTrue(logged.flatMap((_, details) => details.get("status")) == List("cancelled"))
+      } yield assertTrue(logged.flatMap(_.details.get("status")) == List("cancelled"))
     },
     test("names the sender of a refused request only when its token was checked") {
       for {
@@ -132,7 +132,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         logged  <- lines(before)
         common   = Map("method" -> "GET", "route" -> "/accounts/{id}", "status" -> "401")
       } yield assertTrue(
-        logged.map((_, details) => details) == List(
+        logged.map(_.details) == List(
           sender ++ common + ("problem" -> "Revoked"),
           common + ("problem"           -> "BadSignature")
         )
@@ -151,7 +151,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         others <- lines(before).map(_.drop(flood.size))
       } yield assertTrue(
         flood.size == 100,
-        others.map((message, _) => message) == List("Request refused", "Request not decided")
+        others.map(_.message) == List("Request refused", "Request not decided")
       )
     }
   ) @@ TestAspect.sequential @@ TestAspect.silentLogging @@

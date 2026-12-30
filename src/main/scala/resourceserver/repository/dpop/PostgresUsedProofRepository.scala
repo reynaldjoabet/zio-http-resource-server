@@ -30,9 +30,10 @@ final class PostgresUsedProofRepository private (
     */
   def markUsed(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
     Clock.instant.flatMap { now =>
-      val seconds = JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
+      val retentionSeconds =
+        JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
       batcher
-        .attemptCall(UsedProof(hash(proofId), seconds))
+        .attemptCall(UsedProof(hash(proofId), retentionSeconds))
         .mapError(_ => AuthError.Unavailable("used proofs"))
     }
 
@@ -42,7 +43,9 @@ final class PostgresUsedProofRepository private (
   private[dpop] val deleteExpired: Task[Int] = {
     val batch                     = database.attemptConnect(deleteExpiredBatch.run())
     def loop(sum: Int): Task[Int] =
-      batch.flatMap(count => if (count < BatchSize) ZIO.succeed(sum + count) else loop(sum + count))
+      batch.flatMap(count =>
+        if (count < DeleteBatchSize) ZIO.succeed(sum + count) else loop(sum + count)
+      )
     loop(0)
   }
 
@@ -59,19 +62,19 @@ object PostgresUsedProofRepository {
     */
   private val MarginSeconds = 60.0
 
-  private val BatchSize = 5000
+  private val DeleteBatchSize = 5000
 
   // One batch is sent after the other. Two at the same moment were not faster in the load test (`bench/loadtest`), and
   // slower with a slow disk, because one waited for the other
-  private val MaxBatch = 500
+  private val MaxInsertBatchSize = 500
   // Far more than the requests that the server works on. An answer takes at most as long as three calls
-  private val MaxWaiting = 1000
+  private val MaxWaitingProofs = 1000
 
   /**
-    * @param seconds
+    * @param retentionSeconds
     *   how long to keep it
     */
-  private final class UsedProof(val hash: Array[Byte], val seconds: Double) {
+  private final class UsedProof(val hash: Array[Byte], val retentionSeconds: Double) {
 
     /**
       * The hash as text, because arrays are compared by reference.
@@ -89,9 +92,11 @@ object PostgresUsedProofRepository {
   )(usedProofs: Chunk[UsedProof]): Task[Chunk[Boolean]] =
     database
       .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
-      .map { inserted =>
-        val newKeys = scala.collection.mutable.HashSet.from(inserted.map(HexFormat.of.formatHex(_)))
-        usedProofs.map(usedProof => newKeys.remove(usedProof.key))
+      .map { insertedHashes =>
+        val insertedKeys = scala.collection.mutable.HashSet.from(
+          insertedHashes.iterator.map(HexFormat.of.formatHex(_))
+        )
+        usedProofs.map(usedProof => insertedKeys.remove(usedProof.key))
       }
       .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
 
@@ -103,11 +108,12 @@ object PostgresUsedProofRepository {
     * same proofs do not wait for each other for ever.
     */
   private def insertUnlessUsed(usedProofs: Chunk[UsedProof]): Returning[Array[Byte]] = {
-    val hashes  = SqlArray("bytea", usedProofs.map(_.hash).toArray)
-    val seconds = SqlArray("float8", usedProofs.map(proof => Double.box(proof.seconds)).toArray)
+    val hashes           = SqlArray("bytea", usedProofs.map(_.hash).toArray)
+    val retentionSeconds =
+      SqlArray("float8", usedProofs.map(proof => Double.box(proof.retentionSeconds)).toArray)
     sql"""INSERT INTO used_proof (proof_hash, expires_at)
       |SELECT proof_hash, now() + make_interval(secs => seconds)
-      |FROM unnest($hashes, $seconds) AS sent (proof_hash, seconds)
+      |FROM unnest($hashes, $retentionSeconds) AS sent (proof_hash, seconds)
       |ORDER BY proof_hash
       |ON CONFLICT (proof_hash) DO UPDATE SET expires_at = excluded.expires_at
       |WHERE used_proof.expires_at <= now()
@@ -155,7 +161,7 @@ object PostgresUsedProofRepository {
   private val deleteExpiredBatch: Update =
     sql"""DELETE FROM used_proof WHERE proof_hash = ANY(ARRAY(
       |  SELECT proof_hash FROM used_proof WHERE expires_at <= now()
-      |  ORDER BY expires_at LIMIT $BatchSize FOR UPDATE SKIP LOCKED
+      |  ORDER BY expires_at LIMIT $DeleteBatchSize FOR UPDATE SKIP LOCKED
       |))""".stripMargin.update
 
   /**
@@ -180,7 +186,7 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(mayUse)
-      batcher                    <- CommonBatcher.scoped(MaxBatch, MaxWaiting)(markAll(database))
+      batcher                    <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
       postgresUsedProofRepository = PostgresUsedProofRepository(database, batcher)
       _                          <- postgresUsedProofRepository.deleteExpired
              .flatMap(count =>

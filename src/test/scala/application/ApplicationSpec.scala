@@ -1,5 +1,9 @@
 package application
 
+import java.net.{ConnectException, InetSocketAddress, Socket}
+
+import scala.util.Using
+
 import zio.*
 import zio.http.{handler, Method, Request, Response, Routes}
 import zio.test.*
@@ -60,6 +64,17 @@ object ApplicationSpec extends ZIOSpecDefault {
     sql"INSERT INTO note VALUES ('anna'), ('anna'), ('ben')".update.run()
   }
 
+  private def connectionRefused(port: Int): Task[Boolean] = ZIO.attemptBlocking {
+    Using.resource(Socket()) { socket =>
+      try {
+        socket.connect(InetSocketAddress("127.0.0.1", port), 1000)
+        false
+      } catch {
+        case _: ConnectException => true
+      }
+    }
+  }
+
   def spec = suite("an application with the server as a library")(
     test("has its own routes, protected, with the database of the server") {
       for {
@@ -100,20 +115,22 @@ object ApplicationSpec extends ZIOSpecDefault {
         testDatabase <- TestDatabase.scoped()
         _            <- withNotes(testDatabase)
         closed       <- Promise.make[Nothing, Long]
-        _            <- ZIO.scoped(
-               TestResourceServer.start(
-                 testDatabase = Some(testDatabase),
-                 api = foundDatabase =>
-                   api(foundDatabase) <* ZIO.addFinalizer(
-                     ZIO.foreachDiscard(foundDatabase)(
-                       _.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
-                         .flatMap(closed.succeed(_))
-                     )
-                   )
-               )
-             )
-        count <- closed.poll.someOrFail(IllegalStateException("Did not close")).flatten
-      } yield assertTrue(count == 3L)
+        server       <- ZIO.scoped(
+                    TestResourceServer.start(
+                      testDatabase = Some(testDatabase),
+                      api = foundDatabase =>
+                        api(foundDatabase) <* ZIO.addFinalizer(
+                          ZIO.foreachDiscard(foundDatabase)(
+                            _.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
+                              .flatMap(closed.succeed(_))
+                          )
+                        )
+                    )
+                  )
+        count         <- closed.poll.someOrFail(IllegalStateException("Did not close")).flatten
+        apiClosed     <- connectionRefused(server.port)
+        metricsClosed <- connectionRefused(server.metricsPort)
+      } yield assertTrue(count == 3L, apiClosed, metricsClosed)
     },
     test("undoes a transaction that ends with an error, or that changes too many rows") {
       for {

@@ -25,6 +25,8 @@ import resourceserver.testkit.TestResourceServer
   */
 object ResourceServerLoadTest extends ZIOAppDefault {
 
+  private type Measurement = (status: Int, elapsedNanos: Long)
+
   private val Connections = List(8, 64)
   private val Tokens      = 100
   private val Proofs      = 80_000
@@ -76,19 +78,23 @@ object ResourceServerLoadTest extends ZIOAppDefault {
       requests: Vector[Array[Byte]],
       next: AtomicInteger,
       end: Long
-  ): Vector[(status: Int, nanos: Long)] =
+  ): Vector[Measurement] =
     Using.resource(Socket(InetAddress.getLoopbackAddress, port)) { socket =>
       socket.setTcpNoDelay(true)
-      val in    = BufferedInputStream(socket.getInputStream)
-      val found = Vector.newBuilder[(status: Int, nanos: Long)]
-      var index = next.getAndIncrement()
+      socket.setSoTimeout(20_000)
+      val in           = BufferedInputStream(socket.getInputStream)
+      val measurements = Vector.newBuilder[Measurement]
+      var index        = next.getAndIncrement()
       while (index < requests.length && java.lang.System.nanoTime < end) {
         val begun = java.lang.System.nanoTime
         socket.getOutputStream.write(requests(index))
-        found += readStatus(in) -> (java.lang.System.nanoTime - begun)
+        measurements += ((
+          status = readStatus(in),
+          elapsedNanos = java.lang.System.nanoTime - begun
+        ))
         index = next.getAndIncrement()
       }
-      found.result()
+      measurements.result()
     }
 
   /**
@@ -109,14 +115,15 @@ object ResourceServerLoadTest extends ZIOAppDefault {
       if (char != '\r') line.append(char.toChar)
       char = in.read()
     }
+    if (char < 0) throw java.io.EOFException("Connection closed during HTTP response headers")
     line.result().toLowerCase(java.util.Locale.ROOT)
   }
 
-  private def summary(sent: Vector[(status: Int, nanos: Long)], seconds: Double): String = {
-    val times            = sent.map((_, nanos) => nanos).sorted
+  private def summary(sent: Vector[Measurement], seconds: Double): String = {
+    val times            = sent.map(_.elapsedNanos).sorted
     def at(part: Double) =
       f"${times((times.length * part).toInt.min(times.length - 1)) / 1e6}%.1f ms"
-    val statuses = sent.groupMapReduce((status, _) => status)(_ => 1)(_ + _)
+    val statuses = sent.groupMapReduce(_.status)(_ => 1)(_ + _)
     f"${sent.length / seconds}%.0f requests/s, median ${at(0.5)}, slowest 1%% over ${at(0.99)}, statuses ${statuses.mkString(", ")}"
   }
 

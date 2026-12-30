@@ -58,20 +58,26 @@ object TestHttpsServer {
       directory <- ZIO.acquireRelease(
                      ZIO.attemptBlocking(Files.createTempDirectory("test-https-server"))
                    )(delete(_).orDie)
-      keys    <- createKeys(directory.resolve("keys.p12"), name)
-      context <- ZIO.attemptBlocking(sslContext(keys))
-      threads <- ZIO.acquireRelease(ZIO.succeed(Executors.newVirtualThreadPerTaskExecutor()))(all =>
-                   ZIO.succeed(all.shutdownNow()).unit
-                 )
-      server <- ZIO.acquireRelease(ZIO.attemptBlocking {
-                  val server =
-                    HttpsServer.create(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
-                  server.setExecutor(threads)
-                  server.setHttpsConfigurator(HttpsConfigurator(context))
-                  val _ = server.createContext("/", exchange => handle(exchange, answer))
-                  server.start()
-                  server
-                })(server => ZIO.succeedBlocking(server.stop(0)))
+      keys     <- createKeys(directory.resolve("keys.p12"), name)
+      context  <- ZIO.attemptBlocking(sslContext(keys))
+      executor <- ZIO.acquireRelease(ZIO.succeed(Executors.newVirtualThreadPerTaskExecutor()))(
+                    executor =>
+                      ZIO.attemptBlocking {
+                        val _ = executor.shutdownNow()
+                        if (!executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS))
+                          throw IllegalStateException("HTTPS handlers did not terminate")
+                      }.orDie
+                  )
+      server <- ZIO.acquireRelease(ZIO.attemptBlocking(HttpsServer.create()))(server =>
+                  ZIO.succeedBlocking(server.stop(0))
+                )
+      _ <- ZIO.attemptBlocking {
+             server.setExecutor(executor)
+             server.setHttpsConfigurator(HttpsConfigurator(context))
+             val _ = server.createContext("/", exchange => handle(exchange, answer))
+             server.bind(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
+             server.start()
+           }
       pem  = java.util.Base64.getMimeEncoder.encodeToString(keys.getCertificate("server").getEncoded)
       file = directory.resolve("certificate.pem")
       _   <- ZIO.attemptBlocking(
@@ -86,15 +92,15 @@ object TestHttpsServer {
       exchange: com.sun.net.httpserver.HttpExchange,
       answer: Received => Option[Answer]
   ): Unit = {
-    val received = Received(
-      exchange.getRequestMethod,
-      exchange.getRequestURI.getPath,
-      Option(exchange.getRequestHeaders.getFirst("Content-Type")).getOrElse(""),
-      String(exchange.getRequestBody.readAllBytes(), UTF_8),
-      Option(exchange.getRequestURI.getRawQuery).getOrElse(""),
-      headers(exchange)
-    )
-    try
+    try {
+      val received = Received(
+        exchange.getRequestMethod,
+        exchange.getRequestURI.getPath,
+        Option(exchange.getRequestHeaders.getFirst("Content-Type")).getOrElse(""),
+        String(exchange.getRequestBody.readAllBytes(), UTF_8),
+        Option(exchange.getRequestURI.getRawQuery).getOrElse(""),
+        headers(exchange)
+      )
       answer(received).foreach { foundAnswer =>
         foundAnswer.headers.foreach((name, value) => exchange.getResponseHeaders.set(name, value))
         val bytes = foundAnswer.body.getBytes(UTF_8)
@@ -104,7 +110,7 @@ object TestHttpsServer {
         )
         exchange.getResponseBody.write(bytes)
       }
-    finally exchange.close()
+    } finally exchange.close()
   }
 
   private def headers(exchange: com.sun.net.httpserver.HttpExchange): Map[String, String] = {
