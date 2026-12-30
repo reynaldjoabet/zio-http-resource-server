@@ -98,30 +98,34 @@ object DpopProofVerifier {
       for {
         dpopProof <- singleProof(proofHeaders)
         message   <- SignedJwt.read(dpopProof.value).toRight(invalid(DpopProofError.Malformed))
-        _         <- require(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
-        _         <- require(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
+        _         <- checkCondition(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
+        _         <- checkCondition(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
         key       <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
-        _         <- require(message.canBeSignedBy(key), DpopProofError.BadSignature)
+        _         <- checkCondition(message.canBeSignedBy(key), DpopProofError.BadSignature)
         // Before the signature, so that the server only calculates with a key that the token names
         _ <- Either.cond(
                thumbprint(key) == boundTo,
                (),
                AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
              )
-        _               <- require(message.isSignedBy(key), DpopProofError.BadSignature)
+        _               <- checkCondition(message.isSignedBy(key), DpopProofError.BadSignature)
         dpopProofClaims <-
           message
             .claims[DpopProofClaims]
             .left
             .map(text => invalid(DpopProofError.InvalidClaims(text)))
-        _ <- require(
+        _ <- checkCondition(
                dpopProofClaims.ath.contains(AccessTokenHash.of(accessToken)),
                DpopProofError.OtherToken
              )
-        _ <- require(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
-        _ <- require(isSameUri(dpopProofClaims.htu, receivedRequest.uri), DpopProofError.OtherUri)
-        _ <- require(!now.isAfter(acceptedUntil(dpopProofClaims)), DpopProofError.TooOld)
-        _ <- require(
+        _ <-
+          checkCondition(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
+        _ <- checkCondition(
+               isSameUri(dpopProofClaims.htu, receivedRequest.uri),
+               DpopProofError.OtherUri
+             )
+        _ <- checkCondition(!now.isAfter(acceptedUntil(dpopProofClaims)), DpopProofError.TooOld)
+        _ <- checkCondition(
                !dpopProofClaims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
                DpopProofError.InTheFuture
              )
@@ -141,8 +145,8 @@ object DpopProofVerifier {
     private def acceptedUntil(dpopProofClaims: DpopProofClaims): Instant =
       dpopProofClaims.iat.plusNanos(config.maxAge.toNanos)
 
-    private def require(valid: Boolean, dpopProofError: DpopProofError): Either[AuthError, Unit] =
-      Either.cond(valid, (), invalid(dpopProofError))
+    private def checkCondition(condition: Boolean, error: DpopProofError): Either[AuthError, Unit] =
+      Either.cond(condition, (), invalid(error))
 
     private def invalid(dpopProofError: DpopProofError): AuthError =
       AuthError.InvalidDpopProof(dpopProofError)

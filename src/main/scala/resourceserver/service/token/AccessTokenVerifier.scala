@@ -119,8 +119,8 @@ object AccessTokenVerifier {
     private def parseAccessToken(accessToken: AccessToken): Either[AccessTokenError, SignedJwt] =
       for {
         signedToken <- SignedJwt.read(accessToken.value).toRight(AccessTokenError.Malformed)
-        _           <- require(signedToken.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
-        _           <- require(signedToken.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
+        _           <- checkCondition(signedToken.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
+        _           <- checkCondition(signedToken.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
       } yield signedToken
 
     private def checkClaims(
@@ -130,11 +130,17 @@ object AccessTokenVerifier {
       val earliestValidTime = now.minusNanos(config.clockSkew.toNanos)
       val latestValidTime   = now.plusNanos(config.clockSkew.toNanos)
       for {
-        _ <- require(accessTokenClaims.iss == config.issuer, AccessTokenError.WrongIssuer)
+        _ <- checkCondition(accessTokenClaims.iss == config.issuer, AccessTokenError.WrongIssuer)
         _ <-
-          require(accessTokenClaims.aud.contains(config.audience), AccessTokenError.WrongAudience)
-        _ <- require(earliestValidTime.isBefore(accessTokenClaims.exp), AccessTokenError.Expired)
-        _ <- require(
+          checkCondition(
+            accessTokenClaims.aud.contains(config.audience),
+            AccessTokenError.WrongAudience
+          )
+        _ <- checkCondition(
+               earliestValidTime.isBefore(accessTokenClaims.exp),
+               AccessTokenError.Expired
+             )
+        _ <- checkCondition(
                (accessTokenClaims.iat :: accessTokenClaims.nbf.toList)
                  .forall(!_.isAfter(latestValidTime)),
                AccessTokenError.NotYetValid
@@ -142,11 +148,11 @@ object AccessTokenVerifier {
       } yield ()
     }
 
-    private def require(
-        valid: Boolean,
-        accessTokenError: => AccessTokenError
+    private def checkCondition(
+        condition: Boolean,
+        error: => AccessTokenError
     ): Either[AccessTokenError, Unit] =
-      Either.cond(valid, (), accessTokenError)
+      Either.cond(condition, (), error)
 
   }
 
