@@ -90,7 +90,8 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
         _     <- begun.await
         _     <- first.interrupt
         // The work ends a moment after the client's request
-        next <- send.repeatUntil(_ == 200)
+        _    <- TestClock.adjust(Duration.Zero)
+        next <- send
       } yield assertTrue(next == 200)
     },
     test("ends a request that takes too long, and gives its place back") {
@@ -104,7 +105,8 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
         _     <- begun.await
         _     <- TestClock.adjust(11.seconds)
         ended <- first.join
-        next  <- send.repeatUntil(_ == 200)
+        _     <- TestClock.adjust(Duration.Zero)
+        next  <- send
       } yield assertTrue(ended == 503, next == 200)
     },
     test("an answer about a crash does not say what happened") {

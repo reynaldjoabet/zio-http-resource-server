@@ -191,15 +191,24 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
                                            )
                                          )
                                          .flatMap(PostgresUsedProofRepository.scoped)
-        until  <- inAMinute
-        _      <- postgresUsedProofRepository.markUsed(proof, until)
-        locked <- Promise.make[Nothing, Unit]
-        lock   <-
-          (locked.succeed(()) *> testDatabase.transact {
-            val _ = sql"LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE".update.run()
-            sql"SELECT pg_sleep(4)::text".query[String].run()
-          }).fork
-        _                      <- locked.await *> ZIO.sleep(500.millis)
+        until <- inAMinute
+        _     <- postgresUsedProofRepository.markUsed(proof, until)
+        lock  <- testDatabase.transact {
+                  val _ = sql"LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE".update.run()
+                  sql"SELECT pg_sleep(4)::text".query[String].run()
+                }.fork
+        // Wait for PostgreSQL to grant the lock before timing the blocked call.
+        _ <- testDatabase
+               .transact {
+                 sql"""SELECT EXISTS (
+            SELECT FROM pg_locks
+            WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND relation = 'used_proof'::regclass
+              AND mode = 'AccessExclusiveLock' AND granted
+          )""".query[Boolean].run().contains(true)
+               }
+               .repeat(Schedule.recurUntil[Boolean](identity).addDelay(_ => 20.millis))
+               .timeoutFail(new IllegalStateException("Table lock was not observed"))(5.seconds)
         (time, markUsedResult) <- postgresUsedProofRepository.markUsed(proof, until).either.timed
         _                      <- lock.join
         again                  <- postgresUsedProofRepository.markUsed(proof, until)
