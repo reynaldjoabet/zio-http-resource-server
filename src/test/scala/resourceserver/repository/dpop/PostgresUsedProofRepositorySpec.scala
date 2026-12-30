@@ -47,12 +47,13 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         servers      <- ZIO.foreach(1 to 3)(_ => connect(testDatabase))
         until        <- inAMinute
         // Each in another order, and each proof twice on each server
-        found <- ZIO.foreachPar(servers.toVector.zipWithIndex)((server, seed) =>
-                   ZIO.foreachPar(
-                     scala.util.Random(seed).shuffle(Vector.range(0, 400) ++ Vector.range(0, 400))
-                   )(n => server.markUsed(proof.copy(jti = JwtId.assume(s"$n")), until).map(n -> _))
-                 )
-        first = found.flatten.collect { case (n, true) => n }
+        resultsByServer <-
+          ZIO.foreachPar(servers.toVector.zipWithIndex)((server, seed) =>
+            ZIO.foreachPar(
+              scala.util.Random(seed).shuffle(Vector.range(0, 400) ++ Vector.range(0, 400))
+            )(n => server.markUsed(proof.copy(jti = JwtId.assume(s"$n")), until).map(n -> _))
+          )
+        first = resultsByServer.flatten.collect { case (n, true) => n }
         rows <- testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
       } yield assertTrue(first.sorted == Vector.range(0, 400), rows == 400L)
     },
@@ -65,8 +66,9 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
         _                           <- testDatabase.transact(
                sql"UPDATE used_proof SET expires_at = now() - interval '1 second'".update.run()
              )
-        found <- ZIO.foreachPar(1 to 50)(_ => postgresUsedProofRepository.markUsed(proof, until))
-      } yield assertTrue(found.count(identity) == 1)
+        firstUseFlags <-
+          ZIO.foreachPar(1 to 50)(_ => postgresUsedProofRepository.markUsed(proof, until))
+      } yield assertTrue(firstUseFlags.count(identity) == 1)
     },
     test("keeps a proof a minute longer than it is valid, by the clock of the database") {
       for {
@@ -102,10 +104,10 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
     },
     test("does not start without its table") {
       for {
-        testDatabase <- TestDatabase.scoped(migrated = false)
-        found        <- connect(testDatabase).either
+        testDatabase     <- TestDatabase.scoped(migrated = false)
+        connectionResult <- connect(testDatabase).either
       } yield assertTrue(
-        found.left.toOption.exists(failure =>
+        connectionResult.left.toOption.exists(failure =>
           s"${failure.getMessage}".contains("run the migrations")
         )
       )
@@ -158,14 +160,14 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
     test("names every table that is missing, in the order in which they are asked for") {
       ZIO.scoped {
         for {
-          testDatabase   <- TestDatabase.scoped()
-          commonDatabase <- CommonDatabase.scoped(testDatabase.config)
-          found          <-
+          testDatabase       <- TestDatabase.scoped()
+          commonDatabase     <- CommonDatabase.scoped(testDatabase.config)
+          missingTablesError <-
             commonDatabase.requireTables(List("used_proof", "notes", "other.accounts")).flip
           allThere <- commonDatabase.requireTables(List("used_proof")).either
           none     <- commonDatabase.requireTables(Nil).either
         } yield assertTrue(
-          found.getMessage == "Tables are missing: notes, other.accounts. Run the migrations",
+          missingTablesError.getMessage == "Tables are missing: notes, other.accounts. Run the migrations",
           allThere.isRight,
           none.isRight
         )
@@ -173,10 +175,10 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
     },
     test("does not wait for a database that refuses the password") {
       for {
-        testDatabase       <- TestDatabase.scoped()
-        wrongDatabaseConfig = testDatabase.config.copy(password = Config.Secret("wrong"))
-        (duration, found)  <- CommonDatabase.scoped(wrongDatabaseConfig).either.timed
-      } yield assertTrue(found.isLeft, duration.toMillis < 10_000L)
+        testDatabase                 <- TestDatabase.scoped()
+        wrongDatabaseConfig           = testDatabase.config.copy(password = Config.Secret("wrong"))
+        (duration, connectionResult) <- CommonDatabase.scoped(wrongDatabaseConfig).either.timed
+      } yield assertTrue(connectionResult.isLeft, duration.toMillis < 10_000L)
     },
     test("refuses when the database does not answer in time, and works again afterwards") {
       for {
@@ -197,12 +199,12 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
             val _ = sql"LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE".update.run()
             sql"SELECT pg_sleep(4)::text".query[String].run()
           }).fork
-        _             <- locked.await *> ZIO.sleep(500.millis)
-        (time, found) <- postgresUsedProofRepository.markUsed(proof, until).either.timed
-        _             <- lock.join
-        again         <- postgresUsedProofRepository.markUsed(proof, until)
+        _                      <- locked.await *> ZIO.sleep(500.millis)
+        (time, markUsedResult) <- postgresUsedProofRepository.markUsed(proof, until).either.timed
+        _                      <- lock.join
+        again                  <- postgresUsedProofRepository.markUsed(proof, until)
       } yield assertTrue(
-        found == Left(AuthError.Unavailable("used proofs")),
+        markUsedResult == Left(AuthError.Unavailable("used proofs")),
         time.toMillis < 3500L,
         !again
       )

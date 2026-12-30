@@ -73,13 +73,13 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
   def spec = suite("LargeAnswerMiddleware")(
     test("sends a large answer whole, one after the other") {
       for {
-        port <- server(30.seconds)
-        all  <- ZIO.foreach(1 to 3)(_ => get(port, "/large"))
+        port    <- server(30.seconds)
+        replies <- ZIO.foreach(1 to 3)(_ => get(port, "/large"))
       } yield assertTrue(
-        all.forall(_.status == 200),
-        all.forall(_.headers.get("content-length").contains(Large.toString)),
-        all.forall(_.headers.get("content-type").exists(_.startsWith("text/plain")))
-      ) && assertTrue(all.forall(_.body == text))
+        replies.forall(_.status == 200),
+        replies.forall(_.headers.get("content-length").contains(Large.toString)),
+        replies.forall(_.headers.get("content-type").exists(_.startsWith("text/plain")))
+      ) && assertTrue(replies.forall(_.body == text))
     },
     test("refuses a large answer while another client does not read its own, and small ones not") {
       for {

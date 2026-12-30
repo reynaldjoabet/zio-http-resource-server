@@ -65,14 +65,15 @@ object AccessTokenVerifier {
 
     def verify(accessToken: AccessToken): IO[AuthError, AccessTokenClaims] =
       for {
-        message     <- ZIO.fromEither(parseAccessToken(accessToken)).mapError(AuthError.InvalidToken(_))
-        found       <- signingKeys.find(message.keyId)
-        now         <- Clock.instant
-        suitableKeys = found.filter(message.canBeSignedBy)
-        _           <- ZIO
+        signedToken <-
+          ZIO.fromEither(parseAccessToken(accessToken)).mapError(AuthError.InvalidToken(_))
+        candidateKeys <- signingKeys.find(signedToken.keyId)
+        now           <- Clock.instant
+        suitableKeys   = candidateKeys.filter(signedToken.canBeSignedBy)
+        _             <- ZIO
                .fail(AuthError.InvalidToken(AccessTokenError.UnknownKey))
                .when(suitableKeys.isEmpty)
-        accessTokenClaims <- signedClaims(accessToken, message, suitableKeys)
+        accessTokenClaims <- signedClaims(accessToken, signedToken, suitableKeys)
                                .mapError(AuthError.InvalidToken(_))
         _ <- ZIO.fromEither(checkClaims(accessTokenClaims, now)).mapError(AuthError.InvalidToken(_))
       } yield accessTokenClaims
@@ -89,52 +90,53 @@ object AccessTokenVerifier {
       */
     private def signedClaims(
         accessToken: AccessToken,
-        message: SignedJwt,
+        signedToken: SignedJwt,
         suitableKeys: List[JWK]
     ): IO[AccessTokenError, AccessTokenClaims] =
       ZIO.suspendSucceed {
-        val key = (AccessTokenHash.of(accessToken), suitableKeys)
-        Option(claimsCache.getIfPresent(key)) match {
+        val cacheKey = (AccessTokenHash.of(accessToken), suitableKeys)
+        Option(claimsCache.getIfPresent(cacheKey)) match {
           case Some(accessTokenClaims) =>
             CommonCacheCounter.AccessTokens.countHit.as(accessTokenClaims)
           case None =>
             ZIO
-              .fromEither(checkSignature(message, suitableKeys))
+              .fromEither(checkSignature(signedToken, suitableKeys))
               .tap(accessTokenClaims =>
-                ZIO.succeed(claimsCache.put(key, accessTokenClaims)) *>
+                ZIO.succeed(claimsCache.put(cacheKey, accessTokenClaims)) *>
                   CommonCacheCounter.AccessTokens.countMiss
               )
         }
       }
 
     private def checkSignature(
-        message: SignedJwt,
+        signedToken: SignedJwt,
         suitableKeys: List[JWK]
     ): Either[AccessTokenError, AccessTokenClaims] =
-      if (suitableKeys.exists(message.isSignedBy))
-        message.claims[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
+      if (suitableKeys.exists(signedToken.isSignedBy))
+        signedToken.claims[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
       else Left(AccessTokenError.BadSignature)
 
     private def parseAccessToken(accessToken: AccessToken): Either[AccessTokenError, SignedJwt] =
       for {
-        message <- SignedJwt.read(accessToken.value).toRight(AccessTokenError.Malformed)
-        _       <- require(message.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
-        _       <- require(message.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
-      } yield message
+        signedToken <- SignedJwt.read(accessToken.value).toRight(AccessTokenError.Malformed)
+        _           <- require(signedToken.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
+        _           <- require(signedToken.algorithm.isDefined, AccessTokenError.AlgorithmNotAllowed)
+      } yield signedToken
 
     private def checkClaims(
         accessTokenClaims: AccessTokenClaims,
         now: Instant
     ): Either[AccessTokenError, Unit] = {
-      val earliest = now.minusNanos(config.clockSkew.toNanos)
-      val latest   = now.plusNanos(config.clockSkew.toNanos)
+      val earliestValidTime = now.minusNanos(config.clockSkew.toNanos)
+      val latestValidTime   = now.plusNanos(config.clockSkew.toNanos)
       for {
         _ <- require(accessTokenClaims.iss == config.issuer, AccessTokenError.WrongIssuer)
         _ <-
           require(accessTokenClaims.aud.contains(config.audience), AccessTokenError.WrongAudience)
-        _ <- require(earliest.isBefore(accessTokenClaims.exp), AccessTokenError.Expired)
+        _ <- require(earliestValidTime.isBefore(accessTokenClaims.exp), AccessTokenError.Expired)
         _ <- require(
-               (accessTokenClaims.iat :: accessTokenClaims.nbf.toList).forall(!_.isAfter(latest)),
+               (accessTokenClaims.iat :: accessTokenClaims.nbf.toList)
+                 .forall(!_.isAfter(latestValidTime)),
                AccessTokenError.NotYetValid
              )
       } yield ()

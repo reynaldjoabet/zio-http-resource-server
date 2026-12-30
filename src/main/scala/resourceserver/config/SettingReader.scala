@@ -40,7 +40,7 @@ object SettingReader {
     val values = first :: others.toList
     text(name)(value =>
       values
-        .collectFirst { case (`value`, found) => found }
+        .collectFirst { case (`value`, parsedValue) => parsedValue }
         .toRight(s"Should be one of: ${values.map((word, _) => word).mkString(", ")}")
     )
   }

@@ -19,39 +19,43 @@ object RequestIdMiddlewareSpec extends ZIOSpecDefault {
     */
   private def send(ids: String*) =
     for {
-      before <- ZTestLogger.logOutput.map(_.size)
-      reply  <-
+      logOffset <- ZTestLogger.logOutput.map(_.size)
+      reply     <-
         ZIO.scoped(
           routes.runZIO(
             ids.foldLeft(Request.get("/"))((request, id) => request.addHeader("X-Request-Id", id))
           )
         )
-      logged <- ZTestLogger.logOutput.map(_.drop(before))
+      logEntries <- ZTestLogger.logOutput.map(_.drop(logOffset))
     } yield (
       reply.headers.get("X-Request-Id").getOrElse(""),
-      logged.flatMap(_.annotations.get("requestId")).mkString
+      logEntries.flatMap(_.annotations.get("requestId")).mkString
     )
 
   def spec = suite("RequestIdMiddleware")(
     test("uses the id of the proxy, in the answer and in the logs") {
-      send("proxy-1.a_B").map(found => assertTrue(found == ("proxy-1.a_B", "proxy-1.a_B")))
+      send("proxy-1.a_B").map(requestIds =>
+        assertTrue(requestIds == ("proxy-1.a_B", "proxy-1.a_B"))
+      )
     },
     test("makes a new one for each request without one, or with several") {
       for {
-        (first, logged) <- send()
-        (second, _)     <- send()
-        (several, _)    <- send("a", "b")
+        (firstId, loggedId)       <- send()
+        (secondId, _)             <- send()
+        (idForMultipleHeaders, _) <- send("a", "b")
       } yield assertTrue(
-        first.length == 36,
-        logged == first,
-        second != first,
-        several.length == 36
+        firstId.length == 36,
+        loggedId == firstId,
+        secondId != firstId,
+        idForMultipleHeaders.length == 36
       )
     },
     test("replaces one that could change the logs or fill them") {
       ZIO
         .foreach(List("", "a b", "a\"b", "a\u001bb", "x" * 65))(send(_))
-        .map(found => assertTrue(found.forall((id, logged) => id.length == 36 && logged == id)))
+        .map(requestIdsByInput =>
+          assertTrue(requestIdsByInput.forall((id, logged) => id.length == 36 && logged == id))
+        )
     }
   ) @@ TestAspect.sequential
 

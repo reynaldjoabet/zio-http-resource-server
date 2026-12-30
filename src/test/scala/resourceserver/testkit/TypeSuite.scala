@@ -43,8 +43,8 @@ abstract class TypeSuite extends FunSuite {
 
   protected def refuses[A: JsonCodec](json: String, message: String): Unit =
     JsonReader.read[A](json) match {
-      case Left(found) => assert(found.contains(message), found)
-      case Right(_)    => fail(s"accepted: $json")
+      case Left(errorMessage) => assert(errorMessage.contains(message), errorMessage)
+      case Right(_)           => fail(s"accepted: $json")
     }
 
   /**

@@ -58,14 +58,14 @@ object JsonReader {
     * first, and must not call itself.
     */
   private def isTooDeep(json: String): Boolean = {
-    var depth   = 0
-    var deepest = 0
+    var depth            = 0
+    var maxObservedDepth = 0
     json.foreach {
-      case '[' | '{' => depth += 1; deepest = deepest.max(depth)
+      case '[' | '{' => depth += 1; maxObservedDepth = maxObservedDepth.max(depth)
       case ']' | '}' => depth -= 1
       case _         => ()
     }
-    deepest > MaxDepth
+    maxObservedDepth > MaxDepth
   }
 
   /**
@@ -79,18 +79,18 @@ object JsonReader {
     * Without the texts, where such a number means nothing.
     */
   private def withoutStrings(json: String): String = {
-    val kept   = StringBuilder(json.length)
-    var inText = false
-    var index  = 0
+    val outsideStrings = StringBuilder(json.length)
+    var insideString   = false
+    var index          = 0
     while (index < json.length) {
       json.charAt(index) match {
-        case '"'            => inText = !inText
-        case '\\' if inText => index += 1
-        case char           => if (!inText) { val _ = kept.append(char) }
+        case '"'                  => insideString = !insideString
+        case '\\' if insideString => index += 1
+        case char                 => if (!insideString) { val _ = outsideStrings.append(char) }
       }
       index += 1
     }
-    kept.toString
+    outsideStrings.toString
   }
 
   private def refuseTrailingText[A](decoder: JsonDecoder[A]): JsonDecoder[A] = new JsonDecoder[A] {

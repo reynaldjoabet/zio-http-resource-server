@@ -40,8 +40,9 @@ object RequestIdMiddleware {
 
   private def requestIdOf(request: Request): UIO[RequestId] =
     request.headers.rawHeaders(HeaderName).toList match {
-      case sent :: Nil => RequestId.either(sent).fold(_ => newRequestId, ZIO.succeed(_))
-      case _           => newRequestId
+      case headerValue :: Nil =>
+        RequestId.either(headerValue).fold(_ => newRequestId, ZIO.succeed(_))
+      case _ => newRequestId
     }
 
   private val newRequestId: UIO[RequestId] = ZIO.succeed(RequestId.assume(UUID.randomUUID.toString))

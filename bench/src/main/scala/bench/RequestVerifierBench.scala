@@ -42,16 +42,16 @@ class RequestVerifierBench {
   @Setup(Level.Iteration)
   def setup(): Unit = {
     // New for each iteration, so that the nonce is never old
-    val now  = java.time.Instant.now()
-    val sent = now.getEpochSecond
+    val now             = java.time.Instant.now()
+    val issuedAtSeconds = now.getEpochSecond
     nonce = TestCredentials.nonceFrom(now)
     val text = TestCredentials.token(claims =
-      _ ++ Map("iat" -> sent.toString, "exp" -> (sent + 3600).toString)
+      _ ++ Map("iat" -> issuedAtSeconds.toString, "exp" -> (issuedAtSeconds + 3600).toString)
     )
     token = TestCredentials.accessToken(text)
     proof = TestCredentials.proof(
       text,
-      claims = _ ++ Map("iat" -> sent.toString, "nonce" -> s"\"$nonce\"")
+      claims = _ ++ Map("iat" -> issuedAtSeconds.toString, "nonce" -> s"\"$nonce\"")
     )
     key = JwkThumbprint.assume(TestCredentials.thumbprint(TestCredentials.clientKey))
     tokenVerifier = run(

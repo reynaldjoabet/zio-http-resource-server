@@ -50,9 +50,9 @@ final class TestResourceServer private (
   ): UIO[String] = Clock.instant.map(now =>
     token(
       header = header,
-      claims = all =>
+      claims = defaultClaims =>
         claims(
-          all ++ Map(
+          defaultClaims ++ Map(
             "iat"   -> now.getEpochSecond.toString,
             "exp"   -> (now.getEpochSecond + 300).toString,
             "jti"   -> s"\"${UUID.randomUUID}\"",
@@ -73,9 +73,9 @@ final class TestResourceServer private (
     proof(
       token,
       header = header,
-      claims = all =>
+      claims = defaultClaims =>
         claims(
-          (all - "nonce") ++ Map(
+          (defaultClaims - "nonce") ++ Map(
             "htu" -> "\"https://api.example/v1/me\"",
             "iat" -> now.getEpochSecond.toString,
             "jti" -> s"\"${UUID.randomUUID}\""
@@ -162,8 +162,8 @@ object TestResourceServer {
                          JWKSet(java.util.List.of(serverKey, serverRSAKey)),
                          apiKey
                        )
-      openTestDatabase <- testDatabase.fold(TestDatabase.scoped())(ZIO.succeed(_))
-      serverConfig      = ServerConfig(
+      database    <- testDatabase.fold(TestDatabase.scoped())(ZIO.succeed(_))
+      serverConfig = ServerConfig(
                        HostName("127.0.0.1"),
                        // The system chooses one. One chosen here could be taken before the server has it
                        Port(0),
@@ -184,24 +184,24 @@ object TestResourceServer {
                          cacheTime = cacheTime
                        ),
                        nonceConfig,
-                       ProofStoreConfig.Postgres(openTestDatabase.config),
+                       ProofStoreConfig.Postgres(database.config),
                        Environment.Production
                      )
-      listening        <- Promise.make[Nothing, Port]
-      metricsListening <- Promise.make[Nothing, Port]
-      running          <- ResourceServer
-                   .run(
-                     serverConfig,
-                     api,
-                     authorization.trust,
-                     listening.succeed(_).unit,
-                     metricsListening.succeed(_).unit
-                   )
-                   .mapError(failure => RuntimeException(failure.toString))
-                   .forkScoped
-      port <- listening.await.raceFirst(running.join)
+      apiPortReady     <- Promise.make[Nothing, Port]
+      metricsPortReady <- Promise.make[Nothing, Port]
+      serverFiber      <- ResourceServer
+                       .run(
+                         serverConfig,
+                         api,
+                         authorization.trust,
+                         apiPortReady.succeed(_).unit,
+                         metricsPortReady.succeed(_).unit
+                       )
+                       .mapError(failure => RuntimeException(failure.toString))
+                       .forkScoped
+      port <- apiPortReady.await.raceFirst(serverFiber.join)
       // The metrics are there first
-      metricsPort <- metricsListening.await
+      metricsPort <- metricsPortReady.await
     } yield new TestResourceServer(port, metricsPort, authorization)
 
 }

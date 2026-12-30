@@ -31,15 +31,15 @@ final class RemoteSigningKeyRepository private (
       case Nil =>
         // In a fiber of its own, so that a client that hangs up does not stop it for the others
         findAfterReload(keyId).forkIn(scope).flatMap(_.join)
-      case found => ZIO.succeed(found)
+      case matchingKeys => ZIO.succeed(matchingKeys)
     }
 
   private def findLoaded(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
     for {
-      now    <- Clock.instant
-      loaded <- loadedKeys.get
-      _      <- ZIO.fail(Unavailable).when(now.isAfter(loaded.at.plusNanos(config.maxAge.toNanos)))
-    } yield loaded.keys.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id)))
+      now         <- Clock.instant
+      keySnapshot <- loadedKeys.get
+      _           <- ZIO.fail(Unavailable).when(now.isAfter(keySnapshot.at.plusNanos(config.maxAge.toNanos)))
+    } yield keySnapshot.keys.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id)))
 
   private def findAfterReload(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
     reloadLock.withPermit {
@@ -51,14 +51,17 @@ final class RemoteSigningKeyRepository private (
             previousReloadAttempt <- lastReloadAttempt.get
             isDue                  = !now.isBefore(previousReloadAttempt.at.plusNanos(config.reloadPause.toNanos))
             // Written before the call, so that a call that dies counts as well
-            _         <- lastReloadAttempt.set(ReloadAttempt(now, succeeded = false)).when(isDue)
-            _         <- refresh.tap(ok => lastReloadAttempt.set(ReloadAttempt(now, ok))).when(isDue)
+            _ <- lastReloadAttempt.set(ReloadAttempt(now, succeeded = false)).when(isDue)
+            _ <-
+              refresh
+                .tap(reloadSucceeded => lastReloadAttempt.set(ReloadAttempt(now, reloadSucceeded)))
+                .when(isDue)
             succeeded <- lastReloadAttempt.get.map(_.succeeded)
             // The key may be new, so it must not be called unknown when we could not look
-            _     <- ZIO.fail(Unavailable).unless(succeeded)
-            found <- findLoaded(keyId)
-          } yield found
-        case found => ZIO.succeed(found)
+            _            <- ZIO.fail(Unavailable).unless(succeeded)
+            matchingKeys <- findLoaded(keyId)
+          } yield matchingKeys
+        case matchingKeys => ZIO.succeed(matchingKeys)
       }
     }
 

@@ -25,15 +25,15 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
   def spec = suite("IntrospectionService")(
     test("asks again after 10 seconds, so a revocation takes effect then") {
       for {
-        answer  <- Ref.make(active)
-        service <- IntrospectionService.scoped(_ => answer.get, config)
-        _       <- service.check(token)
-        _       <- answer.set(IntrospectionResponse(active = false))
-        _       <- TestClock.adjust(9.seconds)
-        _       <- service.check(token)
-        _       <- TestClock.adjust(2.seconds)
-        found   <- service.check(token).either
-      } yield assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
+        answer           <- Ref.make(active)
+        service          <- IntrospectionService.scoped(_ => answer.get, config)
+        _                <- service.check(token)
+        _                <- answer.set(IntrospectionResponse(active = false))
+        _                <- TestClock.adjust(9.seconds)
+        _                <- service.check(token)
+        _                <- TestClock.adjust(2.seconds)
+        revocationResult <- service.check(token).either
+      } yield assertTrue(revocationResult == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
     },
     test("asks for every request when nothing is to be kept") {
       for {
@@ -105,14 +105,14 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      _ => calls.update(_ + 1) *> begun.succeed(()) *> finish.await.as(active),
                      config
                    )
-        first  <- service.check(token).fork
-        _      <- begun.await
-        second <- service.check(token).fork
-        _      <- first.interrupt
-        _      <- finish.succeed(())
-        found  <- second.await
-        count  <- calls.get
-      } yield assertTrue(found.isSuccess, count == 1)
+        first      <- service.check(token).fork
+        _          <- begun.await
+        second     <- service.check(token).fork
+        _          <- first.interrupt
+        _          <- finish.succeed(())
+        secondExit <- second.await
+        count      <- calls.get
+      } yield assertTrue(secondExit.isSuccess, count == 1)
     },
     test("many requests that share a failed call all get the failure, and the next one asks again") {
       for {
@@ -146,11 +146,11 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         service <- scope.extend(
                      IntrospectionService.scoped(_ => begun.succeed(()) *> ZIO.never, config)
                    )
-        waiting <- service.check(token).fork
-        _       <- begun.await
-        _       <- scope.close(Exit.unit)
-        found   <- waiting.await
-      } yield assertTrue(found.isFailure)
+        waiting     <- service.check(token).fork
+        _           <- begun.await
+        _           <- scope.close(Exit.unit)
+        waitingExit <- waiting.await
+      } yield assertTrue(waitingExit.isFailure)
     }
   ) @@ TestAspect.silentLogging @@ TestAspect.timeout(30.seconds)
 

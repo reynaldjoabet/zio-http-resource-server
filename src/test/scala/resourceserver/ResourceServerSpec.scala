@@ -108,11 +108,11 @@ object ResourceServerSpec extends ZIOSpecDefault {
     ),
     refuses("two proofs", 401, "invalid_dpop_proof")(testResourceServer =>
       for {
-        token  <- testResourceServer.newToken()
-        nonce  <- testResourceServer.nonce(token)
-        first  <- testResourceServer.newProof(token, Some(nonce))
-        second <- testResourceServer.newProof(token, Some(nonce))
-        reply  <- testResourceServer.get(token, first, second)
+        token       <- testResourceServer.newToken()
+        nonce       <- testResourceServer.nonce(token)
+        firstProof  <- testResourceServer.newProof(token, Some(nonce))
+        secondProof <- testResourceServer.newProof(token, Some(nonce))
+        reply       <- testResourceServer.get(token, firstProof, secondProof)
       } yield reply
     ),
     refuses("a token without a proof", 401, "invalid_dpop_proof")(testResourceServer =>
@@ -141,12 +141,14 @@ object ResourceServerSpec extends ZIOSpecDefault {
     ),
     refuses("a revoked token", 401, "invalid_token")(testResourceServer =>
       for {
-        token      <- testResourceServer.newToken()
-        before     <- testResourceServer.getWithNonce(token)
-        _          <- ZIO.succeed(testResourceServer.authorizationServer.revoke(token))
-        afterReply <- testResourceServer.getWithNonce(token)
-        _          <- ZIO.fail(IllegalStateException("Refused before")).unless(before.status == 200)
-      } yield afterReply
+        token                 <- testResourceServer.newToken()
+        replyBeforeRevocation <- testResourceServer.getWithNonce(token)
+        _                     <- ZIO.succeed(testResourceServer.authorizationServer.revoke(token))
+        replyAfterRevocation  <- testResourceServer.getWithNonce(token)
+        _                     <- ZIO
+               .fail(IllegalStateException("Refused before"))
+               .unless(replyBeforeRevocation.status == 200)
+      } yield replyAfterRevocation
     ),
     test("asks for a new login when the last one is too long ago, and says how long is allowed") {
       val api = ApiDefinition(
@@ -178,16 +180,16 @@ object ResourceServerSpec extends ZIOSpecDefault {
     },
     test("two servers with the same database and nonce key accept a proof once") {
       for {
-        testDatabase            <- TestDatabase.scoped()
-        nonceConfig              = DpopNonceConfig(nonceKey())
-        firstTestResourceServer <- start(nonceConfig, Some(testDatabase))
-        second                  <- start(nonceConfig, Some(testDatabase))
-        token                   <- firstTestResourceServer.newToken()
-        nonce                   <- firstTestResourceServer.nonce(token)
-        proof                   <- firstTestResourceServer.newProof(token, Some(nonce))
-        replies                 <-
-          ZIO.foreachPar(1 to 20)(n =>
-            (if (n % 2 == 0) firstTestResourceServer else second).get(token, proof)
+        testDatabase <- TestDatabase.scoped()
+        nonceConfig   = DpopNonceConfig(nonceKey())
+        firstServer  <- start(nonceConfig, Some(testDatabase))
+        secondServer <- start(nonceConfig, Some(testDatabase))
+        token        <- firstServer.newToken()
+        nonce        <- firstServer.nonce(token)
+        proof        <- firstServer.newProof(token, Some(nonce))
+        replies      <-
+          ZIO.foreachPar(1 to 20)(requestNumber =>
+            (if (requestNumber % 2 == 0) firstServer else secondServer).get(token, proof)
           )
       } yield assertTrue(
         replies.count(_.status == 200) == 1,
@@ -201,17 +203,17 @@ object ResourceServerSpec extends ZIOSpecDefault {
         nonce              <- testResourceServer.nonce(token)
         send                =
           testResourceServer.newProof(token, Some(nonce)).flatMap(testResourceServer.get(token, _))
-        _         <- ZIO.succeed(testResourceServer.authorizationServer.setDown(true))
-        downReply <- send
-        live      <- TestHttpClient.send(testResourceServer.port, "/health/live")
-        _         <- ZIO.succeed(testResourceServer.authorizationServer.setDown(false))
-        up        <- send
+        _              <- ZIO.succeed(testResourceServer.authorizationServer.setDown(true))
+        downReply      <- send
+        livenessReply  <- TestHttpClient.send(testResourceServer.port, "/health/live")
+        _              <- ZIO.succeed(testResourceServer.authorizationServer.setDown(false))
+        recoveredReply <- send
       } yield assertTrue(
         downReply.status == 503,
         downReply.headers.get("retry-after").contains("1"),
         challenge(downReply).isEmpty,
-        live.status == 200,
-        up.status == 200
+        livenessReply.status == 200,
+        recoveredReply.status == 200
       )
     },
     test("shows metrics to Prometheus on a port of their own, without anything a client sent") {
@@ -222,12 +224,12 @@ object ResourceServerSpec extends ZIOSpecDefault {
         _                  <- testResourceServer
                .newToken(_.updated("scope", "\"other\""))
                .flatMap(testResourceServer.getWithNonce(_))
-        _          <- TestHttpClient.send(testResourceServer.port, "/secret-path")
-        _          <- ZIO.succeed(testResourceServer.authorizationServer.setDown(true))
-        _          <- testResourceServer.getWithNonce(token)
-        public     <- TestHttpClient.send(testResourceServer.port, "/metrics")
-        otherReply <- TestHttpClient.send(testResourceServer.metricsPort, "/me")
-        expected    = List(
+        _                <- TestHttpClient.send(testResourceServer.port, "/secret-path")
+        _                <- ZIO.succeed(testResourceServer.authorizationServer.setDown(true))
+        _                <- testResourceServer.getWithNonce(token)
+        metricsOnApiPort <- TestHttpClient.send(testResourceServer.port, "/metrics")
+        otherReply       <- TestHttpClient.send(testResourceServer.metricsPort, "/me")
+        expected          = List(
                      List(
                        "http_request_duration_seconds_count{",
                        "route=\"/me\"",
@@ -260,7 +262,7 @@ object ResourceServerSpec extends ZIOSpecDefault {
             )
       } yield assertTrue(
         missing(metricsReply).isEmpty,
-        public.status == 404,
+        metricsOnApiPort.status == 404,
         otherReply.status == 404,
         metricsReply.status == 200,
         metricsReply.headers

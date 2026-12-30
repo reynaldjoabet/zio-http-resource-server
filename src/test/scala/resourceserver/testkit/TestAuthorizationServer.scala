@@ -55,20 +55,20 @@ object TestAuthorizationServer {
     val asked   = AtomicInteger()
 
     def introspect(form: String): Answer = {
-      val sent   = parameters(form)
-      val answer = for {
-        token     <- sent.get("token")
-        kind      <- sent.get("client_assertion_type")
-        assertion <- sent.get("client_assertion")
-        if kind == (ClientAssertionType.JwtBearer: String)
-        signed <- SignedJwt.read(assertion)
-        if signed.isSignedBy(clientKey.toPublicJWK)
-        clientAssertionClaims <- signed.claims[ClientAssertionClaims].toOption
+      val formFields         = parameters(form)
+      val authenticatedReply = for {
+        token         <- formFields.get("token")
+        assertionType <- formFields.get("client_assertion_type")
+        assertion     <- formFields.get("client_assertion")
+        if assertionType == (ClientAssertionType.JwtBearer: String)
+        signedAssertion <- SignedJwt.read(assertion)
+        if signedAssertion.isSignedBy(clientKey.toPublicJWK)
+        clientAssertionClaims <- signedAssertion.claims[ClientAssertionClaims].toOption
         if clientAssertionClaims.iss == "api" && clientAssertionClaims.exp.isAfter(
           java.time.Instant.now
         )
       } yield Answer(200, s"""{"active":${!revoked.get.contains(token)}}""")
-      answer.getOrElse(Answer(401, """{"error":"invalid_client"}"""))
+      authenticatedReply.getOrElse(Answer(401, """{"error":"invalid_client"}"""))
     }
 
     def answer(received: Received): Answer = (received.method, received.path) match {

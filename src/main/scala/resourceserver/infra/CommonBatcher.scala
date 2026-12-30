@@ -19,11 +19,11 @@ final class CommonBatcher[A, B] private (queue: Queue[CommonBatcher.Waiting[A, B
     */
   def attemptCall(item: A): Task[B] =
     for {
-      answer  <- Promise.make[Throwable, B]
-      isTaken <- queue.offer(CommonBatcher.Waiting(item, answer))
-      _       <- ZIO.fail(RejectedExecutionException("Too many calls wait")).unless(isTaken)
-      found   <- answer.await
-    } yield found
+      answer   <- Promise.make[Throwable, B]
+      enqueued <- queue.offer(CommonBatcher.Waiting(item, answer))
+      _        <- ZIO.fail(RejectedExecutionException("Too many calls wait")).unless(enqueued)
+      result   <- answer.await
+    } yield result
 
 }
 
@@ -50,7 +50,9 @@ object CommonBatcher {
     def answerAll(batch: Chunk[Waiting[A, B]], exit: Exit[Throwable, Chunk[B]]): UIO[Unit] =
       exit match {
         case Exit.Success(answers) if answers.size == batch.size =>
-          ZIO.foreachDiscard(batch.zip(answers))((waiting, found) => waiting.answer.succeed(found))
+          ZIO.foreachDiscard(batch.zip(answers))((waiting, result) =>
+            waiting.answer.succeed(result)
+          )
         case Exit.Success(answers) =>
           failAll(
             batch,

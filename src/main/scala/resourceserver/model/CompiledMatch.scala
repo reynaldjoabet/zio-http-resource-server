@@ -40,15 +40,15 @@ object CompiledMatch {
   private[model] def listCharacters(regex: String): String =
     CharacterClass
       .matcher(regex)
-      .replaceAll { found =>
-        val characterClass = Option(found.group(1)).map(Pattern.compile(_).asMatchPredicate)
+      .replaceAll { patternMatch =>
+        val characterClass = Option(patternMatch.group(1)).map(Pattern.compile(_).asMatchPredicate)
         val listed         = characterClass.map(isInClass =>
           (Char.MinValue to Char.MaxValue).filter(char => isInClass.test(char.toString))
         )
         Matcher.quoteReplacement(listed match {
           case Some(chars) if chars.nonEmpty && chars.last < 128 =>
             chars.map(char => f"\\x${char.toInt}%02X").mkString("[", "", "]")
-          case _ => found.group
+          case _ => patternMatch.group
         })
       }
 

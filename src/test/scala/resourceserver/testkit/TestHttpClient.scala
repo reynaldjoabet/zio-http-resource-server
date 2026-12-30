@@ -36,11 +36,11 @@ object TestHttpClient {
       client.sendAsync(request.build, HttpResponse.BodyHandlers.ofString())
     }
     .map { response =>
-      val found = scala.collection.mutable.Map.empty[String, String]
+      val responseHeaders = scala.collection.mutable.Map.empty[String, String]
       response.headers.map.forEach((name, values) =>
-        found.update(name.toLowerCase(java.util.Locale.ROOT), String.join(", ", values))
+        responseHeaders.update(name.toLowerCase(java.util.Locale.ROOT), String.join(", ", values))
       )
-      Reply(response.statusCode, response.body, found.toMap)
+      Reply(response.statusCode, response.body, responseHeaders.toMap)
     }
 
 }

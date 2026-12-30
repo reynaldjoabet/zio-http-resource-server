@@ -41,19 +41,19 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     test("finds keys without asking again") {
       for {
         (server, signingKeyRepository) <- start
-        found                          <- signingKeyRepository.find(Some("server"))
-        all                            <- signingKeyRepository.find(None)
+        matchingKeys                   <- signingKeyRepository.find(Some("server"))
+        allKeys                        <- signingKeyRepository.find(None)
         calls                          <- server.calls
-      } yield assertTrue(found.size == 1, all.size == 1, calls == 1)
+      } yield assertTrue(matchingKeys.size == 1, allKeys.size == 1, calls == 1)
     },
     test("does not start without keys, and stops trying at once when trying does not help") {
       for {
-        calls <- Ref.make(0)
-        found <- RemoteSigningKeyRepository
-                   .scoped(calls.update(_ + 1) *> ZIO.fail(Failure.Malformed), config)
-                   .either
+        calls         <- Ref.make(0)
+        startupResult <- RemoteSigningKeyRepository
+                           .scoped(calls.update(_ + 1) *> ZIO.fail(Failure.Malformed), config)
+                           .either
         count <- calls.get
-      } yield assertTrue(found.is(_.left) == Failure.Malformed, count == 1)
+      } yield assertTrue(startupResult.is(_.left) == Failure.Malformed, count == 1)
     },
     test("waits at most two minutes for a server that is not up yet") {
       for {
@@ -63,31 +63,31 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
             .scoped(calls.update(_ + 1) *> ZIO.fail(down), config)
             .either
             .fork
-        _     <- TestClock.adjust(3.minutes)
-        found <- fiber.join
-        count <- calls.get
-      } yield assertTrue(found.is(_.left) == down, count > 10)
+        _             <- TestClock.adjust(3.minutes)
+        startupResult <- fiber.join
+        count         <- calls.get
+      } yield assertTrue(startupResult.is(_.left) == down, count > 10)
     },
     test("loads a key that it does not know, once for many requests") {
       for {
         (server, signingKeyRepository) <- start
         _                              <- TestClock.adjust(1.minute)
         _                              <- server.answerWith(Right(List(serverKey, serverRSAKey)))
-        found                          <- ZIO.foreachPar(1 to 100)(_ => signingKeyRepository.find(Some("rsa")))
+        keysByRequest                  <- ZIO.foreachPar(1 to 100)(_ => signingKeyRepository.find(Some("rsa")))
         calls                          <- server.calls
-      } yield assertTrue(found.forall(_.size == 1), calls == 2)
+      } yield assertTrue(keysByRequest.forall(_.size == 1), calls == 2)
     },
     test("unknown key ids make it ask at most once in 30 seconds") {
       for {
         (server, signingKeyRepository) <- start
         _                              <- TestClock.adjust(1.minute)
         before                         <- server.calls
-        found                          <- ZIO.foreach(1 to 50)(n => signingKeyRepository.find(Some(s"unknown-$n")))
+        keysByRequest                  <- ZIO.foreach(1 to 50)(n => signingKeyRepository.find(Some(s"unknown-$n")))
         during                         <- server.calls
         _                              <- TestClock.adjust(30.seconds)
         _                              <- signingKeyRepository.find(Some("unknown"))
         after                          <- server.calls
-      } yield assertTrue(found.forall(_.isEmpty), during == before + 1, after == before + 2)
+      } yield assertTrue(keysByRequest.forall(_.isEmpty), during == before + 1, after == before + 2)
     },
     test("a key is not called unknown when the server could not be asked") {
       for {
@@ -115,17 +115,17 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         second               <- signingKeyRepository.find(Some("rsa")).fork
         _                    <- first.interrupt
         _                    <- finish.succeed(())
-        found                <- second.join
+        matchingKeys         <- second.join
         count                <- calls.get
-      } yield assertTrue(found.size == 1, count == 2)
+      } yield assertTrue(matchingKeys.size == 1, count == 2)
     },
     test("stops using a key that the server has withdrawn") {
       for {
         (server, signingKeyRepository) <- start
         _                              <- server.answerWith(Right(List(serverRSAKey)))
         _                              <- TestClock.adjust(7.minutes)
-        found                          <- signingKeyRepository.find(None)
-      } yield assertTrue(found.map(_.getKeyID.nn) == List("rsa"))
+        reloadedKeys                   <- signingKeyRepository.find(None)
+      } yield assertTrue(reloadedKeys.map(_.getKeyID.nn) == List("rsa"))
     },
     test("keeps the old keys when it cannot load them, but not longer than an hour") {
       for {

@@ -23,9 +23,9 @@ final class SigningKeyClient(httpClient: CommonHttpClient, uri: HttpsUrl) {
     */
   val load: IO[Failure, List[JWK]] =
     CommonCallTimer.timed(CommonCallTimer.Dependency.SigningKeys)(
-      httpClient.get(uri).mapError(Failure.Unreachable(_)).flatMap { answer =>
-        answer.status match {
-          case 200    => ZIO.fromEither(read(String(answer.body.toArray, UTF_8)))
+      httpClient.get(uri).mapError(Failure.Unreachable(_)).flatMap { httpResponse =>
+        httpResponse.status match {
+          case 200    => ZIO.fromEither(read(String(httpResponse.body.toArray, UTF_8)))
           case status => ZIO.fail(Failure.Refused(status))
         }
       }
@@ -72,7 +72,7 @@ object SigningKeyClient {
 
   private[resourceserver] def read(json: String): Either[Failure, List[JWK]] =
     try {
-      val usable = JWKSet
+      val usableKeys = JWKSet
         .parse(json)
         .getKeys
         .asScala
@@ -80,7 +80,7 @@ object SigningKeyClient {
         // null for a symmetric key, which has no public part
         .flatMap(key => Option(key.toPublicJWK))
         .filter(isUsable)
-      Either.cond(usable.nonEmpty, usable, Failure.NoUsableKey)
+      Either.cond(usableKeys.nonEmpty, usableKeys, Failure.NoUsableKey)
     } catch { case _: ParseException => Left(Failure.Malformed) }
 
   private def isUsable(key: JWK): Boolean =

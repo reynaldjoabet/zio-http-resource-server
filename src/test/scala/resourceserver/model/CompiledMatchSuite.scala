@@ -50,14 +50,17 @@ class CompiledMatchSuite extends TypeSuite {
       ) ++
       Vector("aB0.c-_.d", "aB0.c-_.", "a" * 43, "_" * 43, "a" * 42)
     expressions.foreach { expression =>
-      val expected = java.util.regex.Pattern.compile(expression)
-      val found    = java.util.regex.Pattern.compile(CompiledMatch.listCharacters(expression))
+      val originalPattern = java.util.regex.Pattern.compile(expression)
+      val expandedPattern =
+        java.util.regex.Pattern.compile(CompiledMatch.listCharacters(expression))
       assertEquals(
-        texts.filter(text => expected.matcher(text).matches != found.matcher(text).matches),
+        texts.filter(text =>
+          originalPattern.matcher(text).matches != expandedPattern.matcher(text).matches
+        ),
         Vector.empty[String],
         expression
       )
-      assert(texts.exists(expected.matcher(_).matches), expression)
+      assert(texts.exists(originalPattern.matcher(_).matches), expression)
     }
   }
 

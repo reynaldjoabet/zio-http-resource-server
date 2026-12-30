@@ -28,8 +28,8 @@ object NumericDate {
         val seconds = Lexer.double(trace, in)
         // It reads NaN as well, for which every comparison is false
         if (seconds.abs <= LastSecond) {
-          val whole = seconds.floor
-          Instant.ofEpochSecond(whole.toLong, ((seconds - whole) * 1e9).toLong)
+          val wholeSeconds = seconds.floor
+          Instant.ofEpochSecond(wholeSeconds.toLong, ((seconds - wholeSeconds) * 1e9).toLong)
         } else Lexer.error("Should be a time before the year 10000", trace)
       }
     }

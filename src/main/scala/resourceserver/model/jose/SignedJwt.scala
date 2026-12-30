@@ -37,7 +37,7 @@ final class SignedJwt private (jws: JWSObject) {
 
   def hasType(expectedJwtType: JwtType): Boolean =
     Option(header.getType)
-      .flatMap(found => JwtType.option(found.getType))
+      .flatMap(headerType => JwtType.option(headerType.getType))
       .exists(_.sameAs(expectedJwtType))
 
   def claims[A: JsonDecoder]: Either[String, A] = JsonReader.read[A](jws.getPayload.toBytes)
@@ -49,14 +49,14 @@ final class SignedJwt private (jws: JWSObject) {
     * chooses its key, and one with a long exponent takes 100 times as long to check.
     */
   def canBeSignedBy(key: JWK): Boolean = {
-    val rightKind = (algorithm, key) match {
+    val keyMatchesAlgorithm = (algorithm, key) match {
       case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedJwt.hasAcceptedSize(rsa)
       case (Some(JwsAlgorithm.ES256), ec: ECKey)                                 => ec.getCurve.equals(Curve.P_256)
       case (Some(JwsAlgorithm.Ed25519 | JwsAlgorithm.EdDSA), pair: OctetKeyPair) =>
         pair.getCurve.equals(Curve.Ed25519)
       case _ => false
     }
-    rightKind &&
+    keyMatchesAlgorithm &&
     Option(key.getKeyUse).forall(_.equals(KeyUse.SIGNATURE)) &&
     Option(key.getAlgorithm).forall(_.getName == header.getAlgorithm.getName)
   }

@@ -103,10 +103,10 @@ class OAuthValuesSuite extends TypeSuite {
   }
 
   test("long URLs and tokens do not overflow the stack") {
-    val long = "a%20" * 1_000_000
-    assert(HttpsUrl.either("https://x.example/" + long).isRight)
-    assert(Issuer.either("https://x.example/" + long).isRight)
-    assert(Subject.either("urn:" + long).isRight)
+    val longEncodedValue = "a%20" * 1_000_000
+    assert(HttpsUrl.either("https://x.example/" + longEncodedValue).isRight)
+    assert(Issuer.either("https://x.example/" + longEncodedValue).isRight)
+    assert(Subject.either("urn:" + longEncodedValue).isRight)
     assert(ClientAssertion.either(s"a.${"b" * 4_000_000}.c").isLeft)
   }
 

@@ -137,11 +137,11 @@ measure() { # round, name of the build, scenario
     /requests in/ { requests = $1 }
     /Requests\/sec/ { rate = $2 }
     $1 == "50%" { median = $2 }
-    $1 == "99%" { slowest = $2 }
+    $1 == "99%" { p99 = $2 }
     /Non-2xx/ { refused = $NF }
     /Socket errors/ { errors = " " $0 }
     END {
-      printf "%-5s %-10s %-12s %9.0f %9s %9s %9.0f %9.0f %9d%s\n", round, build, scenario, rate, median, slowest,
+      printf "%-5s %-10s %-12s %9.0f %9s %9s %9.0f %9.0f %9d%s\n", round, build, scenario, rate, median, p99,
         (server - server_before) * 1e6 / requests, (database - database_before) * 1e6 / requests, refused, errors
     }' "$WORK/wrk.txt" | tee -a "$RESULTS"
 }
@@ -149,17 +149,17 @@ measure() { # round, name of the build, scenario
 printf '%-5s %-10s %-12s %9s %9s %9s %9s %9s %9s\n' round build scenario req/s median 99% server-us db-us not-2xx | tee "$RESULTS"
 for round in $(seq "$ROUNDS"); do
   # The other way round in every second round, so that no build always comes first
-  order=$BUILDS
-  ((round % 2 == 0)) && order=$(tr ' ' '\n' <<<"$BUILDS" | tail -r 2>/dev/null || tr ' ' '\n' <<<"$BUILDS" | tac)
-  for build in $order; do
-    store=""
+  build_order=$BUILDS
+  ((round % 2 == 0)) && build_order=$(tr ' ' '\n' <<<"$BUILDS" | tail -r 2>/dev/null || tr ' ' '\n' <<<"$BUILDS" | tac)
+  for build in $build_order; do
+    active_proof_store=""
     for scenario in $SCENARIOS; do
-      needed=postgres
-      [[ "$scenario" == dpop-memory ]] && needed=memory
-      if [[ "$store" != "$needed" ]]; then
+      required_proof_store=postgres
+      [[ "$scenario" == dpop-memory ]] && required_proof_store=memory
+      if [[ "$active_proof_store" != "$required_proof_store" ]]; then
         [[ -n "$SERVER_PID" ]] && stop_server
-        start_server "${build#*=}" "$needed"
-        store=$needed
+        start_server "${build#*=}" "$required_proof_store"
+        active_proof_store=$required_proof_store
       fi
       measure "$round" "${build%%=*}" "$scenario"
     done

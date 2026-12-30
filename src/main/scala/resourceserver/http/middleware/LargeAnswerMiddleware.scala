@@ -55,8 +55,8 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
           }
       }
 
-  private def tryReserve(bytes: Int): UIO[Boolean] = unsentBytes.modify(before =>
-    if (before + bytes <= limit) (true, before + bytes) else (false, before)
+  private def tryReserve(bytes: Int): UIO[Boolean] = unsentBytes.modify(reservedBytes =>
+    if (reservedBytes + bytes <= limit) (true, reservedBytes + bytes) else (false, reservedBytes)
   )
 
 }
@@ -77,11 +77,13 @@ object LargeAnswerMiddleware {
     Ref.make(0L).map(LargeAnswerMiddleware(_, byteLimit))
 
   private def pieces(body: Body, bytes: Chunk[Byte]): Body = {
-    val stream = ZStream.unfoldChunk(0)(sent =>
-      Option.when(sent < bytes.size)((bytes.slice(sent, sent + PieceBytes), sent + PieceBytes))
+    val stream = ZStream.unfoldChunk(0)(offset =>
+      Option.when(offset < bytes.size)(
+        (bytes.slice(offset, offset + PieceBytes), offset + PieceBytes)
+      )
     )
-    val sent = Body.fromStream(stream, bytes.size.toLong)
-    body.contentType.fold(sent)(sent.contentType)
+    val streamedBody = Body.fromStream(stream, bytes.size.toLong)
+    body.contentType.fold(streamedBody)(streamedBody.contentType)
   }
 
 }

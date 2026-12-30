@@ -66,9 +66,10 @@ object DpopNonceService {
       Clock.instant.flatMap(now =>
         ZIO.succeed {
           presented.flatMap(age(_, now)) match {
-            case None                                          => CheckResult.Refused(createAt(config.key, now))
-            case Some(millis) if millis * 2 < lifetime(config) => CheckResult.Accepted(None)
-            case Some(_)                                       => CheckResult.Accepted(Some(createAt(config.key, now)))
+            case None                                                          => CheckResult.Refused(createAt(config.key, now))
+            case Some(nonceAgeMillis) if nonceAgeMillis * 2 < lifetime(config) =>
+              CheckResult.Accepted(None)
+            case Some(_) => CheckResult.Accepted(Some(createAt(config.key, now)))
           }
         }
       )
@@ -80,7 +81,9 @@ object DpopNonceService {
       decode(nonce)
         .flatMap(bytes => keys.iterator.flatMap(decrypt(_, bytes)).nextOption())
         .map(now.toEpochMilli - _)
-        .filter(millis => millis <= lifetime(config) && -millis <= config.clockSkew.toMillis)
+        .filter(nonceAgeMillis =>
+          nonceAgeMillis <= lifetime(config) && -nonceAgeMillis <= config.clockSkew.toMillis
+        )
 
   }
 
@@ -95,10 +98,10 @@ object DpopNonceService {
     val cipher = Cipher.getInstance(Transformation)
     cipher.init(Cipher.ENCRYPT_MODE, key.secret, GCMParameterSpec(TagBits, iv))
     cipher.updateAAD(AssociatedData)
-    val time = ByteBuffer.allocate(java.lang.Long.BYTES).putLong(now.toEpochMilli).array
+    val issuedAtBytes = ByteBuffer.allocate(java.lang.Long.BYTES).putLong(now.toEpochMilli).array
     // base64url fits the rule of the type
     DpopNonce.assume(
-      Base64.getUrlEncoder.withoutPadding.encodeToString(iv ++ cipher.doFinal(time))
+      Base64.getUrlEncoder.withoutPadding.encodeToString(iv ++ cipher.doFinal(issuedAtBytes))
     )
   }
 

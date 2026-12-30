@@ -36,9 +36,9 @@ object Scope {
       .split(" ", -1)
       .foldLeft[Either[String, Set[ScopeToken]]](Right(Set.empty)) { (tokens, text) =>
         for {
-          foundScopeTokens <- tokens
-          token            <- ScopeToken.either(text)
-        } yield foundScopeTokens + token
+          parsedTokens <- tokens
+          token        <- ScopeToken.either(text)
+        } yield parsedTokens + token
       }
       .map(new Scope(_))
 

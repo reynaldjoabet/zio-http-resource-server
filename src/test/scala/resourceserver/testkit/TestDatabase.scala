@@ -39,11 +39,11 @@ final class TestDatabase private (val config: DatabaseConfig) {
 
 object TestDatabase {
 
-  private val User     = "postgres"
-  private val ApiUser  = "resource_server"        // Owns nothing, as in production
-  private val Password = UUID.randomUUID.toString // Docker opens the port to the local network
-  private val Template = "template_with_tables"
-  private val count    = AtomicInteger()
+  private val User             = "postgres"
+  private val ApiUser          = "resource_server"        // Owns nothing, as in production
+  private val Password         = UUID.randomUUID.toString // Docker opens the port to the local network
+  private val Template         = "template_with_tables"
+  private val databaseSequence = AtomicInteger()
 
   // Of the application, which runs the tests in its own folder
   private val Migrations = Path.of("src/main/resources/db/migration")
@@ -105,7 +105,7 @@ object TestDatabase {
     )
 
   private def create(migrated: Boolean): TestDatabase = synchronized {
-    val name = s"test_${count.incrementAndGet()}"
+    val name = s"test_${databaseSequence.incrementAndGet()}"
     execute(
       User,
       s"CREATE DATABASE $name TEMPLATE ${if (migrated) template else "template0"}"

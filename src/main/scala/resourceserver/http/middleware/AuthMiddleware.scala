@@ -153,13 +153,13 @@ final class AuthMiddleware(
       receivedRequest <- ZIO
                            .fromEither(readRequest(request))
                            .orElseFail(RefusedRequest(AuthError.InvalidRequest, None))
-      foundVerifiedRequest <- requestVerifier.verify(
-                                headerValues(request, "Authorization"),
-                                headerValues(request, "DPoP"),
-                                receivedRequest,
-                                required
-                              )
-    } yield foundVerifiedRequest
+      verifiedRequest <- requestVerifier.verify(
+                           headerValues(request, "Authorization"),
+                           headerValues(request, "DPoP"),
+                           receivedRequest,
+                           required
+                         )
+    } yield verifiedRequest
 
   /**
     * The value of every header with this name.
@@ -214,9 +214,9 @@ object AuthMiddleware {
     * (section 3.3) allows in a path are not encoded.
     */
   private[resourceserver] def path(request: Request): String = {
-    val path = request.url.path
-    val end  = if (path.hasTrailingSlash && path.segments.nonEmpty) "/" else ""
-    path.segments.map(encode).mkString("/", "/", end)
+    val path          = request.url.path
+    val trailingSlash = if (path.hasTrailingSlash && path.segments.nonEmpty) "/" else ""
+    path.segments.map(encode).mkString("/", "/", trailingSlash)
   }
 
   private def encode(segment: String): String =

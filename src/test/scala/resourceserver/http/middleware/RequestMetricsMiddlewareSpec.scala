@@ -52,11 +52,15 @@ object RequestMetricsMiddlewareSpec extends ZIOSpecDefault {
         )
         .routes
       for {
-        _      <- ZIO.foreachDiscard(List("a", "b", "none"))(id => send(routes, s"/by-pattern/$id"))
-        ok     <- count("/by-pattern/{id}", "200")
-        none   <- count("/by-pattern/{id}", "404")
-        labels <- ZIO.metrics.map(_.metrics.flatMap(_.metricKey.tags.map(_.value)))
-      } yield assertTrue(ok == 2.0, none == 1.0, !labels.exists(_.startsWith("/by-pattern/a")))
+        _             <- ZIO.foreachDiscard(List("a", "b", "none"))(id => send(routes, s"/by-pattern/$id"))
+        successCount  <- count("/by-pattern/{id}", "200")
+        notFoundCount <- count("/by-pattern/{id}", "404")
+        labels        <- ZIO.metrics.map(_.metrics.flatMap(_.metricKey.tags.map(_.value)))
+      } yield assertTrue(
+        successCount == 2.0,
+        notFoundCount == 1.0,
+        !labels.exists(_.startsWith("/by-pattern/a"))
+      )
     },
     test("a request whose client hangs up is not counted as worked on any more") {
       for {

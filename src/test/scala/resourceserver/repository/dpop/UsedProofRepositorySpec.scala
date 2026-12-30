@@ -41,8 +41,8 @@ object UsedProofRepositorySpec extends ZIOSpecDefault {
         for {
           usedProofRepository <- make
           until               <- Clock.instant.map(_.plusSeconds(60))
-          found               <- ZIO.foreachPar(1 to 100)(_ => usedProofRepository.markUsed(proof, until))
-        } yield assertTrue(found.count(identity) == 1)
+          firstUseFlags       <- ZIO.foreachPar(1 to 100)(_ => usedProofRepository.markUsed(proof, until))
+        } yield assertTrue(firstUseFlags.count(identity) == 1)
       }
     )
 

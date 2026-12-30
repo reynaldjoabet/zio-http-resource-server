@@ -31,9 +31,9 @@ object MintLoadProofs {
     val signingKey                                         = ECKey.parse(Files.readString(folder.resolve("signing-key.json")))
     val clients                                            = inParallel(tokenCount.toInt)(_ => client(signingKey))
     val nonce                                              = nonceOf(address, clients.head)
-    val proofs                                             = inParallel(proofCount.toInt) { n =>
-      val number = n % clients.size
-      s"${number + 1} ${proof(clients(number), Some(nonce))}"
+    val proofs                                             = inParallel(proofCount.toInt) { proofIndex =>
+      val clientIndex = proofIndex % clients.size
+      s"${clientIndex + 1} ${proof(clients(clientIndex), Some(nonce))}"
     }
     write(folder.resolve("tokens.txt"), clients.map(_.token))
     write(folder.resolve("proofs.txt"), proofs)
@@ -61,8 +61,8 @@ object MintLoadProofs {
   private def proof(client: Client, nonce: Option[String]): String = TestCredentials.proof(
     client.token,
     header = _ + ("jwk" -> client.key.toPublicJWK.toJSONString),
-    claims = all =>
-      (all - "nonce") ++ Map(
+    claims = defaultClaims =>
+      (defaultClaims - "nonce") ++ Map(
         "htu" -> "\"https://api.example/v1/me\"",
         "iat" -> Instant.now.getEpochSecond.toString,
         "jti" -> s"\"${UUID.randomUUID}\""

@@ -50,8 +50,9 @@ object IntrospectionService {
         .suspendSucceed {
           val accessTokenHash = AccessTokenHash.of(accessToken)
           Option(answerCache.getIfPresent(accessTokenHash)) match {
-            case Some(answer) => CommonCacheCounter.Introspection.countHit *> answer.await
-            case None         => ask(accessToken, accessTokenHash)
+            case Some(responsePromise) =>
+              CommonCacheCounter.Introspection.countHit *> responsePromise.await
+            case None => ask(accessToken, accessTokenHash)
           }
         }
         .mapError(_ => AuthError.Unavailable("introspection"))
@@ -65,13 +66,16 @@ object IntrospectionService {
     ): IO[IntrospectionClient.Failure, IntrospectionResponse] =
       ZIO.uninterruptibleMask { restore =>
         for {
-          ownAnswer <- Promise.make[IntrospectionClient.Failure, IntrospectionResponse]
-          earlier   <- ZIO.succeed(Option(answerCache.asMap.putIfAbsent(accessTokenHash, ownAnswer)))
+          newPromise      <- Promise.make[IntrospectionClient.Failure, IntrospectionResponse]
+          existingPromise <-
+            ZIO.succeed(Option(answerCache.asMap.putIfAbsent(accessTokenHash, newPromise)))
           // In a fiber of its own: others may wait for this answer when the client hangs up
-          _ <- complete(ownAnswer, accessToken, accessTokenHash).forkIn(scope).when(earlier.isEmpty)
-          _ <- if (earlier.isEmpty) CommonCacheCounter.Introspection.countMiss
+          _ <- complete(newPromise, accessToken, accessTokenHash)
+                 .forkIn(scope)
+                 .when(existingPromise.isEmpty)
+          _ <- if (existingPromise.isEmpty) CommonCacheCounter.Introspection.countMiss
                else CommonCacheCounter.Introspection.countHit
-          introspectionResponse <- restore(earlier.getOrElse(ownAnswer).await)
+          introspectionResponse <- restore(existingPromise.getOrElse(newPromise).await)
         } yield introspectionResponse
       }
 
@@ -80,7 +84,7 @@ object IntrospectionService {
       * completed, or those that wait for it would wait forever.
       */
     private def complete(
-        answer: Answer,
+        responsePromise: Answer,
         accessToken: AccessToken,
         accessTokenHash: AccessTokenHash
     ): UIO[Unit] =
@@ -92,8 +96,10 @@ object IntrospectionService {
                   .interruptible
                   .exit
         // A failure is not kept: the next request asks again
-        _ <- ZIO.succeed(answerCache.asMap.remove(accessTokenHash, answer)).when(exit.isFailure)
-        _ <- answer.done(exit)
+        _ <- ZIO
+               .succeed(answerCache.asMap.remove(accessTokenHash, responsePromise))
+               .when(exit.isFailure)
+        _ <- responsePromise.done(exit)
       } yield ()
 
     private def checkResponse(

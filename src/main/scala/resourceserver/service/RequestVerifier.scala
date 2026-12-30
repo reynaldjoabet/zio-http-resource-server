@@ -120,10 +120,12 @@ object RequestVerifier {
         login: AuthenticationRequirements,
         now: Instant
     ): Boolean =
-      accessTokenClaims.authTime.exists(at => !now.isAfter(at.plusNanos(login.maxAge.toNanos))) &&
+      accessTokenClaims.authTime.exists(authenticatedAt =>
+        !now.isAfter(authenticatedAt.plusNanos(login.maxAge.toNanos))
+      ) &&
         (login.acrValues.isEmpty ||
-          accessTokenClaims.acr.exists(sent =>
-            login.acrValues.exists(accepted => (accepted: String) == sent)
+          accessTokenClaims.acr.exists(tokenAcr =>
+            login.acrValues.exists(allowedAcr => (allowedAcr: String) == tokenAcr)
           ))
 
     private def readAccessToken(

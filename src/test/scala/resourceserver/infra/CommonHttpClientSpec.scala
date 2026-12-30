@@ -18,7 +18,13 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
     CommonHttpClient
       .verifying(trust)
       .build
-      .map(all => CommonHttpClient(all.get[Client], PositiveDuration(2, SECONDS), ByteLimit(1000)))
+      .map(clientEnvironment =>
+        CommonHttpClient(
+          clientEnvironment.get[Client],
+          PositiveDuration(2, SECONDS),
+          ByteLimit(1000)
+        )
+      )
 
   /**
     * A client that trusts a server with this answer.
@@ -29,7 +35,7 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
       httpClient      <- client(testHttpsServer.trust)
     } yield (httpClient, HttpsUrl.assume(testHttpsServer.url("/a")))
 
-  private def isNoAnswer(found: Either[Failure, Any]): Boolean = found match {
+  private def isNoAnswer(requestResult: Either[Failure, Any]): Boolean = requestResult match {
     case Left(Failure.NoAnswer(_)) => true
     case _                         => false
   }
@@ -38,7 +44,9 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
     test("sends a form") {
       for {
         (httpClient, url) <-
-          connected(got => Some(Answer(201, s"${got.method} ${got.contentType} ${got.body}")))
+          connected(request =>
+            Some(Answer(201, s"${request.method} ${request.contentType} ${request.body}"))
+          )
         answer <- httpClient.postForm(url, "a=1&b=%26")
       } yield assertTrue(
         answer.status == 201,
@@ -47,9 +55,10 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
     },
     test("sends a PUT with its body, and a DELETE") {
       for {
-        (httpClient, url) <- connected(got => Some(Answer(200, s"${got.method} ${got.body}")))
-        put               <- httpClient.put(url, Body.fromString("text"))
-        delete            <- httpClient.delete(url)
+        (httpClient, url) <-
+          connected(request => Some(Answer(200, s"${request.method} ${request.body}")))
+        put    <- httpClient.put(url, Body.fromString("text"))
+        delete <- httpClient.delete(url)
       } yield assertTrue(
         String(put.body.toArray, "UTF-8") == "PUT text",
         String(delete.body.toArray, "UTF-8") == "DELETE "
@@ -57,13 +66,13 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
     },
     test("sends the headers and the query, and asks for JSON unless told otherwise") {
       for {
-        (httpClient, url) <- connected(got =>
+        (httpClient, url) <- connected(request =>
                                Some(
                                  Answer(
                                    200,
                                    List("x-api-key", "accept", "content-type")
-                                     .flatMap(got.headers.get)
-                                     .mkString(" ") + s" ${got.query} ${got.body}"
+                                     .flatMap(request.headers.get)
+                                     .mkString(" ") + s" ${request.query} ${request.body}"
                                  )
                                )
                              )
@@ -98,21 +107,23 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
       for {
         testHttpsServer <- TestHttpsServer.start()(_ => Some(Answer(200, "{}")))
         httpClient      <- client(ClientSSLConfig.FromSystemTrustStore)
-        found           <- httpClient.get(HttpsUrl.assume(testHttpsServer.url("/"))).either
-      } yield assertTrue(isNoAnswer(found))
+        requestResult   <- httpClient.get(HttpsUrl.assume(testHttpsServer.url("/"))).either
+      } yield assertTrue(isNoAnswer(requestResult))
     },
     test("refuses a trusted certificate for another host") {
       for {
         testHttpsServer <-
           TestHttpsServer.start(name = "other.example")(_ => Some(Answer(200, "{}")))
-        httpClient <- client(testHttpsServer.trust)
-        found      <- httpClient.get(HttpsUrl.assume(testHttpsServer.url("/"))).either
-      } yield assertTrue(isNoAnswer(found))
+        httpClient    <- client(testHttpsServer.trust)
+        requestResult <- httpClient.get(HttpsUrl.assume(testHttpsServer.url("/"))).either
+      } yield assertTrue(isNoAnswer(requestResult))
     },
     test("reads an answer of the longest size, and refuses one byte more") {
       for {
         (httpClient, url) <-
-          connected(got => Some(Answer(200, "a" * (if (got.method == "GET") 1000 else 1001))))
+          connected(request =>
+            Some(Answer(200, "a" * (if (request.method == "GET") 1000 else 1001)))
+          )
         fits    <- httpClient.get(url)
         tooLong <- httpClient.postForm(url, "").either
       } yield assertTrue(fits.body.size == 1000, tooLong == Left(Failure.TooLarge))
@@ -120,34 +131,34 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
     test("does not follow a redirect") {
       for {
         (httpClient, url) <-
-          connected(got =>
-            Some(Answer(if (got.path == "/a") 302 else 200, "", Map("Location" -> "/b")))
+          connected(request =>
+            Some(Answer(if (request.path == "/a") 302 else 200, "", Map("Location" -> "/b")))
           )
         answer <- httpClient.get(url)
       } yield assertTrue(answer.status == 302)
     },
     test("sends all but a POST again when the connection was closed, but only twice") {
-      val count = AtomicInteger()
+      val attemptCount = AtomicInteger()
       for {
         (httpClient, url) <- connected { _ =>
-                               val _ = count.incrementAndGet()
+                               val _ = attemptCount.incrementAndGet()
                                None
                              }
-        get    <- httpClient.get(url).either
-        gets    = count.getAndSet(0)
-        post   <- httpClient.postForm(url, "").either
-        posts   = count.getAndSet(0)
-        put    <- httpClient.put(url, Body.fromString("a")).either
-        delete <- httpClient.delete(url).either
+        get         <- httpClient.get(url).either
+        getAttempts  = attemptCount.getAndSet(0)
+        post        <- httpClient.postForm(url, "").either
+        postAttempts = attemptCount.getAndSet(0)
+        put         <- httpClient.put(url, Body.fromString("a")).either
+        delete      <- httpClient.delete(url).either
       } yield assertTrue(
         isNoAnswer(get),
-        gets == 3,
+        getAttempts == 3,
         isNoAnswer(post),
-        posts == 1,
+        postAttempts == 1,
         isNoAnswer(put),
         isNoAnswer(delete),
         // Twice the same is once
-        count.get == 6
+        attemptCount.get == 6
       )
     },
     test("gives up a slow server in time") {
@@ -156,8 +167,8 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
                                Thread.sleep(6000)
                                None
                              }
-        (time, found) <- httpClient.get(url).either.timed
-      } yield assertTrue(found == Left(Failure.TimedOut), time.toMillis < 3500L)
+        (time, requestResult) <- httpClient.get(url).either.timed
+      } yield assertTrue(requestResult == Left(Failure.TimedOut), time.toMillis < 3500L)
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging
 

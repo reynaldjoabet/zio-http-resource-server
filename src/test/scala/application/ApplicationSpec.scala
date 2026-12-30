@@ -136,22 +136,22 @@ object ApplicationSpec extends ZIOSpecDefault {
     },
     test("undoes a transaction that ends with an error, or that changes too many rows") {
       for {
-        testDatabase <- TestDatabase.scoped()
-        _            <- withNotes(testDatabase)
-        _            <- testDatabase.transact(sql"GRANT DELETE ON note TO resource_server".update.run())
-        shared       <- CommonDatabase.scoped(testDatabase.config)
-        refused      <- shared.transactOrRollback {
-                     val _ = sql"DELETE FROM note".update.run()
-                     Left("no"): Either[String, Unit]
-                   }.either
-        tooMany <-
-          shared
+        testDatabase   <- TestDatabase.scoped()
+        _              <- withNotes(testDatabase)
+        _              <- testDatabase.transact(sql"GRANT DELETE ON note TO resource_server".update.run())
+        database       <- CommonDatabase.scoped(testDatabase.config)
+        rollbackResult <- database.transactOrRollback {
+                            val _ = sql"DELETE FROM note".update.run()
+                            Left("no"): Either[String, Unit]
+                          }.either
+        rowCountExit <-
+          database
             .transact(
               CommonDatabase.expectOneRow(sql"DELETE FROM note WHERE owner = 'anna'".update.run())
             )
             .exit
-        count <- shared.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
-      } yield assertTrue(refused == Left("no"), tooMany.isFailure, count == 3L)
+        count <- database.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
+      } yield assertTrue(rollbackResult == Left("no"), rowCountExit.isFailure, count == 3L)
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
 

@@ -86,10 +86,10 @@ object ServerConfigSpec extends ZIOSpecDefault {
       )
     },
     test("names every setting that is missing") {
-      problems(Map.empty).map(found =>
+      problems(Map.empty).map(settingErrors =>
         assertTrue(
-          found.map((name, _) => name).toSet == valid.keySet,
-          found.forall((_, problem) => problem == "Is not set")
+          settingErrors.map((name, _) => name).toSet == valid.keySet,
+          settingErrors.forall((_, problem) => problem == "Is not set")
         )
       )
     },
@@ -124,19 +124,21 @@ object ServerConfigSpec extends ZIOSpecDefault {
       )
       ZIO
         .foreach(wrong)((name, value) =>
-          problems(valid.updated(name, value)).map(found =>
+          problems(valid.updated(name, value)).map(settingErrors =>
             assertTrue(
-              found.map((name, _) => name) == List(name),
+              settingErrors.map((name, _) => name) == List(name),
               // Shorter ones can be part of the message by chance
-              value.length < 6 || !found.exists((_, problem) => problem.contains(value))
+              value.length < 6 || !settingErrors.exists((_, problem) => problem.contains(value))
             )
           )
         )
         .map(_.reduce(_ && _))
     },
     test("finds all mistakes at once") {
-      problems(valid - "ISSUER" + ("PORT" -> "x") + ("DATABASE_PORT" -> "x")).map(found =>
-        assertTrue(found.map((name, _) => name).toSet == Set("ISSUER", "PORT", "DATABASE_PORT"))
+      problems(valid - "ISSUER" + ("PORT" -> "x") + ("DATABASE_PORT" -> "x")).map(settingErrors =>
+        assertTrue(
+          settingErrors.map((name, _) => name).toSet == Set("ISSUER", "PORT", "DATABASE_PORT")
+        )
       )
     },
     test("keeps the used proofs in memory only in development") {

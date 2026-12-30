@@ -188,7 +188,7 @@ object CommonDatabase {
       .takeWhile(_.isDefined)
       .take(10)
       .flatten
-      .collect { case found: SQLException => Option(found.getSQLState).getOrElse("") }
+      .collect { case sqlException: SQLException => Option(sqlException.getSQLState).getOrElse("") }
       .exists(state => state.startsWith("08") || state == "57P03")
 
 }

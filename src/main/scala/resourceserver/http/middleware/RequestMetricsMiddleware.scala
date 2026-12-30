@@ -59,9 +59,9 @@ object RequestMetricsMiddleware {
       work: ZIO[R, Response, Response]
   ): ZIO[R, Response, Response] =
     ZIO.acquireReleaseExitWith(active.increment *> Clock.nanoTime)(
-      (start: Long, exit: Exit[Response, Response]) =>
-        active.decrement *> Clock.nanoTime.flatMap(end =>
-          duration.tagged("status", status(exit)).update((end - start) / 1e9)
+      (startNanos: Long, exit: Exit[Response, Response]) =>
+        active.decrement *> Clock.nanoTime.flatMap(endNanos =>
+          duration.tagged("status", status(exit)).update((endNanos - startNanos) / 1e9)
         )
     )(_ => work)
 

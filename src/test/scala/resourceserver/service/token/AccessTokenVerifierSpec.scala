@@ -25,8 +25,8 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
 
   private def refuses(name: String, accessTokenError: AccessTokenError)(token: => String) =
     test(s"refuses $name") {
-      verify(token).either.map(found =>
-        assertTrue(found == Left(AuthError.InvalidToken(accessTokenError)))
+      verify(token).either.map(verificationResult =>
+        assertTrue(verificationResult == Left(AuthError.InvalidToken(accessTokenError)))
       )
     }
 
@@ -59,10 +59,12 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       ZIO
         .foreach(List("Ed25519", "EdDSA")) { name =>
           for {
-            _     <- verify(token(_.updated("alg", s"\"$name\""), sign = sign), withKey(key))
-            found <-
+            _                  <- verify(token(_.updated("alg", s"\"$name\""), sign = sign), withKey(key))
+            verificationResult <-
               verify(token(_.updated("alg", s"\"$name\""), sign = wrongSign), withKey(key)).either
-          } yield assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)))
+          } yield assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))
+          )
         }
         .map(_.reduce(_ && _))
     },
@@ -91,8 +93,11 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       val signed = token(_.updated("alg", "\"none\""))
       ZIO
         .foreach(List(signed, signed.take(signed.lastIndexOf('.') + 1)))(verify(_).either)
-        .map(found =>
-          assertTrue(found.forall(_ == Left(AuthError.InvalidToken(AccessTokenError.Malformed))))
+        .map(verificationResults =>
+          assertTrue(
+            verificationResults
+              .forall(_ == Left(AuthError.InvalidToken(AccessTokenError.Malformed)))
+          )
         )
     },
     refuses("a crit header, which names extensions we do not have", AccessTokenError.Malformed)(
@@ -109,16 +114,20 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       verify(
         token(_.updated("jwk", otherKey.toPublicJWK.toJSONString), sign = withES256(otherKey))
       ).either
-        .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)))
+        .map(verificationResult =>
+          assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))
+          )
         )
     },
     test("refuses claims that were changed after signing") {
       val parts  = token().split('.')
       val others = token(claims = _.updated("sub", "\"admin\"")).split('.')
       verify(s"${parts(0)}.${others(1)}.${parts(2)}").either
-        .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)))
+        .map(verificationResult =>
+          assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))
+          )
         )
     },
     test("refuses a key that is for encryption, or for another algorithm") {
@@ -128,8 +137,11 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       )
       ZIO
         .foreach(keys)(key => verify(token(), withKey(key)).either)
-        .map(found =>
-          assertTrue(found.forall(_ == Left(AuthError.InvalidToken(AccessTokenError.UnknownKey))))
+        .map(verificationResults =>
+          assertTrue(
+            verificationResults
+              .forall(_ == Left(AuthError.InvalidToken(AccessTokenError.UnknownKey)))
+          )
         )
     },
     test("refuses an RSA key of less than 2048 bits") {
@@ -138,8 +150,10 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPS256(weak)),
         withKey(weak)
       ).either
-        .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.UnknownKey)))
+        .map(verificationResult =>
+          assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.UnknownKey))
+          )
         )
     },
     test("tries every key with the same kid") {
@@ -173,7 +187,7 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
             case _ => false
           }
         }
-        .map(found => assertTrue(found.forall(identity)))
+        .map(allChecks => assertTrue(allChecks.forall(identity)))
     },
     test("refuses a token that it remembers once it has expired") {
       for {
@@ -227,13 +241,15 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
         _                   <- TestClock.setTime(now)
         first               <- accessTokenVerifier.verify(accessToken(remembered)).either
-        found               <- ZIO.foreach(wrong ++ wrong)(changed =>
-                   accessTokenVerifier.verify(accessToken(changed)).either
-                 )
+        verificationResults <- ZIO.foreach(wrong ++ wrong)(changed =>
+                                 accessTokenVerifier.verify(accessToken(changed)).either
+                               )
         again <- accessTokenVerifier.verify(accessToken(remembered)).either
       } yield assertTrue(
         first.isRight,
-        found.forall(_ == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))),
+        verificationResults.forall(
+          _ == Left(AuthError.InvalidToken(AccessTokenError.BadSignature))
+        ),
         again == first
       )
     },
@@ -260,16 +276,19 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       for {
         accessTokenVerifier <- AccessTokenVerifier.make(config, signingKeys)
         _                   <- TestClock.setTime(now)
-        found               <- ZIO.foreachPar(Vector.range(0, 400))(n =>
-                   accessTokenVerifier.verify(accessToken(tokens(n % 20))).map(n % 20 -> _.sub)
-                 )
-      } yield assertTrue(found.forall((n, subject) => subject == Subject.assume(s"user-$n")))
+        subjectsByIndex     <-
+          ZIO.foreachPar(Vector.range(0, 400))(n =>
+            accessTokenVerifier.verify(accessToken(tokens(n % 20))).map(n % 20 -> _.sub)
+          )
+      } yield assertTrue(
+        subjectsByIndex.forall((n, subject) => subject == Subject.assume(s"user-$n"))
+      )
     },
     test("says when the keys cannot be read") {
       val unavailableSigningKeyRepository: SigningKeyRepository =
         _ => ZIO.fail(AuthError.Unavailable("keys"))
-      verify(token(), unavailableSigningKeyRepository).either.map(found =>
-        assertTrue(found == Left(AuthError.Unavailable("keys")))
+      verify(token(), unavailableSigningKeyRepository).either.map(verificationResult =>
+        assertTrue(verificationResult == Left(AuthError.Unavailable("keys")))
       )
     }
   )

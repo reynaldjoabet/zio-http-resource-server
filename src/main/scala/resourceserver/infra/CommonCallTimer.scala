@@ -30,13 +30,13 @@ object CommonCallTimer {
   )
 
   def timed[R, E, A](dependency: Dependency)(call: ZIO[R, E, A]): ZIO[R, E, A] =
-    Clock.nanoTime.flatMap(start =>
+    Clock.nanoTime.flatMap(startNanos =>
       call.onExit(exit =>
-        Clock.nanoTime.flatMap(end =>
+        Clock.nanoTime.flatMap(endNanos =>
           duration
             .tagged("dependency", dependency.label)
             .tagged("result", result(exit))
-            .update((end - start) / 1e9)
+            .update((endNanos - startNanos) / 1e9)
         )
       )
     )

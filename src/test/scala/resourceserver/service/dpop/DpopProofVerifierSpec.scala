@@ -36,15 +36,16 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
 
   private def refuses(name: String, dpopProofError: DpopProofError)(proofs: => List[String]) =
     test(s"refuses $name") {
-      verify(proofs).either.map(found =>
-        assertTrue(found == Left(AuthError.InvalidDpopProof(dpopProofError)))
+      verify(proofs).either.map(verificationResult =>
+        assertTrue(verificationResult == Left(AuthError.InvalidDpopProof(dpopProofError)))
       )
     }
 
-  private def isNonceNeeded(found: Either[AuthError, Any]): Boolean = found match {
-    case Left(AuthError.UseDpopNonce(_)) => true
-    case _                               => false
-  }
+  private def isNonceNeeded(verificationResult: Either[AuthError, Any]): Boolean =
+    verificationResult match {
+      case Left(AuthError.UseDpopNonce(_)) => true
+      case _                               => false
+    }
 
   private def seconds(offset: Long): String = (now.getEpochSecond + offset).toString
 
@@ -61,9 +62,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       val key             = JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I")
       val uri             = HttpTargetUri("https://resource.example.org/protectedresource")
       for {
-        dpopProofVerifier <- verifier
-        _                 <- TestClock.setTime(Instant.ofEpochSecond(1562262618L))
-        found             <-
+        dpopProofVerifier  <- verifier
+        _                  <- TestClock.setTime(Instant.ofEpochSecond(1562262618L))
+        verificationResult <-
           dpopProofVerifier
             .verify(
               List(example),
@@ -78,7 +79,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
             .verify(List(example), ReceivedRequest(HttpMethod("GET"), uri), sentAccessToken, key)
             .either
       } yield assertTrue(
-        found == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri)),
+        verificationResult == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri)),
         isNonceNeeded(right)
       )
     },
@@ -116,8 +117,8 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     ),
     refuses("a proof without a key", DpopProofError.NoPublicKey)(List(proof(valid, _ - "jwk"))),
     test("refuses a proof that contains the private key") {
-      verify(List(proof(valid, _.updated("jwk", clientKey.toJSONString)))).either.map(found =>
-        assertTrue(found.isLeft)
+      verify(List(proof(valid, _.updated("jwk", clientKey.toJSONString)))).either.map(
+        verificationResult => assertTrue(verificationResult.isLeft)
       )
     },
     refuses("a signature of another key than the one in the header", DpopProofError.BadSignature)(
@@ -133,8 +134,10 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )
       ).either
-        .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)))
+        .map(verificationResult =>
+          assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey))
+          )
         )
     },
     // The key in the proof is the sender's choice, and one can be made that takes 100 times as long to check
@@ -148,8 +151,10 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )
       ).either
-        .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)))
+        .map(verificationResult =>
+          assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey))
+          )
         )
     },
     test("refuses RSA keys that are expensive to check, also when the token is bound to one") {
@@ -182,9 +187,11 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
             ).either
           )
         )
-        .map(found =>
+        .map(verificationResults =>
           assertTrue(
-            found.distinct == List(Left(AuthError.InvalidDpopProof(DpopProofError.BadSignature)))
+            verificationResults.distinct == List(
+              Left(AuthError.InvalidDpopProof(DpopProofError.BadSignature))
+            )
           ) && assertTrue(
             !keys.exists(jwk =>
               SignedJwt
@@ -225,8 +232,11 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
             "https://api.example/%2Faccounts"
           )
         )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))).either)
-        .map(found =>
-          assertTrue(found.forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri))))
+        .map(verificationResults =>
+          assertTrue(
+            verificationResults
+              .forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri)))
+          )
         )
     },
     test("accepts the same address in another form") {
@@ -262,7 +272,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
             case _ => false
           }
         }
-        .map(found => assertTrue(found.forall(identity)))
+        .map(allChecks => assertTrue(allChecks.forall(identity)))
     },
     test("refuses a proof that was used, until the last moment at which it is valid") {
       for {
@@ -320,12 +330,13 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     },
     test("of many requests with the same proof at once, one is accepted") {
       for {
-        dpopProofVerifier <- verifier
-        sent               = proof(valid)
-        found             <- ZIO.foreachPar(1 to 200)(_ =>
-                   dpopProofVerifier.verify(List(sent), request, accessToken(valid), bound).either
-                 )
-      } yield assertTrue(found.count(_.isRight) == 1)
+        dpopProofVerifier   <- verifier
+        sent                 = proof(valid)
+        verificationResults <-
+          ZIO.foreachPar(1 to 200)(_ =>
+            dpopProofVerifier.verify(List(sent), request, accessToken(valid), bound).either
+          )
+      } yield assertTrue(verificationResults.count(_.isRight) == 1)
     },
     test("says when the used proofs cannot be read") {
       val unavailableUsedProofRepository: UsedProofRepository =
@@ -334,7 +345,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         DpopProofVerifier(DpopProofConfig(), nonceService, unavailableUsedProofRepository)
           .verify(List(proof(valid)), request, accessToken(valid), bound)
           .either
-          .map(found => assertTrue(found == Left(AuthError.Unavailable("used proofs"))))
+          .map(verificationResult =>
+            assertTrue(verificationResult == Left(AuthError.Unavailable("used proofs")))
+          )
     }
   )
 

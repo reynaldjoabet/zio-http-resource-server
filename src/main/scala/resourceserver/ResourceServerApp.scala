@@ -68,9 +68,9 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
       .load(config)
       .foldZIO(
         error => ZIO.foreachDiscard(SettingReader.problems(error))(report) *> stop,
-        found =>
-          (beforeStart(found).mapError(StartupFailure("Before the start", _)) *>
-            ResourceServer.run(serverConfig(found), api(found, _)))
+        appConfig =>
+          (beforeStart(appConfig).mapError(StartupFailure("Before the start", _)) *>
+            ResourceServer.run(serverConfig(appConfig), api(appConfig, _)))
             .catchAll(startupFailure =>
               (ZIO.logErrorCause("The server did not start", Cause.fail(startupFailure.reason)) @@
                 LogContext.details("part" -> startupFailure.part)) *> stop

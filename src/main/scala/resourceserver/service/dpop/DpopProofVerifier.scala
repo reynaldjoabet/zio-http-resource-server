@@ -170,16 +170,17 @@ object DpopProofVerifier {
     */
   private def normalize(uri: HttpTargetUri): Option[String] =
     try {
-      val read = URI(decodeUnreserved(uri)).normalize
+      val normalizedUri = URI(decodeUnreserved(uri)).normalize
       for {
-        scheme <- Option(read.getScheme).map(_.toLowerCase(Locale.ROOT))
-        host   <- Option(read.getHost).map(_.toLowerCase(Locale.ROOT))
-        if Option(read.getRawUserInfo).isEmpty
+        scheme <- Option(normalizedUri.getScheme).map(_.toLowerCase(Locale.ROOT))
+        host   <- Option(normalizedUri.getHost).map(_.toLowerCase(Locale.ROOT))
+        if Option(normalizedUri.getRawUserInfo).isEmpty
       } yield {
         val isDefaultPort =
-          read.getPort == -1 || read.getPort == (if (scheme == "https") 443 else 80)
-        val port = if (isDefaultPort) "" else s":${read.getPort}"
-        val path = Option(read.getRawPath).filter(_.nonEmpty).getOrElse("/")
+          normalizedUri.getPort == -1 || normalizedUri.getPort == (if (scheme == "https") 443
+                                                                   else 80)
+        val port = if (isDefaultPort) "" else s":${normalizedUri.getPort}"
+        val path = Option(normalizedUri.getRawPath).filter(_.nonEmpty).getOrElse("/")
         s"$scheme://$host$port$path"
       }
     } catch { case _: URISyntaxException => None }
@@ -187,8 +188,8 @@ object DpopProofVerifier {
   private def decodeUnreserved(uri: String): String =
     Encoded.replaceAllIn(
       uri,
-      found => {
-        val char       = Integer.parseInt(found.group(1), 16).toChar
+      percentEscape => {
+        val char       = Integer.parseInt(percentEscape.group(1), 16).toChar
         val unreserved =
           (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || (char >= '0' && char <= '9') ||
             "-._~".indexOf(char.toInt) >= 0

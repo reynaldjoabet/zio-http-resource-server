@@ -65,7 +65,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
   )(authorization: => List[String], requiredScope: Scope = read) =
     test(s"refuses $name") {
       verify(authorization, List(proof(token())), AccessRequirement(requiredScope)).either.map(
-        found => assertTrue(found == Left(authError))
+        verificationResult => assertTrue(verificationResult == Left(authError))
       )
     }
 
@@ -76,8 +76,10 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     test(s"refuses a token $name") {
       val changed = token(claims = claims => cnf.fold(claims - "cnf")(claims.updated("cnf", _)))
       verify(List(s"DPoP $changed"), List(proof(changed))).either
-        .map(found =>
-          assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)))
+        .map(verificationResult =>
+          assertTrue(
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey))
+          )
         )
     }
 
@@ -140,8 +142,8 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         List(s"DPoP $valid"),
         List(proof(valid)),
         ask = ZIO.succeed(IntrospectionResponse(active = false))
-      ).either.map(found =>
-        assertTrue(found == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
+      ).either.map(verificationResult =>
+        assertTrue(verificationResult == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
       )
     },
     test("refuses every token when the authorization server cannot be asked") {
@@ -150,33 +152,41 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         List(s"DPoP $valid"),
         List(proof(valid)),
         ask = ZIO.fail(IntrospectionClient.Failure.Refused(500))
-      ).either.map(found => assertTrue(found == Left(AuthError.Unavailable("introspection"))))
+      ).either.map(verificationResult =>
+        assertTrue(verificationResult == Left(AuthError.Unavailable("introspection")))
+      )
     },
     test("does not ask about a token whose sender has not proved to have the key") {
       for {
-        asked <- Ref.make(0)
-        found <- verify(
-                   List(s"DPoP ${token()}"),
-                   Nil,
-                   ask = asked.update(_ + 1).as(IntrospectionResponse(active = true))
-                 ).either
+        asked              <- Ref.make(0)
+        verificationResult <- verify(
+                                List(s"DPoP ${token()}"),
+                                Nil,
+                                ask = asked.update(_ + 1).as(IntrospectionResponse(active = true))
+                              ).either
         count <- asked.get
-      } yield assertTrue(found.isLeft, count == 0)
+      } yield assertTrue(verificationResult.isLeft, count == 0)
     },
     test("refuses a request without a proof") {
       verify(List(s"DPoP ${token()}"), Nil).either
-        .map(found => assertTrue(found == Left(AuthError.InvalidDpopProof(DpopProofError.Missing))))
+        .map(verificationResult =>
+          assertTrue(verificationResult == Left(AuthError.InvalidDpopProof(DpopProofError.Missing)))
+        )
     },
     test("refuses a scope that the token does not have, or not completely") {
       val valid = token()
       val more  = Scope(ScopeToken("accounts:read"), ScopeToken("payments:write"))
       verify(List(s"DPoP $valid"), List(proof(valid)), AccessRequirement(more)).either
-        .map(found => assertTrue(found == Left(AuthError.InsufficientScope(more))))
+        .map(verificationResult =>
+          assertTrue(verificationResult == Left(AuthError.InsufficientScope(more)))
+        )
     },
     test("refuses a token without any scope, when one is needed") {
       val none = token(claims = _ - "scope")
       verify(List(s"DPoP $none"), List(proof(none))).either
-        .map(found => assertTrue(found == Left(AuthError.InsufficientScope(read))))
+        .map(verificationResult =>
+          assertTrue(verificationResult == Left(AuthError.InsufficientScope(read)))
+        )
     },
     test("refuses a token that says more about what it allows, or who acts for the user") {
       ZIO
@@ -188,9 +198,11 @@ object RequestVerifierSpec extends ZIOSpecDefault {
           )
         ) { (name, value) =>
           val limited = token(claims = _.updated(name, value))
-          verify(List(s"DPoP $limited"), List(proof(limited))).either.map(found =>
+          verify(List(s"DPoP $limited"), List(proof(limited))).either.map(verificationResult =>
             assertTrue(
-              found == Left(AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name)))
+              verificationResult == Left(
+                AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name))
+              )
             )
           )
         }
@@ -211,9 +223,11 @@ object RequestVerifierSpec extends ZIOSpecDefault {
             List(proof(valid)),
             ask = ZIO.succeed(introspectionResponse)
           ).either
-            .map(found =>
+            .map(verificationResult =>
               assertTrue(
-                found == Left(AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name)))
+                verificationResult == Left(
+                  AuthError.InvalidToken(AccessTokenError.UnsupportedClaim(name))
+                )
               )
             )
         )

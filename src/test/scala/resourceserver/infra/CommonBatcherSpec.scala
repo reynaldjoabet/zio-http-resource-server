@@ -12,8 +12,8 @@ object CommonBatcherSpec extends ZIOSpecDefault {
       for {
         commonBatcher <-
           CommonBatcher.scoped[Int, Int](7, 1000)(items => ZIO.yieldNow.as(items.map(_ * 2)))
-        found <- ZIO.foreachPar(Chunk.range(0, 1000))(commonBatcher.attemptCall)
-      } yield assertTrue(found == Chunk.range(0, 1000).map(_ * 2))
+        doubledValues <- ZIO.foreachPar(Chunk.range(0, 1000))(commonBatcher.attemptCall)
+      } yield assertTrue(doubledValues == Chunk.range(0, 1000).map(_ * 2))
     },
     test("sends one item at once, and what arrives in the meantime together") {
       for {
@@ -28,11 +28,11 @@ object CommonBatcherSpec extends ZIOSpecDefault {
                   )
         _       <- gate.succeed(())
         batches <- sent.take.zip(sent.take)
-        found   <- ZIO.foreach(first +: others)(_.join)
+        results <- ZIO.foreach(first +: others)(_.join)
       } yield assertTrue(
         alone == Chunk(0),
         batches == (Chunk(1, 2, 3), Chunk(4)),
-        found == Chunk(0, 1, 2, 3, 4)
+        results == Chunk(0, 1, 2, 3, 4)
       )
     },
     test("a call that fails, dies or answers too little fails its callers and not the next ones") {
@@ -53,11 +53,11 @@ object CommonBatcherSpec extends ZIOSpecDefault {
         started       <- Promise.make[Nothing, Unit]
         commonBatcher <-
           CommonBatcher.scoped[Int, Int](1, 2)(_ => started.succeed(()) *> ZIO.never)
-        _     <- commonBatcher.attemptCall(0).fork *> started.await
-        _     <- ZIO.foreachDiscard(1 to 2)(commonBatcher.attemptCall(_).fork *> waitUntilSuspended)
-        found <- commonBatcher.attemptCall(3).either
+        _              <- commonBatcher.attemptCall(0).fork *> started.await
+        _              <- ZIO.foreachDiscard(1 to 2)(commonBatcher.attemptCall(_).fork *> waitUntilSuspended)
+        overflowResult <- commonBatcher.attemptCall(3).either
       } yield assertTrue(
-        found.left.toOption.exists {
+        overflowResult.left.toOption.exists {
           case _: RejectedExecutionException => true
           case _                             => false
         }
@@ -70,13 +70,13 @@ object CommonBatcherSpec extends ZIOSpecDefault {
         commonBatcher <- CommonBatcher.scoped[Int, Int](10, 10)(items =>
                            started.succeed(()) *> finish.await.as(items)
                          )
-        gone  <- commonBatcher.attemptCall(0).fork
-        _     <- started.await
-        other <- commonBatcher.attemptCall(1).fork
-        _     <- gone.interrupt
-        _     <- finish.succeed(())
-        found <- other.join
-      } yield assertTrue(found == 1)
+        gone        <- commonBatcher.attemptCall(0).fork
+        _           <- started.await
+        other       <- commonBatcher.attemptCall(1).fork
+        _           <- gone.interrupt
+        _           <- finish.succeed(())
+        otherResult <- other.join
+      } yield assertTrue(otherResult == 1)
     },
     test("callers that still wait when the scope closes get a failure") {
       for {
@@ -86,10 +86,10 @@ object CommonBatcherSpec extends ZIOSpecDefault {
           scope.extend(
             CommonBatcher.scoped[Int, Int](10, 10)(_ => started.succeed(()) *> ZIO.never)
           )
-        waiting <- commonBatcher.attemptCall(0).fork
-        _       <- started.await *> scope.close(Exit.unit)
-        found   <- waiting.await
-      } yield assertTrue(found.isFailure)
+        waiting     <- commonBatcher.attemptCall(0).fork
+        _           <- started.await *> scope.close(Exit.unit)
+        waitingExit <- waiting.await
+      } yield assertTrue(waitingExit.isFailure)
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.timeout(20.seconds)
 

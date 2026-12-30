@@ -8,23 +8,23 @@ object CommonLogLimiterSpec extends ZIOSpecDefault {
   /**
     * The `skipped` of each line that was written since then.
     */
-  private def linesAfter(before: Int) =
-    ZTestLogger.logOutput.map(_.drop(before).toList.map(_.annotations.get("skipped")))
+  private def linesAfter(logOffset: Int) =
+    ZTestLogger.logOutput.map(_.drop(logOffset).toList.map(_.annotations.get("skipped")))
 
   def spec = suite("CommonLogLimiter")(
     test("writes so many lines in a second, and says later how many it left out") {
       for {
-        before     <- ZTestLogger.logOutput.map(_.size)
-        logLimiter <- CommonLogLimiter.make(3)
-        line        = logLimiter.limit(ZIO.logInfo("Refused"))
-        _          <- line.repeatN(9)
-        first      <- linesAfter(before)
-        _          <- TestClock.adjust(1.second)
-        _          <- line.repeatN(1)
-        all        <- linesAfter(before)
+        logOffset        <- ZTestLogger.logOutput.map(_.size)
+        logLimiter       <- CommonLogLimiter.make(3)
+        line              = logLimiter.limit(ZIO.logInfo("Refused"))
+        _                <- line.repeatN(9)
+        firstWindowSkips <- linesAfter(logOffset)
+        _                <- TestClock.adjust(1.second)
+        _                <- line.repeatN(1)
+        skippedCounts    <- linesAfter(logOffset)
       } yield assertTrue(
-        first == List(None, None, None),
-        all.drop(3) == List(Some("7"), None)
+        firstWindowSkips == List(None, None, None),
+        skippedCounts.drop(3) == List(Some("7"), None)
       )
     },
     test("does not write more when many fibers log at once") {
