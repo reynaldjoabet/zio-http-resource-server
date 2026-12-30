@@ -119,11 +119,9 @@ object IntrospectionService {
   ): URIO[Scope, IntrospectionService] =
     for {
       scope   <- ZIO.scope
-      clock   <- ZIO.clock
-      answers <- BoundedCache.make[AccessTokenHash, Answer](
+      answers <- BoundedCache.makeWithZioClock[AccessTokenHash, Answer](
                    introspectionConfig.cacheSize.toLong,
-                   Duration.fromScala(introspectionConfig.cacheTime),
-                   Some(clock)
+                   Duration.fromScala(introspectionConfig.cacheTime)
                  )
     } yield LiveIntrospectionService(introspect, answers, scope)
 

@@ -31,20 +31,35 @@ private[resourceserver] object BoundedCache {
 
   def make[K <: AnyRef, V <: AnyRef](
       maximumSize: Long,
-      expireAfterWrite: Duration,
-      clock: Option[Clock] = None
+      expireAfterWrite: Duration
   ): UIO[BoundedCache[K, V]] =
-    ZIO.succeed {
-      val ticker: Ticker =
-        clock.fold(Ticker.systemTicker())(c => () => Unsafe.unsafely(c.unsafe.nanoTime()))
-      new BoundedCache(
-        Caffeine
-          .newBuilder()
-          .maximumSize(maximumSize)
-          .expireAfterWrite(expireAfterWrite)
-          .ticker(ticker)
-          .build[K, V]()
+    ZIO.succeed(build(maximumSize, expireAfterWrite, Ticker.systemTicker()))
+
+  /**
+    * Capture the current ZIO clock once so expiry follows TestClock in tests.
+    */
+  def makeWithZioClock[K <: AnyRef, V <: AnyRef](
+      maximumSize: Long,
+      expireAfterWrite: Duration
+  ): UIO[BoundedCache[K, V]] =
+    ZIO.clockWith { clock =>
+      ZIO.succeed(
+        build(maximumSize, expireAfterWrite, () => Unsafe.unsafely(clock.unsafe.nanoTime()))
       )
     }
+
+  private def build[K <: AnyRef, V <: AnyRef](
+      maximumSize: Long,
+      expireAfterWrite: Duration,
+      ticker: Ticker
+  ): BoundedCache[K, V] =
+    new BoundedCache(
+      Caffeine
+        .newBuilder()
+        .maximumSize(maximumSize)
+        .expireAfterWrite(expireAfterWrite)
+        .ticker(ticker)
+        .build[K, V]()
+    )
 
 }

@@ -24,9 +24,8 @@ class BoundedCacheBench {
     Runtime.default.unsafe
       .run(
         for {
-          clock  <- ZIO.clock
           system <- BoundedCache.make[String, String](10000L, 5.minutes)
-          live   <- BoundedCache.make[String, String](10000L, 5.minutes, Some(clock))
+          live   <- BoundedCache.makeWithZioClock[String, String](10000L, 5.minutes)
         } yield (system, live)
       )
       .getOrThrowFiberFailure()

@@ -8,8 +8,7 @@ object BoundedCacheSpec extends ZIOSpecDefault {
   def spec = suite("BoundedCache")(
     test("reads do not extend the lifetime of an entry") {
       for {
-        clock <- ZIO.clock
-        cache <- BoundedCache.make[String, String](10, 1.minute, Some(clock))
+        cache <- BoundedCache.makeWithZioClock[String, String](10, 1.minute)
         _     <- ZIO.succeed(cache.put("token", "first"))
         _     <- TestClock.adjust(59.seconds)
         hit   <- ZIO.succeed(cache.get("token"))
@@ -18,8 +17,7 @@ object BoundedCacheSpec extends ZIOSpecDefault {
     },
     test("a replacement gets its own full lifetime") {
       for {
-        clock <- ZIO.clock
-        cache <- BoundedCache.make[String, String](10, 1.minute, Some(clock))
+        cache <- BoundedCache.makeWithZioClock[String, String](10, 1.minute)
         _     <- ZIO.succeed(cache.put("token", "first"))
         _     <- TestClock.adjust(30.seconds)
         _     <- ZIO.succeed(cache.put("token", "second"))
@@ -63,7 +61,8 @@ object BoundedCacheSpec extends ZIOSpecDefault {
         settled <- Live.live(
                      ZIO
                        .succeed(List("a", "b").count(key => cache.get(key).isDefined))
-                       .repeatUntil(_ == 1)
+                       .repeat(Schedule.recurUntil[Int](_ == 1) && Schedule.spaced(10.millis))
+                       .map(_._1)
                        .timeout(5.seconds)
                    )
       } yield assertTrue(settled.contains(1))
@@ -79,8 +78,7 @@ object BoundedCacheSpec extends ZIOSpecDefault {
     },
     test("a late failure cannot remove a replacement after expiry") {
       for {
-        clock <- ZIO.clock
-        cache <- BoundedCache.make[String, String](10, 1.minute, Some(clock))
+        cache <- BoundedCache.makeWithZioClock[String, String](10, 1.minute)
         _     <- ZIO.succeed(cache.put("token", "first"))
         _     <- TestClock.adjust(40.seconds)
         hit   <- ZIO.succeed(cache.get("token"))
