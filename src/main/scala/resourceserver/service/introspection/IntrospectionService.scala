@@ -4,13 +4,12 @@ import zio.*
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
-import resourceserver.infra.CommonCacheCounter
+import resourceserver.infra.{BoundedCache, CommonCacheCounter}
 import resourceserver.model.dpop.AccessTokenHash
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.token.AccessToken
 import resourceserver.service.UnsupportedClaims
-import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 
 /**
   * Refuses tokens that the authorization server has revoked, and those that it says something about
@@ -41,7 +40,7 @@ object IntrospectionService {
     */
   private final class LiveIntrospectionService(
       introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
-      answerCache: Cache[AccessTokenHash, Answer],
+      answerCache: BoundedCache[AccessTokenHash, Answer],
       scope: Scope
   ) extends IntrospectionService {
 
@@ -49,7 +48,7 @@ object IntrospectionService {
       ZIO
         .suspendSucceed {
           val accessTokenHash = AccessTokenHash.of(accessToken)
-          Option(answerCache.getIfPresent(accessTokenHash)) match {
+          answerCache.get(accessTokenHash) match {
             case Some(responsePromise) =>
               CommonCacheCounter.Introspection.countHit *> responsePromise.await
             case None => ask(accessToken, accessTokenHash)
@@ -68,7 +67,7 @@ object IntrospectionService {
         for {
           newPromise      <- Promise.make[IntrospectionClient.Failure, IntrospectionResponse]
           existingPromise <-
-            ZIO.succeed(Option(answerCache.asMap.putIfAbsent(accessTokenHash, newPromise)))
+            ZIO.succeed(answerCache.putIfAbsent(accessTokenHash, newPromise))
           // In a fiber of its own: others may wait for this answer when the client hangs up
           _ <- complete(newPromise, accessToken, accessTokenHash)
                  .forkIn(scope)
@@ -97,7 +96,7 @@ object IntrospectionService {
                   .exit
         // A failure is not kept: the next request asks again
         _ <- ZIO
-               .succeed(answerCache.asMap.remove(accessTokenHash, responsePromise))
+               .succeed(answerCache.removeIfEqual(accessTokenHash, responsePromise))
                .when(exit.isFailure)
         _ <- responsePromise.done(exit)
       } yield ()
@@ -119,19 +118,13 @@ object IntrospectionService {
       introspectionConfig: IntrospectionConfig
   ): URIO[Scope, IntrospectionService] =
     for {
-      scope <- ZIO.scope
-      clock <- ZIO.clock
-    } yield LiveIntrospectionService(
-      introspect,
-      Caffeine
-        .newBuilder()
-        .maximumSize(introspectionConfig.cacheSize.toLong)
-        // With 0, an answer has expired at once
-        .expireAfterWrite(Duration.fromScala(introspectionConfig.cacheTime))
-        // The clock of ZIO, so that the tests can set the time
-        .ticker(() => Unsafe.unsafely(clock.unsafe.nanoTime()))
-        .build[AccessTokenHash, Answer](),
-      scope
-    )
+      scope   <- ZIO.scope
+      clock   <- ZIO.clock
+      answers <- BoundedCache.make[AccessTokenHash, Answer](
+                   introspectionConfig.cacheSize.toLong,
+                   Duration.fromScala(introspectionConfig.cacheTime),
+                   Some(clock)
+                 )
+    } yield LiveIntrospectionService(introspect, answers, scope)
 
 }

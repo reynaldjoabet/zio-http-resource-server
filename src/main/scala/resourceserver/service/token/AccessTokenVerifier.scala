@@ -5,13 +5,12 @@ import java.time.Instant
 import zio.*
 
 import resourceserver.config.token.AccessTokenConfig
-import resourceserver.infra.CommonCacheCounter
+import resourceserver.infra.{BoundedCache, CommonCacheCounter}
 import resourceserver.model.dpop.AccessTokenHash
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.{JwtType, SignedJwt}
 import resourceserver.model.token.{AccessToken, AccessTokenClaims}
 import resourceserver.repository.keys.SigningKeyRepository
-import com.github.benmanes.caffeine.cache.{Cache, Caffeine}
 import com.nimbusds.jose.jwk.JWK
 
 /**
@@ -36,17 +35,9 @@ object AccessTokenVerifier {
       accessTokenConfig: AccessTokenConfig,
       signingKeys: SigningKeyRepository
   ): UIO[AccessTokenVerifier] =
-    ZIO.succeed(
-      LiveAccessTokenVerifier(
-        accessTokenConfig,
-        signingKeys,
-        Caffeine
-          .newBuilder()
-          .maximumSize(RememberedTokens)
-          .expireAfterWrite(RememberTime)
-          .build[(AccessTokenHash, List[JWK]), AccessTokenClaims]()
-      )
-    )
+    BoundedCache
+      .make[(AccessTokenHash, List[JWK]), AccessTokenClaims](RememberedTokens, RememberTime)
+      .map(cache => LiveAccessTokenVerifier(accessTokenConfig, signingKeys, cache))
 
   val layer: URLayer[AccessTokenConfig & SigningKeyRepository, AccessTokenVerifier] =
     ZLayer {
@@ -60,7 +51,7 @@ object AccessTokenVerifier {
   private final class LiveAccessTokenVerifier(
       config: AccessTokenConfig,
       signingKeys: SigningKeyRepository,
-      claimsCache: Cache[(AccessTokenHash, List[JWK]), AccessTokenClaims]
+      claimsCache: BoundedCache[(AccessTokenHash, List[JWK]), AccessTokenClaims]
   ) extends AccessTokenVerifier {
 
     def verify(accessToken: AccessToken): IO[AuthError, AccessTokenClaims] =
@@ -95,7 +86,7 @@ object AccessTokenVerifier {
     ): IO[AccessTokenError, AccessTokenClaims] =
       ZIO.suspendSucceed {
         val cacheKey = (AccessTokenHash.of(accessToken), suitableKeys)
-        Option(claimsCache.getIfPresent(cacheKey)) match {
+        claimsCache.get(cacheKey) match {
           case Some(accessTokenClaims) =>
             CommonCacheCounter.AccessTokens.countHit.as(accessTokenClaims)
           case None =>
