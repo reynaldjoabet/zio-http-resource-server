@@ -8,7 +8,6 @@ import zio.{Clock, IO, URLayer, ZIO, ZLayer}
 
 import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.dpop.{
-  AccessTokenHash,
   DpopNonce,
   DpopProof,
   DpopProofClaims,
@@ -115,7 +114,7 @@ object DpopProofVerifier {
             .left
             .map(text => invalid(DpopProofError.InvalidClaims(text)))
         _ <- checkCondition(
-               dpopProofClaims.ath.contains(AccessTokenHash.of(accessToken)),
+               dpopProofClaims.ath.contains(accessToken.digest),
                DpopProofError.OtherToken
              )
         _ <-

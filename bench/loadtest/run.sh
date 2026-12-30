@@ -106,13 +106,17 @@ server_time() { ps -o time= -p "$SERVER_PID" | seconds; }
 # Also of the processes that have ended, such as those of an earlier server, so only a difference means something
 database_time() { ps -Ao time=,command= | grep -E "[p]ostgres(:|.* -D $WORK)" | seconds; }
 
+prepare() { # scenario, seconds
+  if [[ "$1" == dpop* ]]; then
+    java -cp "$BENCH/lib/*" bench.MintLoadProofs "$WORK" "$ADDRESS" "$TOKENS" "$((RATE * $2))" >&2
+  fi
+}
+
 load() { # scenario, seconds
   case "$1" in
     health) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/health/live" ;;
     refused) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/me" ;;
     dpop*)
-      java -cp "$BENCH/lib/*" bench.MintLoadProofs "$WORK" "$ADDRESS" "$TOKENS" $((RATE * $2)) >&2
-      before_load
       wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency -s "$HERE/dpop.lua" "$ADDRESS" -- "$WORK" "$THREADS"
       ;;
   esac
@@ -120,7 +124,10 @@ load() { # scenario, seconds
 before_load() { server_time >"$WORK/server-time"; database_time >"$WORK/database-time"; }
 
 measure() { # round, name of the build, scenario
+  prepare "$3" "$WARMUP"
   load "$3" "$WARMUP" >/dev/null
+  # Do not profile the server sitting idle while the client signs the next batch.
+  prepare "$3" "$DURATION"
   [[ -n "$PROFILE" ]] && jcmd "$SERVER_PID" JFR.start name=load settings=profile >/dev/null
   before_load
   load "$3" "$DURATION" >"$WORK/wrk.txt"

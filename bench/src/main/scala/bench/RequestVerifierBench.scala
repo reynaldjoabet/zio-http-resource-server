@@ -88,12 +88,20 @@ class RequestVerifierBench {
       )
     )
 
+  // A new credential per request includes the digest computation even on a claims cache hit.
   @Benchmark
-  def accessToken(): Any = run(tokenVerifier.verify(token))
+  def accessToken(): Any = run(tokenVerifier.verify(TestCredentials.accessToken(token.value)))
 
   @Benchmark
   def dpopProof(): Any =
-    run(proofVerifier.verify(List(proof), TestCredentials.request, token, key))
+    run(
+      proofVerifier.verify(
+        List(proof),
+        TestCredentials.request,
+        TestCredentials.accessToken(token.value),
+        key
+      )
+    )
 
   @Benchmark
   def dpopNonce(): DpopNonceService.CheckResult =

@@ -433,7 +433,8 @@ The slowest 1% of the requests of each route:
 
 The share of lookups that each cache could answer:
 `sum by (cache) (rate(cache_lookups_total{result="hit"}[5m])) / sum by (cache) (rate(cache_lookups_total[5m]))`.
-A new token is always a miss, and so is one whose answer has expired. So a low share means a cache that is too small only
+A new token is always a miss, and so is one whose answer has expired. Reloading the signing keys also
+causes the next use of each token to miss the signature cache. So a low share means a cache that is too small only
 when clients use their tokens for many requests.
 
 ## Development
@@ -473,9 +474,10 @@ Requests with a DPoP proof on an Apple M1 (8 cores) that also ran the client and
 Other programs on the computer change these numbers by a third, so compare two builds in the same run. Two things
 keep a request cheap:
 
-- **The token** is checked once for each key that is in use, and the result is remembered for 5 minutes. Its times,
-  issuer and audience, and whether it was revoked, are still checked for each request, and a key that was withdrawn
-  stops counting at once when the keys are loaded again.
+- **The token** is hashed once per request. For up to 5 minutes the server can reuse the verified claims if the
+  same signing key is still loaded. The cache keeps the digest, key ID, signing key and claims. The server checks
+  the current keys, times, issuer and audience on every request. Each request still needs its own proof and passes
+  through the revocation check.
 - **The used proofs** that arrive while the database is writing are written together, in one statement.
 
 `sbt --client "Test/runMain resourceserver.ResourceServerLoadTest"` is a simpler one that needs only Docker.

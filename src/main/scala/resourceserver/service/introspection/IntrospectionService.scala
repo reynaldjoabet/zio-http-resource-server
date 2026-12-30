@@ -47,7 +47,7 @@ object IntrospectionService {
     def check(accessToken: AccessToken): IO[AuthError, Unit] =
       ZIO
         .suspendSucceed {
-          val accessTokenHash = AccessTokenHash.of(accessToken)
+          val accessTokenHash = accessToken.digest
           answerCache.get(accessTokenHash) match {
             case Some(responsePromise) =>
               CommonCacheCounter.Introspection.countHit *> responsePromise.await

@@ -230,6 +230,35 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         back == first
       )
     },
+    test("a cached token still needs its actual signer among keys sharing a kid") {
+      val signer = serverKey.toPublicJWK
+      val other  = otherKey.toPublicJWK
+      ZIO.tagged("test", "cached signer") {
+        for {
+          keys       <- Ref.make(List[JWK](other, signer))
+          verifier   <- AccessTokenVerifier.make(config, _ => keys.get)
+          _          <- TestClock.setTime(now)
+          first      <- verifier.verify(accessToken(remembered))
+          _          <- keys.set(List(signer, other))
+          reordered  <- verifier.verify(accessToken(remembered))
+          _          <- keys.set(List(other))
+          withdrawn  <- verifier.verify(accessToken(remembered)).either
+          _          <- keys.set(List(new ECKey.Builder(signer).keyUse(KeyUse.ENCRYPTION).build()))
+          repurposed <- verifier.verify(accessToken(remembered)).either
+          _          <- keys.set(List(new ECKey.Builder(signer).build()))
+          refreshed  <- verifier.verify(accessToken(remembered))
+          hits       <- CommonCacheCounter.AccessTokens.hits.value
+          misses     <- CommonCacheCounter.AccessTokens.misses.value
+        } yield assertTrue(
+          reordered == first,
+          withdrawn == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)),
+          repurposed == Left(AuthError.InvalidToken(AccessTokenError.UnknownKey)),
+          refreshed == first,
+          hits.count == 1.0,
+          misses.count == 2.0
+        )
+      }
+    },
     test("refuses a changed token after the right one, and the right one still works") {
       val other = token(claims = _.updated("sub", "\"admin\""))
       val parts = remembered.split('.')

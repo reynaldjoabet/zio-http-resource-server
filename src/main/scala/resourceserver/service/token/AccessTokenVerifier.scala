@@ -31,12 +31,15 @@ object AccessTokenVerifier {
   private val RememberedTokens       = 10_000L
   private val RememberTime: Duration = 5.minutes
 
+  // Keep only the verified result. The signed token and its serialized text stay out of the cache.
+  private final case class Verified(keyId: Option[String], signer: JWK, claims: AccessTokenClaims)
+
   def make(
       accessTokenConfig: AccessTokenConfig,
       signingKeys: SigningKeyRepository
   ): UIO[AccessTokenVerifier] =
     BoundedCache
-      .make[(AccessTokenHash, List[JWK]), AccessTokenClaims](RememberedTokens, RememberTime)
+      .make[AccessTokenHash, Verified](RememberedTokens, RememberTime)
       .map(cache => LiveAccessTokenVerifier(accessTokenConfig, signingKeys, cache))
 
   val layer: URLayer[AccessTokenConfig & SigningKeyRepository, AccessTokenVerifier] =
@@ -51,61 +54,55 @@ object AccessTokenVerifier {
   private final class LiveAccessTokenVerifier(
       config: AccessTokenConfig,
       signingKeys: SigningKeyRepository,
-      claimsCache: BoundedCache[(AccessTokenHash, List[JWK]), AccessTokenClaims]
+      claimsCache: BoundedCache[AccessTokenHash, Verified]
   ) extends AccessTokenVerifier {
 
     def verify(accessToken: AccessToken): IO[AuthError, AccessTokenClaims] =
       for {
-        signedToken <-
-          ZIO.fromEither(parseAccessToken(accessToken)).mapError(AuthError.InvalidToken(_))
-        candidateKeys <- signingKeys.find(signedToken.keyId)
-        now           <- Clock.instant
-        suitableKeys   = candidateKeys.filter(signedToken.canBeSignedBy)
-        _             <- ZIO
-               .fail(AuthError.InvalidToken(AccessTokenError.UnknownKey))
-               .when(suitableKeys.isEmpty)
-        accessTokenClaims <- signedClaims(accessToken, signedToken, suitableKeys)
-                               .mapError(AuthError.InvalidToken(_))
-        _ <- ZIO.fromEither(checkClaims(accessTokenClaims, now)).mapError(AuthError.InvalidToken(_))
-      } yield accessTokenClaims
+        claims <- signedClaims(accessToken)
+        now    <- Clock.instant
+        _      <- ZIO.fromEither(checkClaims(claims, now)).mapError(AuthError.InvalidToken(_))
+      } yield claims
 
-    /**
-      * Whether one of the keys signed the token, and what the token says, never changes for the
-      * same token and keys. So that is remembered, because the signature costs more than everything
-      * else together. What does change, such as the time and the keys that are in use, is not part
-      * of it and is checked for each request.
-      *
-      * Remembers only tokens that are valid: anybody can send others, and they would take the
-      * places. Requests that bring a new token at the same moment each check it, so none of them
-      * has to wait for another.
-      */
-    private def signedClaims(
-        accessToken: AccessToken,
-        signedToken: SignedJwt,
-        suitableKeys: List[JWK]
-    ): IO[AccessTokenError, AccessTokenClaims] =
+    // A hit still needs a current key lookup. Only the exact key that verified the token
+    // can authorize reuse. A refreshed key set may require a new signature check.
+    private def signedClaims(token: AccessToken): IO[AuthError, AccessTokenClaims] =
       ZIO.suspendSucceed {
-        val cacheKey = (AccessTokenHash.of(accessToken), suitableKeys)
-        claimsCache.get(cacheKey) match {
-          case Some(accessTokenClaims) =>
-            CommonCacheCounter.AccessTokens.countHit.as(accessTokenClaims)
+        claimsCache.get(token.digest) match {
+          case Some(verified) =>
+            signingKeys.find(verified.keyId).flatMap { keys =>
+              if (keys.exists(_ eq verified.signer))
+                CommonCacheCounter.AccessTokens.countHit.as(verified.claims)
+              else
+                parse(token).flatMap(jwt => checkSignature(token.digest, jwt, keys))
+            }
           case None =>
-            ZIO
-              .fromEither(checkSignature(signedToken, suitableKeys))
-              .tap(accessTokenClaims =>
-                ZIO.succeed(claimsCache.put(cacheKey, accessTokenClaims)) *>
-                  CommonCacheCounter.AccessTokens.countMiss
-              )
+            parse(token).flatMap(jwt =>
+              signingKeys.find(jwt.keyId).flatMap(keys => checkSignature(token.digest, jwt, keys))
+            )
         }
       }
 
+    private def parse(token: AccessToken): IO[AuthError, SignedJwt] =
+      ZIO.fromEither(parseAccessToken(token)).mapError(AuthError.InvalidToken(_))
+
     private def checkSignature(
-        signedToken: SignedJwt,
-        suitableKeys: List[JWK]
-    ): Either[AccessTokenError, AccessTokenClaims] =
-      if (suitableKeys.exists(signedToken.isSignedBy))
-        signedToken.claims[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
-      else Left(AccessTokenError.BadSignature)
+        digest: AccessTokenHash,
+        jwt: SignedJwt,
+        candidates: List[JWK]
+    ): IO[AuthError, AccessTokenClaims] = {
+      val suitable = candidates.filter(jwt.canBeSignedBy)
+      val result   = for {
+        _      <- checkCondition(suitable.nonEmpty, AccessTokenError.UnknownKey)
+        signer <- suitable.find(jwt.isSignedBy).toRight(AccessTokenError.BadSignature)
+        claims <- jwt.claims[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
+      } yield Verified(jwt.keyId, signer, claims)
+
+      ZIO.fromEither(result).mapError(AuthError.InvalidToken(_)).flatMap { verified =>
+        ZIO.succeed(claimsCache.put(digest, verified)) *>
+          CommonCacheCounter.AccessTokens.countMiss.as(verified.claims)
+      }
+    }
 
     private def parseAccessToken(accessToken: AccessToken): Either[AccessTokenError, SignedJwt] =
       for {
