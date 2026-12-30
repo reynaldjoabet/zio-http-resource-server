@@ -91,9 +91,9 @@ object CommonBatcherSpec extends ZIOSpecDefault {
         waitingExit <- waiting.await
       } yield assertTrue(waitingExit.isFailure)
     }
-  ) @@ TestAspect.withLiveClock @@ TestAspect.timeout(20.seconds)
+  ) @@ TestAspect.timeout(20.seconds)
 
-  // Long enough for a fiber that was just started to be in the queue
-  private val waitUntilSuspended: UIO[Unit] = ZIO.yieldNow.repeatN(50) *> ZIO.sleep(5.millis)
+  // TestClock waits for the callers to suspend on their answers without advancing time.
+  private val waitUntilSuspended: UIO[Unit] = TestClock.adjust(Duration.Zero)
 
 }

@@ -125,9 +125,8 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      config
                    )
         waiting <- ZIO.foreach(1 to 50)(_ => service.check(token).either.fork)
-        _       <- calls.get.repeatUntil(_ > 0)
-        _       <-
-          ZIO.foreachDiscard(waiting)(_.status.repeatUntil(_.isInstanceOf[Fiber.Status.Suspended]))
+        // Wait for every caller to suspend on the shared promise before failing the call.
+        _          <- TestClock.adjust(Duration.Zero)
         _          <- finish.succeed(())
         answers    <- ZIO.foreach(waiting)(_.join)
         shared     <- calls.get

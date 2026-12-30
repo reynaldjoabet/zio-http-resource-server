@@ -7,7 +7,7 @@ import zio.test.*
 
 import resourceserver.http.ApiRoutes
 import resourceserver.model.Port
-import resourceserver.testkit.TestHttpClient.send
+import resourceserver.testkit.TestHttpClient.{send, Reply}
 
 object ReadinessDrainSpec extends ZIOSpecDefault {
 
@@ -63,7 +63,9 @@ object ReadinessDrainSpec extends ZIOSpecDefault {
         _                 <- requestStarted.await
         shutdownFiber     <- serverFiber.interrupt.fork
         drainingReadiness <-
-          send(port, "/health/ready").repeatUntil(_.status == 503).timeout(1.second)
+          send(port, "/health/ready")
+            .repeat(Schedule.recurUntil[Reply](_.status == 503).addDelay(_ => 10.millis))
+            .timeout(1.second)
         livenessReply      <- send(port, "/health/live")
         slowReply          <- requestFiber.join
         _                  <- shutdownFiber.join

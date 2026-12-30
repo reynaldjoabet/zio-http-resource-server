@@ -97,13 +97,17 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
         small        <- get(port, "/small")
         _            <- hangUp.close(Exit.unit)
         // The server hears of it a moment later
-        afterReply <- get(port, "/large").repeatUntil(_.status == 200)
+        afterReply <-
+          get(port, "/large").repeat(
+            Schedule.recurWhile[TestHttpClient.Reply](_.status == 503).addDelay(_ => 10.millis)
+          )
       } yield assertTrue(
         firstReply.status == 200,
         refusedReply.status == 503,
         refusedReply.headers.get("retry-after").contains("1"),
         failed.status == 503,
         small.status == 200,
+        afterReply.status == 200,
         afterReply.body.length == Large
       )
     },
