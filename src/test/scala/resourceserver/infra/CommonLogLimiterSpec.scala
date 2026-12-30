@@ -27,6 +27,20 @@ object CommonLogLimiterSpec extends ZIOSpecDefault {
         skippedCounts.drop(3) == List(Some("7"), None)
       )
     },
+    test("an older clock reading cannot reopen an earlier logging window") {
+      for {
+        limiter <- CommonLogLimiter.make(1)
+        written <- Ref.make(0)
+        line     = limiter.limit(written.update(_ + 1))
+        _       <- TestClock.adjust(1.second)
+        _       <- line
+        _       <- TestClock.setTime(java.time.Instant.EPOCH)
+        _       <- line
+        _       <- TestClock.adjust(1.second)
+        _       <- line
+        count   <- written.get
+      } yield assertTrue(count == 1)
+    },
     test("does not write more when many fibers log at once") {
       for {
         logLimiter <- CommonLogLimiter.make(10)

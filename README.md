@@ -20,7 +20,12 @@ as an example.
 A token with `authorization_details` or `act` is refused, also when only the answer of the introspection has
 them. They can allow less than the scope, or name somebody who acts for the user, and no route here can check that.
 
-If the keys, the authorization server or the database cannot be reached, requests are refused with 503.
+The server loads signing keys before it starts and refreshes them about every five minutes. An unknown key ID
+can trigger an extra load at most once every 30 seconds. Only one load runs at a time. Requests for known keys
+can continue during a refresh. If refreshes fail, the server uses the last successful set for up to one hour
+from the time it was loaded.
+
+A request gets 503 if the server cannot establish which keys to use, check revocation or record the proof.
 
 ## Using it as a library
 
@@ -435,6 +440,7 @@ when clients use their tokens for many requests.
 
 ```
 sbt --client test
+sbt --client testFull             # rerun every suite without cached test results
 sbt --client run
 sbt --client Docker/publishLocal   # the Docker image
 ```
@@ -451,7 +457,11 @@ the [image](#image) finds them, so run it regularly.
 
 `bench/loadtest/run.sh` builds the server and measures it with its production settings and logs, PostgreSQL and an
 authorization server, each in a process of its own. It needs `wrk` and PostgreSQL 19. The start of the script says how
-to compare two builds, use a slow disk or record a profile. `sbt --client "bench/Jmh/run"` measures single steps.
+to compare two builds, use a slow disk or record a profile.
+
+Use `sbt --client "bench/Jmh/run"` to measure individual operations. For example,
+`sbt --client "bench/Jmh/run -prof gc MetricsBench"` reports time and allocation for an instrumented route
+and a timed database effect. Both use in-process work with no network or database I/O.
 
 Requests with a DPoP proof on an Apple M1 (8 cores) that also ran the client and the database, with 64 connections:
 

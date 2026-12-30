@@ -19,8 +19,7 @@ final class RemoteSigningKeyRepository private (
     load: IO[SigningKeyClient.Failure, List[JWK]],
     config: SigningKeyConfig,
     loadedKeys: Ref[RemoteSigningKeyRepository.LoadedKeys],
-    lastReloadAttempt: Ref[RemoteSigningKeyRepository.ReloadAttempt],
-    reloadLock: Semaphore,
+    lastReloadAttempt: Ref.Synchronized[Option[RemoteSigningKeyRepository.ReloadAttempt]],
     scope: Scope
 ) extends SigningKeyRepository {
 
@@ -42,27 +41,33 @@ final class RemoteSigningKeyRepository private (
     } yield keySnapshot.keys.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id)))
 
   private def findAfterReload(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
-    reloadLock.withPermit {
-      // Another request may have loaded them while this one waited
-      findLoaded(keyId).flatMap {
-        case Nil =>
-          for {
-            now                   <- Clock.instant
-            previousReloadAttempt <- lastReloadAttempt.get
-            isDue                  = !now.isBefore(previousReloadAttempt.at.plusNanos(config.reloadPause.toNanos))
-            // Written before the call, so that a call that dies counts as well
-            _ <- lastReloadAttempt.set(ReloadAttempt(now, succeeded = false)).when(isDue)
-            _ <-
-              refresh
-                .tap(reloadSucceeded => lastReloadAttempt.set(ReloadAttempt(now, reloadSucceeded)))
-                .when(isDue)
-            succeeded <- lastReloadAttempt.get.map(_.succeeded)
-            // The key may be new, so it must not be called unknown when we could not look
-            _            <- ZIO.fail(Unavailable).unless(succeeded)
-            matchingKeys <- findLoaded(keyId)
-          } yield matchingKeys
-        case matchingKeys => ZIO.succeed(matchingKeys)
+    lastReloadAttempt
+      .modifyZIO { previous =>
+        // Another request or a scheduled refresh may have loaded the key while we waited.
+        findLoaded(keyId).flatMap {
+          case Nil =>
+            Clock.instant.flatMap { now =>
+              previous match {
+                case Some(attempt)
+                    if now.isBefore(attempt.at.plusNanos(config.reloadPause.toNanos)) =>
+                  ZIO.succeed((attempt.succeeded, previous))
+                case _ =>
+                  refresh.map(ok => (ok, Some(ReloadAttempt(now, ok))))
+              }
+            }
+          case _ => ZIO.succeed((true, previous))
+        }
       }
+      .flatMap { succeeded =>
+        // The key may be new, so it must not be called unknown when we could not look.
+        if (succeeded) findLoaded(keyId) else ZIO.fail(Unavailable)
+      }
+
+  // Serialize both kinds of refresh so that an older response cannot replace newer keys.
+  // A successful scheduled load resolves a previous failure without extending the reload pause.
+  private def refreshScheduled: UIO[Unit] =
+    lastReloadAttempt.updateZIO { previous =>
+      refresh.map(ok => if (ok) previous.map(_.copy(succeeded = true)) else previous)
     }
 
   /**
@@ -121,18 +126,16 @@ object RemoteSigningKeyRepository {
       now                       <- Clock.instant
       _                         <- recordLoad(now)
       loadedKeys                <- Ref.make(LoadedKeys(keys, now))
-      lastReloadAttempt         <- Ref.make(ReloadAttempt(Instant.EPOCH, succeeded = true))
-      reloadLock                <- Semaphore.make(1)
+      lastReloadAttempt         <- Ref.Synchronized.make(Option.empty[ReloadAttempt])
       remoteSigningKeyRepository =
         RemoteSigningKeyRepository(
           load,
           signingKeyConfig,
           loadedKeys,
           lastReloadAttempt,
-          reloadLock,
           scope
         )
-      _ <- remoteSigningKeyRepository.refresh
+      _ <- remoteSigningKeyRepository.refreshScheduled
              .schedule(Schedule.spaced(Duration.fromScala(signingKeyConfig.refreshEvery)).jittered)
              .forkScoped
       _ <- ZIO.logInfo("Signing keys loaded") @@ LogContext.details("count" -> keys.size)

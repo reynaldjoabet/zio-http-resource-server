@@ -40,10 +40,12 @@ object RequestMetricsMiddleware {
           MetricLabel("method", route.routePattern.method.render),
           MetricLabel("route", route.routePattern.pathCodec.render)
         )
+        val routeDuration = duration.tagged(labels)
+        val routeActive   = active.tagged(labels)
         route.transform(handler =>
           Handler.scoped(
             Handler.fromFunctionZIO[Request](request =>
-              measured(duration.tagged(labels), active.tagged(labels), handler(request))
+              measured(routeDuration, routeActive, handler(request))
             )
           )
         )

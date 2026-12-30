@@ -20,6 +20,18 @@ object CommonCallTimer {
     case Introspection extends Dependency("introspection")
     case SigningKeys   extends Dependency("signing_keys")
 
+    private lazy val calls     = duration.tagged("dependency", label)
+    private lazy val ok        = calls.tagged("result", "ok")
+    private lazy val failed    = calls.tagged("result", "failed")
+    private lazy val cancelled = calls.tagged("result", "cancelled")
+
+    private[CommonCallTimer] def histogram(exit: Exit[Any, Any]): Metric.Histogram[Double] =
+      exit match {
+        case Exit.Success(_)                                => ok
+        case Exit.Failure(cause) if cause.isInterruptedOnly => cancelled
+        case Exit.Failure(_)                                => failed
+      }
+
   }
 
   // The longest call is one to the authorization server, which is given up after 3 seconds
@@ -33,19 +45,9 @@ object CommonCallTimer {
     Clock.nanoTime.flatMap(startNanos =>
       call.onExit(exit =>
         Clock.nanoTime.flatMap(endNanos =>
-          duration
-            .tagged("dependency", dependency.label)
-            .tagged("result", result(exit))
-            .update((endNanos - startNanos) / 1e9)
+          dependency.histogram(exit).update((endNanos - startNanos) / 1e9)
         )
       )
     )
-
-  private def result(exit: Exit[Any, Any]): String = exit match {
-    case Exit.Success(_) => "ok"
-    // Given up by us, which says nothing about the other side
-    case Exit.Failure(cause) if cause.isInterruptedOnly => "cancelled"
-    case Exit.Failure(_)                                => "failed"
-  }
 
 }

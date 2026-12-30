@@ -8,7 +8,7 @@ import resourceserver.client.keys.SigningKeyClient.Failure
 import resourceserver.config.keys.SigningKeyConfig
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.{JWK, JWKSet}
-import resourceserver.model.HttpsUrl
+import resourceserver.model.{HttpsUrl, PositiveDuration}
 
 object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
 
@@ -67,6 +67,47 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         startupResult <- fiber.join
         count         <- calls.get
       } yield assertTrue(startupResult.is(_.left) == down, count > 10)
+    },
+    test("an unknown key waits for an ongoing refresh while known keys stay available") {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        calls   <- Ref.make(0)
+        load     = calls.updateAndGet(_ + 1).flatMap {
+                 case 1 => ZIO.succeed(List[JWK](serverKey))
+                 case _ => started.succeed(()) *> finish.await.as(List[JWK](serverRSAKey))
+               }
+        repository <- RemoteSigningKeyRepository.scoped(load, config)
+        _          <- TestClock.adjust(7.minutes)
+        _          <- started.await
+        lookup     <- repository.find(Some("rsa")).fork
+        _          <- TestClock.adjust(Duration.Zero)
+        known      <- repository.find(Some("server"))
+        _          <- finish.succeed(())
+        found      <- lookup.join
+        count      <- calls.get
+      } yield assertTrue(known.size == 1, found.size == 1, count == 2)
+    },
+    test("a scheduled load clears a failed lookup without restarting the reload pause") {
+      val frequent =
+        config.copy(refreshEvery = PositiveDuration(5, java.util.concurrent.TimeUnit.SECONDS))
+      for {
+        calls <- Ref.make(0)
+        load   = calls.updateAndGet(_ + 1).flatMap {
+                 case 2 => ZIO.fail(down)
+                 case _ => ZIO.succeed(List[JWK](serverKey))
+               }
+        repository <- RemoteSigningKeyRepository.scoped(load, frequent)
+        failed     <- repository.find(Some("unknown")).either
+        _          <- TestClock.adjust(7.seconds)
+        before     <- calls.get
+        absent     <- repository.find(Some("unknown"))
+        after      <- calls.get
+        _          <- TestClock.adjust(23.seconds)
+        due        <- calls.get
+        _          <- repository.find(Some("unknown"))
+        reloaded   <- calls.get
+      } yield assertTrue(failed.isLeft, absent.isEmpty, before == after, reloaded == due + 1)
     },
     test("loads a key that it does not know, once for many requests") {
       for {

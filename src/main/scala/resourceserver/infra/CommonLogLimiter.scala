@@ -13,13 +13,17 @@ final class CommonLogLimiter private (state: Ref[CommonLogLimiter.State], linesP
   import CommonLogLimiter.*
 
   def limit(line: UIO[Unit]): UIO[Unit] =
-    Clock.nanoTime.flatMap(now => state.modify(admit(_, now / NanosPerSecond))).flatMap {
-      case Outcome.Write(0)       => line
-      case Outcome.Write(skipped) => line @@ LogContext.details("skipped" -> skipped)
-      case Outcome.Skip           => ZIO.unit
-    }
+    Clock.nanoTime
+      .flatMap(now => state.modify(admit(_, Math.floorDiv(now, NanosPerSecond))))
+      .flatMap {
+        case Outcome.Write(0)       => line
+        case Outcome.Write(skipped) => line @@ LogContext.details("skipped" -> skipped)
+        case Outcome.Skip           => ZIO.unit
+      }
 
-  private def admit(beforeState: State, second: Long): (Outcome, State) = {
+  private def admit(beforeState: State, observed: Long): (Outcome, State) = {
+    // A fiber can read the clock before another fiber and reach the Ref after it.
+    val second  = math.max(observed, beforeState.second)
     val written = if (beforeState.second == second) beforeState.written else 0
     if (written < linesPerSecond)
       (Outcome.Write(beforeState.skipped), State(second, written + 1, skipped = 0))
@@ -42,6 +46,6 @@ object CommonLogLimiter {
   private val NanosPerSecond = 1_000_000_000L
 
   def make(linesPerSecond: Int): UIO[CommonLogLimiter] =
-    Ref.make(State(0, 0, 0)).map(CommonLogLimiter(_, linesPerSecond))
+    Ref.make(State(Long.MinValue, 0, 0)).map(CommonLogLimiter(_, linesPerSecond))
 
 }
