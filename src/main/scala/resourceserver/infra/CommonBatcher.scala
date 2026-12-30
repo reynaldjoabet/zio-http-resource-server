@@ -12,17 +12,30 @@ import zio.*
   * once. Only what arrives while a batch is on its way is put together in the next one, and so the
   * batches grow just when that helps.
   */
-final class CommonBatcher[A, B] private (queue: Queue[CommonBatcher.Waiting[A, B]]) {
+final class CommonBatcher[A, B] private (
+    queue: Queue[CommonBatcher.Waiting[A, B]],
+    closed: Ref[Boolean]
+) {
+
+  private val rejectPending: UIO[Unit] =
+    queue.takeAll.flatMap { pending =>
+      val failure = RejectedExecutionException("Batcher closed")
+      ZIO.foreachDiscard(pending)(_.answer.fail(failure))
+    }.uninterruptible
+
+  private val rejectIfClosed = rejectPending.whenZIO(closed.get)
 
   /**
-    * The answer for this item. Fails when its batch fails, and at once when too many items wait.
+    * The answer for this item. Fails when its batch fails, the queue is full or the batcher closes.
     */
   def attemptCall(item: A): Task[B] =
     for {
       answer   <- Promise.make[Throwable, B]
       enqueued <- queue.offer(CommonBatcher.Waiting(item, answer))
       _        <- ZIO.fail(RejectedExecutionException("Too many calls wait")).unless(enqueued)
-      result   <- answer.await
+      // An offer can race with the final drain. Check after offering so neither misses it.
+      _      <- rejectIfClosed
+      result <- answer.await
     } yield result
 
 }
@@ -65,7 +78,11 @@ object CommonBatcher {
       ZIO.foreachDiscard(batch)(_.answer.fail(failure))
 
     for {
-      queue <- Queue.dropping[Waiting[A, B]](capacity)
+      queue  <- Queue.dropping[Waiting[A, B]](capacity)
+      closed <- Ref.make(false)
+      batcher = CommonBatcher(queue, closed)
+      // Finalizers run in reverse order. Stop the worker before rejecting the remaining calls.
+      _ <- ZIO.addFinalizer(closed.set(true) *> batcher.rejectPending)
       // What was taken is always answered, also when the call dies or the scope closes
       worker =
         ZIO.uninterruptibleMask(restore =>
@@ -74,7 +91,7 @@ object CommonBatcher {
           )
         )
       _ <- worker.forever.forkScoped
-    } yield CommonBatcher(queue)
+    } yield batcher
   }
 
 }

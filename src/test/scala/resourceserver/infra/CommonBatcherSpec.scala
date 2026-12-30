@@ -80,16 +80,27 @@ object CommonBatcherSpec extends ZIOSpecDefault {
     },
     test("callers that still wait when the scope closes get a failure") {
       for {
-        scope         <- Scope.make
+        scope         <- ZIO.scopeWith(_.fork)
         started       <- Promise.make[Nothing, Unit]
         commonBatcher <-
           scope.extend(
             CommonBatcher.scoped[Int, Int](10, 10)(_ => started.succeed(()) *> ZIO.never)
           )
         waiting     <- commonBatcher.attemptCall(0).fork
-        _           <- started.await *> scope.close(Exit.unit)
+        _           <- started.await
+        queued      <- commonBatcher.attemptCall(1).fork
+        _           <- waitUntilSuspended
+        _           <- scope.close(Exit.unit)
         waitingExit <- waiting.await
-      } yield assertTrue(waitingExit.isFailure)
+        queuedExit  <- queued.await
+        late        <- commonBatcher.attemptCall(2).either
+      } yield assertTrue(
+        waitingExit.isFailure,
+        queuedExit.causeOption.exists(
+          _.failureOption.exists(_.isInstanceOf[RejectedExecutionException])
+        ),
+        late.left.toOption.exists(_.isInstanceOf[RejectedExecutionException])
+      )
     }
   ) @@ TestAspect.timeout(20.seconds)
 

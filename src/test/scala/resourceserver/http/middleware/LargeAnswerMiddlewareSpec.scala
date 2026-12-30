@@ -90,7 +90,7 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
     test("refuses a large answer while another client does not read its own, and small ones not") {
       for {
         port         <- server(30.seconds)
-        hangUp       <- Scope.make
+        hangUp       <- ZIO.scopeWith(_.fork)
         firstReply   <- hangUp.extend(stalled(port, "/large"))
         refusedReply <- get(port, "/large")
         failed       <- get(port, "/failed")

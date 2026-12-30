@@ -14,7 +14,7 @@ object ReadinessDrainSpec extends ZIOSpecDefault {
   /**
     * Stops a server while it works on a request, and says whether the answer still arrived.
     */
-  private val answersWhileStopping: Task[Boolean] = for {
+  private val answerWhileStopping: RIO[Scope, Reply] = for {
     requestStarted     <- Promise.make[Nothing, Unit]
     portReady          <- Promise.make[Nothing, Port]
     handlerDelayMillis <- Random.nextIntBetween(15, 45)
@@ -32,13 +32,13 @@ object ReadinessDrainSpec extends ZIOSpecDefault {
                          ZLayer.succeed(NettyConfig.defaultWithFastShutdown.maxThreads(2))) >>>
                          Server.customized
                      )
-                     .forkDaemon
+                     .forkScoped
     port         <- portReady.await
-    requestFiber <- send(port, "/slow").either.fork
+    requestFiber <- send(port, "/slow").fork
     _            <- requestStarted.await
     _            <- serverFiber.interrupt
     reply        <- requestFiber.join
-  } yield reply.exists(_.body == "done")
+  } yield reply
 
   def spec = suite("ReadinessDrain")(
     test("while it drains it is alive but not ready, finishes what was started, and then stops") {
@@ -80,9 +80,9 @@ object ReadinessDrainSpec extends ZIOSpecDefault {
     },
     test("sends every answer that is finished just as the server stops") {
       ZIO
-        .foreachPar(1 to 600)(_ => answersWhileStopping)
+        .foreachPar(1 to 600)(_ => ZIO.scoped(answerWhileStopping))
         .withParallelism(24)
-        .map(answered => assertTrue(answered.count(!_) == 0))
+        .map(replies => assertTrue(replies.forall(_.body == "done")))
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.withLiveRandom @@ TestAspect.silentLogging @@ TestAspect
     .timeout(30.seconds)

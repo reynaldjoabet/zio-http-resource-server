@@ -141,7 +141,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
     test("the end of the service ends the call, and those that wait for it") {
       for {
         begun   <- Promise.make[Nothing, Unit]
-        scope   <- Scope.make
+        scope   <- ZIO.scopeWith(_.fork)
         service <- scope.extend(
                      IntrospectionService.scoped(_ => begun.succeed(()) *> ZIO.never, config)
                    )
