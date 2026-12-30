@@ -49,19 +49,25 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
   /**
     * A client that asks and reads only the first line of the answer.
     */
-  private def stalled(port: Port, path: String): RIO[Scope, (Socket, String)] =
+  private def stalled(port: Port, path: String): RIO[Scope, (socket: Socket, status: Int)] =
     ZIO
-      .fromAutoCloseable(ZIO.attemptBlocking {
-        val socket = Socket()
-        socket.setReceiveBufferSize(4096)
-        socket.connect(InetSocketAddress("127.0.0.1", port), 5000)
-        socket
-      })
+      .fromAutoCloseable(ZIO.attemptBlocking(Socket()))
       .flatMap(socket =>
         ZIO.attemptBlocking {
+          socket.setReceiveBufferSize(4096)
+          socket.setSoTimeout(5000)
+          socket.connect(InetSocketAddress("127.0.0.1", port), 5000)
           send(socket, s"GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n")
-          val in = Option(socket.getInputStream).get
-          socket -> Iterator.continually(in.read()).takeWhile(_ != '\r').map(_.toChar).mkString
+          val in         = Option(socket.getInputStream).get
+          val statusLine = Iterator
+            .continually(in.read())
+            .takeWhile { byte =>
+              if (byte < 0) throw java.io.EOFException("Connection closed during HTTP status line")
+              byte != '\r'
+            }
+            .map(_.toChar)
+            .mkString
+          (socket = socket, status = statusLine.split(' ')(1).toInt)
         }
       )
 
@@ -85,7 +91,7 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
       for {
         port         <- server(30.seconds)
         hangUp       <- Scope.make
-        (_, first)   <- hangUp.extend(stalled(port, "/large"))
+        firstReply   <- hangUp.extend(stalled(port, "/large"))
         refusedReply <- get(port, "/large")
         failed       <- get(port, "/failed")
         small        <- get(port, "/small")
@@ -93,7 +99,7 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
         // The server hears of it a moment later
         afterReply <- get(port, "/large").repeatUntil(_.status == 200)
       } yield assertTrue(
-        first.contains("200"),
+        firstReply.status == 200,
         refusedReply.status == 503,
         refusedReply.headers.get("retry-after").contains("1"),
         failed.status == 503,
@@ -103,16 +109,24 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
     },
     test("ends an answer that nobody reads, also when the client goes on sending") {
       for {
-        port        <- server(1.second)
-        (socket, _) <- stalled(port, "/large")
-        _           <- ZIO
-               .attemptBlocking(send(socket, "GET /small HTTP/1.1\r\nX: y"))
+        port         <- server(1.second)
+        stalledReply <- stalled(port, "/large")
+        _            <- ZIO
+               .attemptBlocking(send(stalledReply.socket, "GET /small HTTP/1.1\r\nX: y"))
                .ignore
                .repeat(Schedule.spaced(100.millis))
                .forkScoped
         refusedReply <- get(port, "/large")
-        afterReply   <- get(port, "/large").repeatUntil(_.status == 200)
-      } yield assertTrue(refusedReply.status == 503, afterReply.body.length == Large)
+        // A 200 proves capacity was released. The one-second timeout can cut short a full download.
+        recoveredStatus <- ZIO
+                             .scoped(stalled(port, "/large").map(_.status))
+                             .delay(100.millis)
+                             .repeatWhile(_ == 503)
+      } yield assertTrue(
+        stalledReply.status == 200,
+        refusedReply.status == 503,
+        recoveredStatus == 200
+      )
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
 
