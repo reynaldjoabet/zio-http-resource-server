@@ -42,6 +42,6 @@ object CommonLogLimiter {
   private val NanosPerSecond = 1_000_000_000L
 
   def make(linesPerSecond: Int): UIO[CommonLogLimiter] =
-    Ref.make(State(0, 0, 0)).map(new CommonLogLimiter(_, linesPerSecond))
+    Ref.make(State(0, 0, 0)).map(CommonLogLimiter(_, linesPerSecond))
 
 }

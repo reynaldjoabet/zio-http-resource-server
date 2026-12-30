@@ -122,7 +122,7 @@ object SignedJwt {
     try
       Option(JWSObject.parse(text))
         .filter(_.getHeader.getCriticalParams == null)
-        .map(new SignedJwt(_))
+        .map(SignedJwt(_))
     catch { case _: (ParseException | IllegalArgumentException) => None }
 
 }

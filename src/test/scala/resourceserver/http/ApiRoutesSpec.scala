@@ -109,7 +109,12 @@ object ApiRoutesSpec extends ZIOSpecDefault {
       def scopeFor(auth: AuthMiddleware)(method: Method, path: String) =
         ZIO
           .scoped(routes(auth).runZIO(Request(method = method, url = valueOf(url(path)))))
-          .map(answer => (answer.status.code, answer.headers.get("WWW-Authenticate").getOrElse("")))
+          .map(answer =>
+            (
+              status = answer.status.code,
+              challenge = answer.headers.get("WWW-Authenticate").getOrElse("")
+            )
+          )
       for {
         auth    <- authMiddleware(nameScope)
         read    <- scopeFor(auth)(Method.GET, "/accounts")
@@ -118,8 +123,8 @@ object ApiRoutesSpec extends ZIOSpecDefault {
                    )
         any <- ZIO.foreach(List(Method.GET, Method.POST))(scopeFor(auth)(_, "/any"))
       } yield assertTrue(
-        read._1 == 403,
-        read._2.contains("scope=\"accounts:read\""),
+        read.status == 403,
+        read.challenge.contains("scope=\"accounts:read\""),
         (changes ++ any).forall((status, challenge) =>
           status == 403 && challenge.contains("scope=\"accounts:write\"")
         )

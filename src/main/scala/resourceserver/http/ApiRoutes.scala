@@ -14,29 +14,29 @@ import zio.http.{Response, Routes}
   */
 final class ApiRoutes private (val routes: Routes[Any, Response]) {
 
-  def ++(otherApiRoutes: ApiRoutes): ApiRoutes = new ApiRoutes(routes ++ otherApiRoutes.routes)
+  def ++(otherApiRoutes: ApiRoutes): ApiRoutes = ApiRoutes(routes ++ otherApiRoutes.routes)
 
   /**
     * For what holds for every route, such as a time limit. It must not add routes of a feature.
     */
   private[http] def transform(change: Routes[Any, Response] => Routes[Any, Response]): ApiRoutes =
-    new ApiRoutes(change(routes))
+    ApiRoutes(change(routes))
 
 }
 
 object ApiRoutes {
 
-  val empty: ApiRoutes = new ApiRoutes(Routes.empty)
+  val empty: ApiRoutes = ApiRoutes(Routes.empty)
 
   /**
     * Anybody can use these, without a token. Say at the call why that is right.
     */
-  def public(routes: Routes[Any, Response]): ApiRoutes = new ApiRoutes(routes)
+  def public(routes: Routes[Any, Response]): ApiRoutes = ApiRoutes(routes)
 
   /**
     * Only for [[resourceserver.http.middleware.AuthMiddleware]], after it has added its check.
     */
-  private[http] def behindAuthentication(routes: Routes[Any, Response]): ApiRoutes = new ApiRoutes(
+  private[http] def behindAuthentication(routes: Routes[Any, Response]): ApiRoutes = ApiRoutes(
     routes
   )
 

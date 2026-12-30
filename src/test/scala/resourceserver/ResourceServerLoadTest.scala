@@ -76,11 +76,11 @@ object ResourceServerLoadTest extends ZIOAppDefault {
       requests: Vector[Array[Byte]],
       next: AtomicInteger,
       end: Long
-  ): Vector[(Int, Long)] =
+  ): Vector[(status: Int, nanos: Long)] =
     Using.resource(Socket(InetAddress.getLoopbackAddress, port)) { socket =>
       socket.setTcpNoDelay(true)
       val in    = BufferedInputStream(socket.getInputStream)
-      val found = Vector.newBuilder[(Int, Long)]
+      val found = Vector.newBuilder[(status: Int, nanos: Long)]
       var index = next.getAndIncrement()
       while (index < requests.length && java.lang.System.nanoTime < end) {
         val begun = java.lang.System.nanoTime
@@ -112,7 +112,7 @@ object ResourceServerLoadTest extends ZIOAppDefault {
     line.result().toLowerCase(java.util.Locale.ROOT)
   }
 
-  private def summary(sent: Vector[(Int, Long)], seconds: Double): String = {
+  private def summary(sent: Vector[(status: Int, nanos: Long)], seconds: Double): String = {
     val times            = sent.map((_, nanos) => nanos).sorted
     def at(part: Double) =
       f"${times((times.length * part).toInt.min(times.length - 1)) / 1e6}%.1f ms"

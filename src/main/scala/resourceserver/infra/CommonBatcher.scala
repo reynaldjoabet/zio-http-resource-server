@@ -72,7 +72,7 @@ object CommonBatcher {
           )
         )
       _ <- worker.forever.forkScoped
-    } yield new CommonBatcher(queue)
+    } yield CommonBatcher(queue)
   }
 
 }

@@ -29,9 +29,9 @@ object ClientSigningKey {
       JWK.parse(json) match {
         case key if !key.isPrivate                        => Left("Should be a private key")
         case ec: ECKey if ec.getCurve.equals(Curve.P_256) =>
-          Right(new ClientSigningKey(JWSAlgorithm.ES256, ECDSASigner(ec), id(ec)))
+          Right(ClientSigningKey(JWSAlgorithm.ES256, ECDSASigner(ec), id(ec)))
         case rsa: RSAKey if rsa.size >= 2048 =>
-          Right(new ClientSigningKey(JWSAlgorithm.PS256, RSASSASigner(rsa), id(rsa)))
+          Right(ClientSigningKey(JWSAlgorithm.PS256, RSASSASigner(rsa), id(rsa)))
         case _ => Left("Should be an EC key on P-256, or an RSA key of at least 2048 bits")
       }
     catch {

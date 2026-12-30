@@ -7,7 +7,8 @@ import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 
 object RefusalCounterSpec extends ZIOSpecDefault {
 
-  private def labels(authError: AuthError) = RefusalCounter.labels(ApiError.Refused(authError))
+  private def labels(authError: AuthError) =
+    RefusalCounter.labels(ApiError.Refused(authError)).toTuple
 
   def spec = suite("RefusalCounter")(
     test("names the error and the problem") {
@@ -17,7 +18,7 @@ object RefusalCounterSpec extends ZIOSpecDefault {
           ("InvalidDpopProof", "AlreadyUsed"),
         labels(AuthError.Unavailable("used proofs")) == ("Unavailable", "used proofs"),
         labels(AuthError.NoCredentials) == ("NoCredentials", ""),
-        RefusalCounter.labels(ApiError.Busy) == ("Busy", "")
+        RefusalCounter.labels(ApiError.Busy).toTuple == ("Busy", "")
       )
     },
     test("leaves out texts that could have a part of what a client sent") {

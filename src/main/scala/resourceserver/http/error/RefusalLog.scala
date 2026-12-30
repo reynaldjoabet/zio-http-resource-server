@@ -59,7 +59,7 @@ object RefusalLog {
       .make(LinesPerSecond)
       .zip(CommonLogLimiter.make(LinesPerSecond))
       .zip(CommonLogLimiter.make(LinesPerSecond))
-      .map(new RefusalLog(_, _, _))
+      .map(RefusalLog(_, _, _))
 
   /**
     * Which user, app and token a line is about. The `jti` only names the token: nobody can use it.

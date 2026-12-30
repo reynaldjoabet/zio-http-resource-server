@@ -121,7 +121,7 @@ object RemoteSigningKeyRepository {
       lastReloadAttempt         <- Ref.make(ReloadAttempt(Instant.EPOCH, succeeded = true))
       reloadLock                <- Semaphore.make(1)
       remoteSigningKeyRepository =
-        new RemoteSigningKeyRepository(
+        RemoteSigningKeyRepository(
           load,
           signingKeyConfig,
           loadedKeys,

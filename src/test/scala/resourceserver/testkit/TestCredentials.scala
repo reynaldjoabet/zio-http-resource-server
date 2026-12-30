@@ -92,7 +92,7 @@ object TestCredentials {
   /**
     * An Ed25519 key from the JDK: how to sign with it, and its public JWK.
     */
-  def ed25519(keyId: String): (Sign, OctetKeyPair) = {
+  def ed25519(keyId: String): (sign: Sign, key: OctetKeyPair) = {
     val pair       = KeyPairGenerator.getInstance("Ed25519").generateKeyPair
     val sign: Sign = input => {
       val signature = Signature.getInstance("Ed25519")

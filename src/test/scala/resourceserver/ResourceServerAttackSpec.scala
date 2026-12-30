@@ -284,7 +284,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       _.sendToken(header = _.updated("kid", jsonString("rsa")))
     ),
     refusesToken("Ed25519 with the kid of an EC key", "UnknownKey")(
-      _.sendToken(header = _.updated("alg", jsonString("EdDSA")), sign = ed25519("server")._1)
+      _.sendToken(header = _.updated("alg", jsonString("EdDSA")), sign = ed25519("server").sign)
     ),
     refusesToken("its own key in jwk", "BadSignature")(
       _.sendToken(header = _.updated("jwk", publicJwk(otherKey)), sign = withES256(otherKey))

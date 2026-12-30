@@ -32,7 +32,7 @@ object InMemoryUsedProofRepository {
   val layer: ULayer[UsedProofRepository] = ZLayer(make)
 
   val make: URIO[Any, InMemoryUsedProofRepository] =
-    Ref.make(State(Set.empty, SortedMap.empty)).map(new InMemoryUsedProofRepository(_))
+    Ref.make(State(Set.empty, SortedMap.empty)).map(InMemoryUsedProofRepository(_))
 
   /**
     * The same proofs twice: to find one, and to find those that can be forgotten.

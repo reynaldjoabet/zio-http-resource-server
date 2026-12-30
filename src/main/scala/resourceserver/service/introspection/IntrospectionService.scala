@@ -115,7 +115,7 @@ object IntrospectionService {
     for {
       scope <- ZIO.scope
       clock <- ZIO.clock
-    } yield new LiveIntrospectionService(
+    } yield LiveIntrospectionService(
       introspect,
       Caffeine
         .newBuilder()
@@ -123,7 +123,7 @@ object IntrospectionService {
         // With 0, an answer has expired at once
         .expireAfterWrite(Duration.fromScala(introspectionConfig.cacheTime))
         // The clock of ZIO, so that the tests can set the time
-        .ticker(() => Unsafe.unsafe(implicit unsafe => clock.unsafe.nanoTime()))
+        .ticker(() => Unsafe.unsafely(clock.unsafe.nanoTime()))
         .build[AccessTokenHash, Answer](),
       scope
     )
