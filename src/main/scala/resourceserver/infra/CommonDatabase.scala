@@ -69,9 +69,9 @@ final class CommonDatabase private (
     */
   def requireTables(names: List[String]): Task[Unit] =
     attemptConnect(
-      names.filter(name =>
-        sql"SELECT to_regclass($name) IS NULL".query[Boolean].run().contains(true)
-      )
+      sql"""SELECT name FROM unnest(string_to_array(${names.mkString(",")}, ','))
+            WITH ORDINALITY AS needed (name, position)
+            WHERE to_regclass(name) IS NULL ORDER BY position""".query[String].run()
     ).flatMap(missing =>
       ZIO
         .fail(
@@ -139,7 +139,7 @@ object CommonDatabase {
       _          <- maxConnections.set(databaseConfig.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
       permits    <- Semaphore.make(databaseConfig.poolSize.toLong)
-    } yield new CommonDatabase(transactor.get, permits, databaseConfig.callTimeout)
+    } yield CommonDatabase(transactor.get, permits, databaseConfig.callTimeout)
 
   private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
     // null until the first connection

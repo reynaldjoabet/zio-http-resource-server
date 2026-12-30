@@ -120,7 +120,7 @@ object PostgresUsedProofRepository {
     */
   private final class SqlArray(val elementType: String, val elements: Array[? <: AnyRef])
 
-  private given DbCodec[SqlArray] with {
+  private given DbCodec[SqlArray] {
 
     val queryRepr: String = "?"
     val cols: IArray[Int] = IArray(Types.ARRAY)
@@ -150,11 +150,13 @@ object PostgresUsedProofRepository {
       |AND has_table_privilege('used_proof', 'UPDATE')
       |AND has_table_privilege('used_proof', 'DELETE')""".stripMargin.query[Boolean]
 
+  // An array, and not `IN (SELECT ...)`: for that, PostgreSQL reads the whole table for each batch, which took 5 times
+  // as long with a million proofs
   private val deleteExpiredBatch: Update =
-    sql"""DELETE FROM used_proof WHERE proof_hash IN (
+    sql"""DELETE FROM used_proof WHERE proof_hash = ANY(ARRAY(
       |  SELECT proof_hash FROM used_proof WHERE expires_at <= now()
       |  ORDER BY expires_at LIMIT $BatchSize FOR UPDATE SKIP LOCKED
-      |)""".stripMargin.update
+      |))""".stripMargin.update
 
   /**
     * Fails when the table is not there or this user may not use it: otherwise the server would
@@ -179,7 +181,7 @@ object PostgresUsedProofRepository {
              )
              .unless(mayUse)
       batcher                    <- CommonBatcher.scoped(MaxBatch, MaxWaiting)(markAll(database))
-      postgresUsedProofRepository = new PostgresUsedProofRepository(database, batcher)
+      postgresUsedProofRepository = PostgresUsedProofRepository(database, batcher)
       _                          <- postgresUsedProofRepository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
