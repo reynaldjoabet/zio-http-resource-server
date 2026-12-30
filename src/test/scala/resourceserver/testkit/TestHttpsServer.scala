@@ -58,42 +58,47 @@ object TestHttpsServer {
       directory <- ZIO.acquireRelease(
                      ZIO.attemptBlocking(Files.createTempDirectory("test-https-server"))
                    )(delete(_).orDie)
-      keys     <- createKeys(directory.resolve("keys.p12"), name)
-      context  <- ZIO.attemptBlocking(sslContext(keys))
-      executor <- ZIO.acquireRelease(ZIO.succeed(Executors.newVirtualThreadPerTaskExecutor()))(
-                    executor =>
-                      ZIO.attemptBlocking {
-                        val _ = executor.shutdownNow()
-                        if (!executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS))
-                          throw IllegalStateException("HTTPS handlers did not terminate")
-                      }.orDie
-                  )
+      keyStore        <- createKeys(directory.resolve("keys.p12"), name)
+      tlsContext      <- ZIO.attemptBlocking(sslContext(keyStore))
+      handlerExecutor <-
+        ZIO.acquireRelease(ZIO.succeed(Executors.newVirtualThreadPerTaskExecutor()))(
+          handlerExecutor =>
+            ZIO.attemptBlocking {
+              val _ = handlerExecutor.shutdownNow()
+              if (!handlerExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS))
+                throw IllegalStateException("HTTPS handlers did not terminate")
+            }.orDie
+        )
       server <- ZIO.acquireRelease(ZIO.attemptBlocking(HttpsServer.create()))(server =>
                   ZIO.succeedBlocking(server.stop(0))
                 )
       _ <- ZIO.attemptBlocking {
-             server.setExecutor(executor)
-             server.setHttpsConfigurator(HttpsConfigurator(context))
+             server.setExecutor(handlerExecutor)
+             server.setHttpsConfigurator(HttpsConfigurator(tlsContext))
              val _ = server.createContext("/", exchange => handle(exchange, answer))
              server.bind(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
              server.start()
            }
-      pem  = java.util.Base64.getMimeEncoder.encodeToString(keys.getCertificate("server").getEncoded)
-      file = directory.resolve("certificate.pem")
-      _   <- ZIO.attemptBlocking(
+      encodedCertificate =
+        java.util.Base64.getMimeEncoder.encodeToString(keyStore.getCertificate("server").getEncoded)
+      certificateFile = directory.resolve("certificate.pem")
+      _              <- ZIO.attemptBlocking(
              Files.writeString(
-               file,
-               s"-----BEGIN CERTIFICATE-----\n$pem\n-----END CERTIFICATE-----\n"
+               certificateFile,
+               s"-----BEGIN CERTIFICATE-----\n$encodedCertificate\n-----END CERTIFICATE-----\n"
              )
            )
-    } yield TestHttpsServer(server.getAddress.getPort, ClientSSLConfig.FromCertFile(file.toString))
+    } yield TestHttpsServer(
+      server.getAddress.getPort,
+      ClientSSLConfig.FromCertFile(certificateFile.toString)
+    )
 
   private def handle(
       exchange: com.sun.net.httpserver.HttpExchange,
       answer: Received => Option[Answer]
   ): Unit = {
     try {
-      val received = Received(
+      val request = Received(
         exchange.getRequestMethod,
         exchange.getRequestURI.getPath,
         Option(exchange.getRequestHeaders.getFirst("Content-Type")).getOrElse(""),
@@ -101,24 +106,24 @@ object TestHttpsServer {
         Option(exchange.getRequestURI.getRawQuery).getOrElse(""),
         headers(exchange)
       )
-      answer(received).foreach { foundAnswer =>
-        foundAnswer.headers.foreach((name, value) => exchange.getResponseHeaders.set(name, value))
-        val bytes = foundAnswer.body.getBytes(UTF_8)
+      answer(request).foreach { response =>
+        response.headers.foreach((name, value) => exchange.getResponseHeaders.set(name, value))
+        val responseBytes = response.body.getBytes(UTF_8)
         exchange.sendResponseHeaders(
-          foundAnswer.status,
-          if (bytes.isEmpty) -1L else bytes.length.toLong
+          response.status,
+          if (responseBytes.isEmpty) -1L else responseBytes.length.toLong
         )
-        exchange.getResponseBody.write(bytes)
+        exchange.getResponseBody.write(responseBytes)
       }
     } finally exchange.close()
   }
 
   private def headers(exchange: com.sun.net.httpserver.HttpExchange): Map[String, String] = {
-    val found = scala.collection.mutable.Map.empty[String, String]
+    val requestHeaders = scala.collection.mutable.Map.empty[String, String]
     exchange.getRequestHeaders.forEach((name, values) =>
-      found.update(name.toLowerCase(java.util.Locale.ROOT), values.getFirst)
+      requestHeaders.update(name.toLowerCase(java.util.Locale.ROOT), values.getFirst)
     )
-    found.toMap
+    requestHeaders.toMap
   }
 
   private def delete(directory: Path): Task[Unit] = ZIO.attemptBlocking {

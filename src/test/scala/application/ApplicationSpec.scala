@@ -78,27 +78,28 @@ object ApplicationSpec extends ZIOSpecDefault {
   def spec = suite("an application with the server as a library")(
     test("has its own routes, protected, with the database of the server") {
       for {
-        testDatabase       <- TestDatabase.scoped()
-        _                  <- withNotes(testDatabase)
-        testResourceServer <- TestResourceServer.start(testDatabase = Some(testDatabase), api = api)
-        noToken            <- TestHttpClient.send(testResourceServer.port, "/notes")
-        anna               <- testResourceServer.call("GET", "/notes", "notes:read", user = "anna")
-        onlyRead           <- testResourceServer.call("POST", "/notes", "notes:read", user = "anna")
-        refusedReply       <- testResourceServer.call("POST", "/notes", "notes:write", user = "anna")
+        testDatabase           <- TestDatabase.scoped()
+        _                      <- withNotes(testDatabase)
+        testResourceServer     <- TestResourceServer.start(testDatabase = Some(testDatabase), api = api)
+        unauthenticatedReply   <- TestHttpClient.send(testResourceServer.port, "/notes")
+        notesReply             <- testResourceServer.call("GET", "/notes", "notes:read", user = "anna")
+        insufficientScopeReply <-
+          testResourceServer.call("POST", "/notes", "notes:read", user = "anna")
+        conflictReply <- testResourceServer.call("POST", "/notes", "notes:write", user = "anna")
         // The example of this project is not there unless the application adds it
-        me       <- testResourceServer.call("GET", "/me", "profile:read")
-        metadata <-
+        profileReply  <- testResourceServer.call("GET", "/me", "profile:read")
+        metadataReply <-
           TestHttpClient.send(testResourceServer.port, "/.well-known/oauth-protected-resource/v1")
       } yield assertTrue(
-        noToken.status == 401,
-        (anna.status, anna.body) == (200, "anna has 2"),
-        anna.headers.get("x-content-type-options").contains("nosniff"),
-        onlyRead.status == 403,
-        onlyRead.body.contains("insufficient_scope"),
-        refusedReply.status == 409,
-        refusedReply.body == """{"error":"conflict","error_description":"Too many 'notes'"}""",
-        me.status == 404,
-        metadata.body.contains(""""scopes_supported":["notes:read","notes:write"]""")
+        unauthenticatedReply.status == 401,
+        (notesReply.status, notesReply.body) == (200, "anna has 2"),
+        notesReply.headers.get("x-content-type-options").contains("nosniff"),
+        insufficientScopeReply.status == 403,
+        insufficientScopeReply.body.contains("insufficient_scope"),
+        conflictReply.status == 409,
+        conflictReply.body == """{"error":"conflict","error_description":"Too many 'notes'"}""",
+        profileReply.status == 404,
+        metadataReply.body.contains(""""scopes_supported":["notes:read","notes:write"]""")
       )
     },
     test("does not start when its API cannot be made") {
@@ -112,25 +113,26 @@ object ApplicationSpec extends ZIOSpecDefault {
     },
     test("can still use the database while its own scope closes") {
       for {
-        testDatabase <- TestDatabase.scoped()
-        _            <- withNotes(testDatabase)
-        closed       <- Promise.make[Nothing, Long]
-        server       <- ZIO.scoped(
+        testDatabase     <- TestDatabase.scoped()
+        _                <- withNotes(testDatabase)
+        noteCountOnClose <- Promise.make[Nothing, Long]
+        server           <- ZIO.scoped(
                     TestResourceServer.start(
                       testDatabase = Some(testDatabase),
-                      api = foundDatabase =>
-                        api(foundDatabase) <* ZIO.addFinalizer(
-                          ZIO.foreachDiscard(foundDatabase)(
+                      api = database =>
+                        api(database) <* ZIO.addFinalizer(
+                          ZIO.foreachDiscard(database)(
                             _.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
-                              .flatMap(closed.succeed(_))
+                              .flatMap(noteCountOnClose.succeed(_))
                           )
                         )
                     )
                   )
-        count         <- closed.poll.someOrFail(IllegalStateException("Did not close")).flatten
-        apiClosed     <- connectionRefused(server.port)
-        metricsClosed <- connectionRefused(server.metricsPort)
-      } yield assertTrue(count == 3L, apiClosed, metricsClosed)
+        noteCount <-
+          noteCountOnClose.poll.someOrFail(IllegalStateException("Did not close")).flatten
+        apiPortClosed     <- connectionRefused(server.port)
+        metricsPortClosed <- connectionRefused(server.metricsPort)
+      } yield assertTrue(noteCount == 3L, apiPortClosed, metricsPortClosed)
     },
     test("undoes a transaction that ends with an error, or that changes too many rows") {
       for {

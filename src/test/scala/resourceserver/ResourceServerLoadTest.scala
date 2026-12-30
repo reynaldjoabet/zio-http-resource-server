@@ -50,21 +50,23 @@ object ResourceServerLoadTest extends ZIOAppDefault {
       tokens   <- ZIO.replicateZIO(Tokens)(testResourceServer.newToken()).map(_.toVector)
       nonce    <- testResourceServer.nonce(tokens.head)
       requests <- ZIO
-                    .foreachPar(Vector.range(0, Proofs)) { n =>
-                      val token = tokens(n % Tokens)
+                    .foreachPar(Vector.range(0, Proofs)) { requestIndex =>
+                      val token = tokens(requestIndex % Tokens)
                       testResourceServer.newProof(token, Some(nonce)).map(request(token, _))
                     }
                     .withParallelism(8)
-      next     = AtomicInteger()
-      started <- Clock.nanoTime
-      end      = started + RoundTime.toNanos
-      sent    <- ZIO
-                .foreachPar(Vector.range(0, connections))(_ =>
-                  ZIO.attemptBlocking(send(testResourceServer.port, requests, next, end))
-                )
-                .map(_.flatten)
-      finished <- Clock.nanoTime
-    } yield summary(sent, (finished - started) / 1e9)
+      nextRequestIndex = AtomicInteger()
+      roundStartNanos <- Clock.nanoTime
+      deadlineNanos    = roundStartNanos + RoundTime.toNanos
+      measurements    <- ZIO
+                        .foreachPar(Vector.range(0, connections))(_ =>
+                          ZIO.attemptBlocking(
+                            send(testResourceServer.port, requests, nextRequestIndex, deadlineNanos)
+                          )
+                        )
+                        .map(_.flatten)
+      roundEndNanos <- Clock.nanoTime
+    } yield summary(measurements, (roundEndNanos - roundStartNanos) / 1e9)
 
   private def request(token: String, proof: String): Array[Byte] =
     s"GET /me HTTP/1.1\r\nHost: localhost\r\nAuthorization: DPoP $token\r\nDPoP: $proof\r\n\r\n"
@@ -76,23 +78,23 @@ object ResourceServerLoadTest extends ZIOAppDefault {
   private def send(
       port: Port,
       requests: Vector[Array[Byte]],
-      next: AtomicInteger,
-      end: Long
+      nextRequestIndex: AtomicInteger,
+      deadlineNanos: Long
   ): Vector[Measurement] =
     Using.resource(Socket(InetAddress.getLoopbackAddress, port)) { socket =>
       socket.setTcpNoDelay(true)
       socket.setSoTimeout(20_000)
       val in           = BufferedInputStream(socket.getInputStream)
       val measurements = Vector.newBuilder[Measurement]
-      var index        = next.getAndIncrement()
-      while (index < requests.length && java.lang.System.nanoTime < end) {
-        val begun = java.lang.System.nanoTime
-        socket.getOutputStream.write(requests(index))
+      var requestIndex = nextRequestIndex.getAndIncrement()
+      while (requestIndex < requests.length && java.lang.System.nanoTime < deadlineNanos) {
+        val requestStartNanos = java.lang.System.nanoTime
+        socket.getOutputStream.write(requests(requestIndex))
         measurements += ((
           status = readStatus(in),
-          elapsedNanos = java.lang.System.nanoTime - begun
+          elapsedNanos = java.lang.System.nanoTime - requestStartNanos
         ))
-        index = next.getAndIncrement()
+        requestIndex = nextRequestIndex.getAndIncrement()
       }
       measurements.result()
     }
@@ -101,10 +103,10 @@ object ResourceServerLoadTest extends ZIOAppDefault {
     * Reads one answer to its end.
     */
   private def readStatus(in: InputStream): Int = {
-    val status  = readLine(in).split(' ')(1).toInt
-    val headers = Iterator.continually(readLine(in)).takeWhile(_.nonEmpty).toList
-    val length  = headers.collectFirst { case s"content-length: $value" => value.toInt }
-    in.skipNBytes(length.getOrElse(0).toLong)
+    val status             = readLine(in).split(' ')(1).toInt
+    val headers            = Iterator.continually(readLine(in)).takeWhile(_.nonEmpty).toList
+    val contentLengthBytes = headers.collectFirst { case s"content-length: $value" => value.toInt }
+    in.skipNBytes(contentLengthBytes.getOrElse(0).toLong)
     status
   }
 
@@ -119,12 +121,15 @@ object ResourceServerLoadTest extends ZIOAppDefault {
     line.result().toLowerCase(java.util.Locale.ROOT)
   }
 
-  private def summary(sent: Vector[Measurement], seconds: Double): String = {
-    val times            = sent.map(_.elapsedNanos).sorted
-    def at(part: Double) =
-      f"${times((times.length * part).toInt.min(times.length - 1)) / 1e6}%.1f ms"
-    val statuses = sent.groupMapReduce(_.status)(_ => 1)(_ + _)
-    f"${sent.length / seconds}%.0f requests/s, median ${at(0.5)}, slowest 1%% over ${at(0.99)}, statuses ${statuses.mkString(", ")}"
+  private def summary(measurements: Vector[Measurement], elapsedSeconds: Double): String = {
+    val sortedLatenciesNanos        = measurements.map(_.elapsedNanos).sorted
+    def latencyAt(quantile: Double) = {
+      val index =
+        (sortedLatenciesNanos.length * quantile).toInt.min(sortedLatenciesNanos.length - 1)
+      f"${sortedLatenciesNanos(index) / 1e6}%.1f ms"
+    }
+    val statusCounts = measurements.groupMapReduce(_.status)(_ => 1)(_ + _)
+    f"${measurements.length / elapsedSeconds}%.0f requests/s, median ${latencyAt(0.5)}, slowest 1%% over ${latencyAt(0.99)}, statuses ${statusCounts.mkString(", ")}"
   }
 
 }

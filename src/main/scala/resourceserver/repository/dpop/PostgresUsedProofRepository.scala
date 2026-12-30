@@ -41,10 +41,11 @@ final class PostgresUsedProofRepository private (
     * Deletes the expired rows, in batches, and says how many.
     */
   private[dpop] val deleteExpired: Task[Int] = {
-    val batch                     = database.attemptConnect(deleteExpiredBatch.run())
-    def loop(sum: Int): Task[Int] =
-      batch.flatMap(count =>
-        if (count < DeleteBatchSize) ZIO.succeed(sum + count) else loop(sum + count)
+    val deleteBatch                        = database.attemptConnect(deleteExpiredBatch.run())
+    def loop(totalDeleted: Int): Task[Int] =
+      deleteBatch.flatMap(deletedInBatch =>
+        if (deletedInBatch < DeleteBatchSize) ZIO.succeed(totalDeleted + deletedInBatch)
+        else loop(totalDeleted + deletedInBatch)
       )
     loop(0)
   }
@@ -79,7 +80,7 @@ object PostgresUsedProofRepository {
     /**
       * The hash as text, because arrays are compared by reference.
       */
-    val key: String = HexFormat.of.formatHex(hash)
+    val hashHex: String = HexFormat.of.formatHex(hash)
 
   }
 
@@ -91,12 +92,12 @@ object PostgresUsedProofRepository {
       database: CommonDatabase
   )(usedProofs: Chunk[UsedProof]): Task[Chunk[Boolean]] =
     database
-      .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
+      .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.hashHex)).run())
       .map { insertedHashes =>
-        val insertedKeys = scala.collection.mutable.HashSet.from(
+        val insertedHashesHex = scala.collection.mutable.HashSet.from(
           insertedHashes.iterator.map(HexFormat.of.formatHex(_))
         )
-        usedProofs.map(usedProof => insertedKeys.remove(usedProof.key))
+        usedProofs.map(usedProof => insertedHashesHex.remove(usedProof.hashHex))
       }
       .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
 
@@ -171,24 +172,24 @@ object PostgresUsedProofRepository {
     */
   def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
     for {
-      hasTable <-
+      tableExists <-
         database.attemptConnect(
           sql"SELECT to_regclass('used_proof') IS NOT NULL".query[Boolean].run().contains(true)
         )
       _ <- ZIO
              .fail(IllegalStateException("The table used_proof is missing: run the migrations"))
-             .unless(hasTable)
-      mayUse <- database.attemptConnect(hasRights.run().contains(true))
-      _      <- ZIO
+             .unless(tableExists)
+      hasRequiredPrivileges <- database.attemptConnect(hasRights.run().contains(true))
+      _                     <- ZIO
              .fail(
                IllegalStateException(
                  "The database user needs SELECT, INSERT, UPDATE and DELETE on used_proof"
                )
              )
-             .unless(mayUse)
-      batcher                    <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
-      postgresUsedProofRepository = PostgresUsedProofRepository(database, batcher)
-      _                          <- postgresUsedProofRepository.deleteExpired
+             .unless(hasRequiredPrivileges)
+      batcher   <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
+      repository = PostgresUsedProofRepository(database, batcher)
+      _         <- repository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)
@@ -197,7 +198,7 @@ object PostgresUsedProofRepository {
              .catchAllCause(cause => ZIO.logErrorCause("Expired proofs not deleted", cause))
              .schedule(Schedule.spaced(1.minute).jittered)
              .forkScoped
-    } yield postgresUsedProofRepository
+    } yield repository
 
   private def hash(proofId: ProofId): Array[Byte] =
     // The thumbprint always has 43 characters, so two proofs never give the same text

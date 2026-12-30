@@ -81,12 +81,14 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     * The message and the details of each line since then. Not the entries themselves: they hold the
     * whole state of a fiber, which a failed assertion cannot print.
     */
-  private def lines(before: Int): UIO[List[(message: String, details: Map[String, String])]] =
+  private def lines(logOffset: Int): UIO[List[(message: String, details: Map[String, String])]] =
     ZTestLogger.logOutput.map(
-      _.drop(before).toList.map(entry => (message = entry.message(), details = entry.annotations))
+      _.drop(logOffset).toList.map(entry =>
+        (message = entry.message(), details = entry.annotations)
+      )
     )
 
-  private val count = ZTestLogger.logOutput.map(_.size)
+  private val logSize = ZTestLogger.logOutput.map(_.size)
 
   def spec = suite("AuthMiddleware")(
     test("logs who sent each request that it lets through, and what came of it") {
@@ -94,17 +96,17 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         .foreach(List("found" -> "200", "missing" -> "404", "broken" -> "failed")) { (id, status) =>
           for {
             routes     <- protect(accepts)
-            before     <- count
+            logOffset  <- logSize
             _          <- get(routes, id).exit
-            logged     <- lines(before)
-            answerLines = logged.filter(_.message == "Request answered")
+            logEntries <- lines(logOffset)
+            answerLines = logEntries.filter(_.message == "Request answered")
           } yield assertTrue(
             answerLines.map(_.details) ==
               List(
                 sender ++ Map("method" -> "GET", "route" -> "/accounts/{id}", "status" -> status)
               ),
             // The lines of the route itself say who as well
-            logged
+            logEntries
               .filter(_.message == "Working")
               .map(_.details) == List.fill(if (id == "found") 1 else 0)(sender)
           )
@@ -113,45 +115,47 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     },
     test("logs also what the client did not wait for") {
       for {
-        begun   <- Promise.make[Nothing, Unit]
-        routes  <- protect(accepts, Some(begun))
-        before  <- count
-        running <- get(routes, "slow").fork
-        _       <- begun.await
-        _       <- running.interrupt
-        logged  <- lines(before)
-      } yield assertTrue(logged.flatMap(_.details.get("status")) == List("cancelled"))
+        requestStarted <- Promise.make[Nothing, Unit]
+        routes         <- protect(accepts, Some(requestStarted))
+        logOffset      <- logSize
+        requestFiber   <- get(routes, "slow").fork
+        _              <- requestStarted.await
+        _              <- requestFiber.interrupt
+        logEntries     <- lines(logOffset)
+      } yield assertTrue(logEntries.flatMap(_.details.get("status")) == List("cancelled"))
     },
     test("names the sender of a refused request only when its token was checked") {
       for {
-        known   <- protect(refuses(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims)))
-        unknown <- protect(refuses(AuthError.InvalidToken(AccessTokenError.BadSignature), None))
-        before  <- count
-        _       <- get(known, "found")
-        _       <- get(unknown, "found")
-        logged  <- lines(before)
-        common   = Map("method" -> "GET", "route" -> "/accounts/{id}", "status" -> "401")
+        revokedTokenRoutes <-
+          protect(refuses(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims)))
+        badSignatureRoutes <-
+          protect(refuses(AuthError.InvalidToken(AccessTokenError.BadSignature), None))
+        logOffset     <- logSize
+        _             <- get(revokedTokenRoutes, "found")
+        _             <- get(badSignatureRoutes, "found")
+        logEntries    <- lines(logOffset)
+        requestDetails = Map("method" -> "GET", "route" -> "/accounts/{id}", "status" -> "401")
       } yield assertTrue(
-        logged.map(_.details) == List(
-          sender ++ common + ("problem" -> "Revoked"),
-          common + ("problem"           -> "BadSignature")
+        logEntries.map(_.details) == List(
+          sender ++ requestDetails + ("problem" -> "Revoked"),
+          requestDetails + ("problem"           -> "BadSignature")
         )
       )
     },
     test("a flood without tokens is not all logged, and does not hide other problems") {
       for {
         refusalLog <- RefusalLog.make
-        before     <- count
+        logOffset  <- logSize
         write       = (authError: AuthError, accessTokenClaims: Option[AccessTokenClaims]) =>
                   refusalLog.write("GET", "/accounts", RefusedRequest(authError, accessTokenClaims))
-        _      <- write(AuthError.NoCredentials, None).repeatN(999)
-        flood  <- lines(before)
-        _      <- write(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims))
-        _      <- write(AuthError.Unavailable("introspection"), None)
-        others <- lines(before).map(_.drop(flood.size))
+        _                   <- write(AuthError.NoCredentials, None).repeatN(999)
+        missingTokenEntries <- lines(logOffset)
+        _                   <- write(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims))
+        _                   <- write(AuthError.Unavailable("introspection"), None)
+        otherFailures       <- lines(logOffset).map(_.drop(missingTokenEntries.size))
       } yield assertTrue(
-        flood.size == 100,
-        others.map(_.message) == List("Request refused", "Request not decided")
+        missingTokenEntries.size == 100,
+        otherFailures.map(_.message) == List("Request refused", "Request not decided")
       )
     }
   ) @@ TestAspect.sequential @@ TestAspect.silentLogging @@
