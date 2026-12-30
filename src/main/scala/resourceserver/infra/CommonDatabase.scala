@@ -128,18 +128,20 @@ object CommonDatabase {
     */
   def scoped(databaseConfig: DatabaseConfig): ZIO[Scope, Throwable, CommonDatabase] =
     for {
-      dataSource <- ZIO.fromAutoCloseable(
-                      ZIO
-                        .attemptBlocking(HikariDataSource(settings(databaseConfig)))
-                        .retry(CommonRetry.untilUp.whileInput[Throwable](isUnreachable))
-                    )
-      _ <- measureConnections(dataSource)
+      dataSource <- acquirePool(ZIO.attemptBlocking(HikariDataSource(settings(databaseConfig))))
+      _          <- measureConnections(dataSource)
              .schedule(Schedule.spaced(MeasureEvery))
              .forkScoped
       _          <- maxConnections.set(databaseConfig.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
       permits    <- Semaphore.make(databaseConfig.poolSize.toLong)
     } yield CommonDatabase(transactor.get, permits, databaseConfig.callTimeout)
+
+  // Protect each acquisition and its finalizer, but allow shutdown during retry delays.
+  private[infra] def acquirePool(open: Task[HikariDataSource]): RIO[Scope, HikariDataSource] =
+    ZIO
+      .acquireRelease(open)(pool => ZIO.succeedBlocking(pool.close()))
+      .retry(CommonRetry.untilUp.whileInput[Throwable](isUnreachable))
 
   private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
     // null until the first connection

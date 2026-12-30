@@ -4,7 +4,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 
-import zio.{RIO, Scope}
+import zio.{RIO, Scope, ZIO}
 import zio.http.ClientSSLConfig
 
 import resourceserver.model.jose.SignedJwt
@@ -49,39 +49,40 @@ object TestAuthorizationServer {
       }
       .toMap
 
-  def start(keys: JWKSet, clientKey: JWK): RIO[Scope, TestAuthorizationServer] = {
-    val revoked = AtomicReference(Set.empty[String])
-    val down    = AtomicReference(false)
-    val asked   = AtomicInteger()
+  def start(keys: JWKSet, clientKey: JWK): RIO[Scope, TestAuthorizationServer] =
+    ZIO.suspendSucceed {
+      val revoked = AtomicReference(Set.empty[String])
+      val down    = AtomicReference(false)
+      val asked   = AtomicInteger()
 
-    def introspect(form: String): Answer = {
-      val formFields         = parameters(form)
-      val authenticatedReply = for {
-        token         <- formFields.get("token")
-        assertionType <- formFields.get("client_assertion_type")
-        assertion     <- formFields.get("client_assertion")
-        if assertionType == (ClientAssertionType.JwtBearer: String)
-        signedAssertion <- SignedJwt.read(assertion)
-        if signedAssertion.isSignedBy(clientKey.toPublicJWK)
-        clientAssertionClaims <- signedAssertion.claims[ClientAssertionClaims].toOption
-        if clientAssertionClaims.iss == "api" && clientAssertionClaims.exp.isAfter(
-          java.time.Instant.now
-        )
-      } yield Answer(200, s"""{"active":${!revoked.get.contains(token)}}""")
-      authenticatedReply.getOrElse(Answer(401, """{"error":"invalid_client"}"""))
+      def introspect(form: String): Answer = {
+        val formFields         = parameters(form)
+        val authenticatedReply = for {
+          token         <- formFields.get("token")
+          assertionType <- formFields.get("client_assertion_type")
+          assertion     <- formFields.get("client_assertion")
+          if assertionType == (ClientAssertionType.JwtBearer: String)
+          signedAssertion <- SignedJwt.read(assertion)
+          if signedAssertion.isSignedBy(clientKey.toPublicJWK)
+          clientAssertionClaims <- signedAssertion.claims[ClientAssertionClaims].toOption
+          if clientAssertionClaims.iss == "api" && clientAssertionClaims.exp.isAfter(
+            java.time.Instant.now
+          )
+        } yield Answer(200, s"""{"active":${!revoked.get.contains(token)}}""")
+        authenticatedReply.getOrElse(Answer(401, """{"error":"invalid_client"}"""))
+      }
+
+      def answer(received: Received): Answer = (received.method, received.path) match {
+        case ("GET", "/jwks")        => Answer(200, keys.toString(true))
+        case ("POST", "/introspect") =>
+          val _ = asked.incrementAndGet()
+          introspect(received.body)
+        case _ => Answer(404, "")
+      }
+
+      TestHttpsServer
+        .start()(request => Some(if (down.get) Answer(503, "") else answer(request)))
+        .map(new TestAuthorizationServer(_, revoked, down, asked))
     }
-
-    def answer(received: Received): Answer = (received.method, received.path) match {
-      case ("GET", "/jwks")        => Answer(200, keys.toString(true))
-      case ("POST", "/introspect") =>
-        val _ = asked.incrementAndGet()
-        introspect(received.body)
-      case _ => Answer(404, "")
-    }
-
-    TestHttpsServer
-      .start()(request => Some(if (down.get) Answer(503, "") else answer(request)))
-      .map(new TestAuthorizationServer(_, revoked, down, asked))
-  }
 
 }

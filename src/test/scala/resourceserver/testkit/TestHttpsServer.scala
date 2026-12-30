@@ -134,16 +134,31 @@ object TestHttpsServer {
   /**
     * The JDK has no public API that makes a certificate, but it comes with `keytool`.
     */
-  private def createKeys(file: Path, name: String): Task[KeyStore] = ZIO.attemptBlocking {
-    val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString
-    val process = ProcessBuilder(
-      List(keytool, "-genkeypair", "-alias", "server", "-keyalg", "EC", "-dname", s"CN=$name") ++
-        List("-ext", s"san=dns:$name", "-validity", "1", "-storetype", "PKCS12") ++
-        List("-keystore", file.toString, "-storepass", Password)*
-    ).redirectErrorStream(true).start()
-    val output = String(process.getInputStream.readAllBytes(), UTF_8)
-    if (process.waitFor() == 0) KeyStore.getInstance(file.toFile, Password.toCharArray)
-    else throw IllegalStateException(s"keytool: $output")
+  private def createKeys(file: Path, name: String): Task[KeyStore] = {
+    val output = file.resolveSibling("keytool.log")
+    val start  = ZIO.attemptBlocking {
+      val keytool = Path.of(System.getProperty("java.home"), "bin", "keytool").toString
+      ProcessBuilder(
+        List(keytool, "-genkeypair", "-alias", "server", "-keyalg", "EC", "-dname", s"CN=$name") ++
+          List("-ext", s"san=dns:$name", "-validity", "1", "-storetype", "PKCS12") ++
+          List("-keystore", file.toString, "-storepass", Password)*
+      ).redirectErrorStream(true).redirectOutput(output.toFile).start()
+    }
+    // On interruption, stop keytool before the enclosing scope removes its directory.
+    ZIO.acquireReleaseWith(start)(process =>
+      ZIO.succeedBlocking {
+        if (process.isAlive) {
+          val _ = process.destroyForcibly().waitFor()
+        }
+      }
+    ) { process =>
+      ZIO.fromCompletionStage(process.onExit()).flatMap { finished =>
+        ZIO.attemptBlocking {
+          if (finished.exitValue() == 0) KeyStore.getInstance(file.toFile, Password.toCharArray)
+          else throw IllegalStateException(s"keytool: ${Files.readString(output)}")
+        }
+      }
+    }
   }
 
   private def sslContext(keys: KeyStore): SSLContext = {

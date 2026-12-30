@@ -51,7 +51,7 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
     */
   private def stalled(port: Port, path: String): RIO[Scope, (socket: Socket, status: Int)] =
     ZIO
-      .fromAutoCloseable(ZIO.attemptBlocking(Socket()))
+      .acquireRelease(ZIO.attemptBlocking(Socket()))(socket => ZIO.succeedBlocking(socket.close()))
       .flatMap(socket =>
         ZIO.attemptBlocking {
           socket.setReceiveBufferSize(4096)
@@ -76,61 +76,68 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
 
   private def get(port: Port, path: String) = TestHttpClient.send(port, path, Nil)
 
+  // Release the server and sockets while the live clock is still installed for shutdown.
+  private def withServer[A](idle: Duration)(run: Port => RIO[Scope, A]): Task[A] =
+    ZIO.scoped(server(idle).flatMap(run))
+
   def spec = suite("LargeAnswerMiddleware")(
     test("sends a large answer whole, one after the other") {
-      for {
-        port    <- server(30.seconds)
-        replies <- ZIO.foreach(1 to 3)(_ => get(port, "/large"))
-      } yield assertTrue(
-        replies.forall(_.status == 200),
-        replies.forall(_.headers.get("content-length").contains(Large.toString)),
-        replies.forall(_.headers.get("content-type").exists(_.startsWith("text/plain")))
-      ) && assertTrue(replies.forall(_.body == text))
+      withServer(30.seconds) { port =>
+        for {
+          replies <- ZIO.foreach(1 to 3)(_ => get(port, "/large"))
+        } yield assertTrue(
+          replies.forall(_.status == 200),
+          replies.forall(_.headers.get("content-length").contains(Large.toString)),
+          replies.forall(_.headers.get("content-type").exists(_.startsWith("text/plain")))
+        ) && assertTrue(replies.forall(_.body == text))
+      }
     },
     test("refuses a large answer while another client does not read its own, and small ones not") {
-      for {
-        port         <- server(30.seconds)
-        hangUp       <- ZIO.scopeWith(_.fork)
-        firstReply   <- hangUp.extend(stalled(port, "/large"))
-        refusedReply <- get(port, "/large")
-        failed       <- get(port, "/failed")
-        small        <- get(port, "/small")
-        _            <- hangUp.close(Exit.unit)
-        // The server hears of it a moment later
-        afterReply <-
-          get(port, "/large").repeat(
-            Schedule.recurWhile[TestHttpClient.Reply](_.status == 503).addDelay(_ => 10.millis)
-          )
-      } yield assertTrue(
-        firstReply.status == 200,
-        refusedReply.status == 503,
-        refusedReply.headers.get("retry-after").contains("1"),
-        failed.status == 503,
-        small.status == 200,
-        afterReply.status == 200,
-        afterReply.body.length == Large
-      )
+      withServer(30.seconds) { port =>
+        for {
+          hangUp       <- ZIO.scopeWith(_.fork)
+          firstReply   <- hangUp.extend(stalled(port, "/large"))
+          refusedReply <- get(port, "/large")
+          failed       <- get(port, "/failed")
+          small        <- get(port, "/small")
+          _            <- hangUp.close(Exit.unit)
+          // The server hears of it a moment later
+          afterReply <-
+            get(port, "/large").repeat(
+              Schedule.recurWhile[TestHttpClient.Reply](_.status == 503).addDelay(_ => 10.millis)
+            )
+        } yield assertTrue(
+          firstReply.status == 200,
+          refusedReply.status == 503,
+          refusedReply.headers.get("retry-after").contains("1"),
+          failed.status == 503,
+          small.status == 200,
+          afterReply.status == 200,
+          afterReply.body.length == Large
+        )
+      }
     },
     test("ends an answer that nobody reads, also when the client goes on sending") {
-      for {
-        port         <- server(1.second)
-        stalledReply <- stalled(port, "/large")
-        _            <- ZIO
-               .attemptBlocking(send(stalledReply.socket, "GET /small HTTP/1.1\r\nX: y"))
-               .ignore
-               .repeat(Schedule.spaced(100.millis))
-               .forkScoped
-        refusedReply <- get(port, "/large")
-        // A 200 proves capacity was released. The one-second timeout can cut short a full download.
-        recoveredStatus <- ZIO
-                             .scoped(stalled(port, "/large").map(_.status))
-                             .delay(100.millis)
-                             .repeatWhile(_ == 503)
-      } yield assertTrue(
-        stalledReply.status == 200,
-        refusedReply.status == 503,
-        recoveredStatus == 200
-      )
+      withServer(1.second) { port =>
+        for {
+          stalledReply <- stalled(port, "/large")
+          _            <- ZIO
+                 .attemptBlocking(send(stalledReply.socket, "GET /small HTTP/1.1\r\nX: y"))
+                 .ignore
+                 .repeat(Schedule.spaced(100.millis))
+                 .forkScoped
+          refusedReply <- get(port, "/large")
+          // A 200 proves capacity was released. The one-second timeout can cut short a full download.
+          recoveredStatus <- ZIO
+                               .scoped(stalled(port, "/large").map(_.status))
+                               .delay(100.millis)
+                               .repeatWhile(_ == 503)
+        } yield assertTrue(
+          stalledReply.status == 200,
+          refusedReply.status == 503,
+          recoveredStatus == 200
+        )
+      }
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
 
