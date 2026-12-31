@@ -3,12 +3,14 @@ package resourceserver.model.jose
 import java.security.{GeneralSecurityException, KeyFactory, Signature}
 import java.security.spec.X509EncodedKeySpec
 import java.text.ParseException
+import java.util.Base64
 
+import zio.json.ast.Json
 import zio.json.JsonDecoder
 
 import com.nimbusds.jose.{JOSEException, JWSObject, JWSVerifier}
 import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
-import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyUse, OctetKeyPair, RSAKey}
+import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyOperation, KeyUse, OctetKeyPair, RSAKey}
 import resourceserver.model.{JsonReader, RawClaims}
 
 /**
@@ -63,6 +65,7 @@ final class SignedJwt private (jws: JWSObject) {
     }
     keyMatchesAlgorithm &&
     Option(key.getKeyUse).forall(_.equals(KeyUse.SIGNATURE)) &&
+    Option(key.getKeyOperations).forall(_.contains(KeyOperation.VERIFY)) &&
     Option(key.getAlgorithm).forall(_.getName == header.getAlgorithm.getName)
   }
 
@@ -108,7 +111,7 @@ object SignedJwt {
   private val MaxRSABits      = 8192
   private val MaxExponentBits = 64 // 65537, which nearly all keys have, needs 17
 
-  private def hasAcceptedSize(key: RSAKey): Boolean =
+  private[resourceserver] def hasAcceptedSize(key: RSAKey): Boolean =
     key.size >= MinRSABits && key.size <= MaxRSABits &&
       key.getPublicExponent.decodeToBigInteger.bitLength <= MaxExponentBits
 
@@ -120,14 +123,42 @@ object SignedJwt {
     Array(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00).map(_.toByte)
 
   /**
-    * None for a text that is not a signed JWT, and for one with a `crit` header: it names
-    * extensions that must be understood (RFC 7515 section 4.1.11), and we have none.
+    * None for a text that is not a signed JWT, for one with a `crit` header (RFC 7515 section
+    * 4.1.11), or for a header with invalid UTF-8, excessive nesting, huge numbers, trailing text,
+    * or duplicate JSON keys (RFC 7515 section 4).
     */
   def read(text: String): Option[SignedJwt] =
-    try
-      Option(JWSObject.parse(text))
-        .filter(_.getHeader.getCriticalParams == null)
-        .map(SignedJwt(_))
-    catch { case _: (ParseException | IllegalArgumentException) => None }
+    if (!hasValidHeaderJson(text)) None
+    else
+      try
+        Option(JWSObject.parse(text))
+          .filter(_.getHeader.getCriticalParams == null)
+          .map(SignedJwt(_))
+      catch { case _: (ParseException | IllegalArgumentException) => None }
+
+  /**
+    * Validates the JWS header JSON before handing it to Nimbus/Gson, preventing stack overflow on
+    * deeply nested headers and rejecting duplicate header parameter names (RFC 7515 section 4).
+    */
+  private def hasValidHeaderJson(compact: String): Boolean = {
+    val dot = compact.indexOf('.')
+    if (dot <= 0) false
+    else
+      try {
+        val headerBytes = Base64.getUrlDecoder.decode(compact.substring(0, dot))
+        JsonReader.readTree(headerBytes) match {
+          case Right(obj: Json.Obj) => hasUniqueKeys(obj)
+          case _                    => false
+        }
+      } catch { case _: IllegalArgumentException => false }
+  }
+
+  private def hasUniqueKeys(json: Json): Boolean = json match {
+    case Json.Obj(fields) =>
+      val seen = scala.collection.mutable.HashSet.empty[String]
+      fields.forall((name, value) => seen.add(name) && hasUniqueKeys(value))
+    case Json.Arr(elements) => elements.forall(hasUniqueKeys)
+    case _                  => true
+  }
 
 }

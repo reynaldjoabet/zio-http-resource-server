@@ -169,6 +169,26 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
                              }
         (time, requestResult) <- httpClient.get(url).either.timed
       } yield assertTrue(requestResult == Left(Failure.TimedOut), time.toMillis < 3500L)
+    },
+    test("refuses a server that only offers TLS 1.1 and accepts TLS 1.2 and TLS 1.3") {
+      for {
+        tls11Server <-
+          TestHttpsServer.start(protocols = List("TLSv1.1"))(_ => Some(Answer(200, "{}")))
+        tls11Client <- client(tls11Server.trust)
+        tls11Result <- tls11Client.get(HttpsUrl.assume(tls11Server.url("/"))).either
+        tls12Server <-
+          TestHttpsServer.start(protocols = List("TLSv1.2"))(_ => Some(Answer(200, "{}")))
+        tls12Client <- client(tls12Server.trust)
+        tls12Result <- tls12Client.get(HttpsUrl.assume(tls12Server.url("/")))
+        tls13Server <-
+          TestHttpsServer.start(protocols = List("TLSv1.3"))(_ => Some(Answer(200, "{}")))
+        tls13Client <- client(tls13Server.trust)
+        tls13Result <- tls13Client.get(HttpsUrl.assume(tls13Server.url("/")))
+      } yield assertTrue(
+        isNoAnswer(tls11Result),
+        tls12Result.status == 200,
+        tls13Result.status == 200
+      )
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging
 

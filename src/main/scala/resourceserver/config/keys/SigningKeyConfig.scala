@@ -23,7 +23,8 @@ final case class SigningKeyConfig(
     uri: HttpsUrl,
     refreshEvery: PositiveDuration = PositiveDuration(5, MINUTES),
     maxAge: PositiveDuration = PositiveDuration(1, HOURS),
-    reloadPause: PositiveDuration = PositiveDuration(30, SECONDS)
+    reloadPause: PositiveDuration = PositiveDuration(30, SECONDS),
+    maxWaiting: Int = 100
 )
 
 object SigningKeyConfig {

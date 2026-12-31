@@ -41,7 +41,7 @@ object CompiledMatch {
   private val Token68Regex = "[A-Za-z0-9._~+/-]+=*"
 
   private val HttpTargetRegex =
-    "(?i)https?://(?![/:@])(?:[a-z0-9._~:/@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})++"
+    "(?i)https?://(?![/:@])(?:[a-z0-9._~:/@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})++(?:[?#](?:[a-z0-9._~:/?#@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})*+)?"
 
   private val SingleAsciiClass =
     Pattern.compile("""^(\[(?:\\.|[^\\\]])+\])(\+|\{(\d+)(?:,(\d+))?\})$""")
@@ -52,6 +52,9 @@ object CompiledMatch {
 
   private val HttpTargetCharTable: Array[Boolean] =
     asciiTable("[A-Za-z0-9._~:/@!$&'()*+,;=\\[\\]-]")
+
+  private val HttpTargetQueryCharTable: Array[Boolean] =
+    asciiTable("[A-Za-z0-9._~:/?#@!$&'()*+,;=\\[\\]-]")
 
   private val HexTable: Array[Boolean] = asciiTable("[0-9A-Fa-f]")
 
@@ -140,8 +143,9 @@ object CompiledMatch {
       else if (len > 7 && value.regionMatches(true, 0, "http://", 0, 7)) 7
       else return false
     val first = value.charAt(start)
-    if (first == '/' || first == ':' || first == '@') return false
-    var i = start
+    if (first == '/' || first == ':' || first == '@' || first == '?' || first == '#') return false
+    var i             = start
+    var inQueryOrFrag = false
     while (i < len) {
       val c = value.charAt(i)
       if (c == '%') {
@@ -150,7 +154,13 @@ object CompiledMatch {
         val h2 = value.charAt(i + 2)
         if (h1 >= 128 || h2 >= 128 || !HexTable(h1.toInt) || !HexTable(h2.toInt)) return false
         i += 3
-      } else if (c < 128 && HttpTargetCharTable(c.toInt)) {
+      } else if (!inQueryOrFrag && (c == '?' || c == '#')) {
+        inQueryOrFrag = true
+        i += 1
+      } else if (
+        c < 128 &&
+        (if (inQueryOrFrag) HttpTargetQueryCharTable(c.toInt) else HttpTargetCharTable(c.toInt))
+      ) {
         i += 1
       } else {
         return false

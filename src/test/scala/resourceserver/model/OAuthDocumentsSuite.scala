@@ -95,9 +95,12 @@ class OAuthDocumentsSuite extends TypeSuite {
       """{"jti":"-BwC3ESc6acc2lTc","htm":"POST","htu":"https://server.example.com/token","iat":1562262616,
         |"ath":"fUHyO2r2Z3DZ53EsNrWBb0xWXoaNy59IiKCAqksmQEo","nonce":"n"}""".stripMargin
     )
+    keepsEverything[DpopProofClaims](
+      """{"jti":"j","htm":"GET","htu":"https://x.example/?a=b#c","iat":1}"""
+    )
     refuses[DpopProofClaims](
-      """{"jti":"j","htm":"GET","htu":"https://x.example/?a=b","iat":1}""",
-      "no query"
+      """{"jti":"j","htm":"GET","htu":"/relative","iat":1}""",
+      "http or https URL"
     )
   }
 

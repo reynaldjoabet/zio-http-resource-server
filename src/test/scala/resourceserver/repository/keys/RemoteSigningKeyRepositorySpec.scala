@@ -217,6 +217,31 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         recovered                      <- signingKeyRepository.find(Some("server"))
       } yield assertTrue(recovered.size == 1)
     },
+    test("limits how many callers can wait for an unknown key reload") {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        calls   <- Ref.make(0)
+        load     = calls.updateAndGet(_ + 1).flatMap {
+                 case 1 => ZIO.succeed(List[JWK](serverKey))
+                 case _ =>
+                   started.succeed(()) *> finish.await.as(List[JWK](serverKey, serverRSAKey))
+               }
+        repository <- RemoteSigningKeyRepository.scoped(load, config.copy(maxWaiting = 2))
+        first      <- repository.find(Some("rsa")).fork
+        _          <- started.await
+        second     <- repository.find(Some("rsa")).fork
+        _          <- TestClock.adjust(Duration.Zero)
+        third      <- repository.find(Some("rsa")).either
+        _          <- finish.succeed(())
+        r1         <- first.join
+        r2         <- second.join
+      } yield assertTrue(
+        third == Left(resourceserver.model.error.AuthError.Unavailable("signing keys")),
+        r1.size == 1,
+        r2.size == 1
+      )
+    },
     test("reads only public keys that FAPI 2.0 allows") {
       val secret        = com.nimbusds.jose.jwk.OctetSequenceKey.Builder(new Array[Byte](32)).build
       val forEncryption = com.nimbusds.jose.jwk.ECKey

@@ -33,7 +33,10 @@ final case class DatabaseConfig(
     tls: DatabaseTls = DatabaseTls.Verified,
     poolSize: PoolSize = PoolSize(8),
     callTimeout: PositiveDuration = PositiveDuration(2, SECONDS)
-)
+) {
+  // PostgreSQL receives integer milliseconds. Zero disables the statement and lock timeouts.
+  require(callTimeout.toMillis >= 1L, "Database call timeout must be at least one millisecond")
+}
 
 object DatabaseConfig {
 

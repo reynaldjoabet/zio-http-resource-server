@@ -136,7 +136,7 @@ object AccessTokenVerifier {
                AccessTokenError.Expired
              )
         _ <- checkCondition(
-               (accessTokenClaims.iat :: accessTokenClaims.nbf.toList)
+               (accessTokenClaims.iat :: accessTokenClaims.nbf.toList ++ accessTokenClaims.authTime.toList)
                  .forall(!_.isAfter(latestValidTime)),
                AccessTokenError.NotYetValid
              )

@@ -38,7 +38,7 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0-SNAPSHOT" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs. The native crypto library is marked optional in the POM because its jar is
@@ -111,7 +111,9 @@ token, write `ApiRoutes.public(Routes(...))` and say why.
 
 For routes that read and change data, `protect(read, write)` takes two scopes: `GET` and `HEAD` need the first one and
 every other method the second. `protect(read, write, writeLogin)` additionally requires recent or step-up user
-authentication for mutating routes.
+authentication for mutating routes. For sensitive routes (such as payments or deletions), `protectWithFreshCheck`
+asks the authorization server on each request. A fresh check supersedes older pending cache writes
+on that instance. Requests already waiting for an earlier answer can still finish with it.
 
 ### Asking for a new login
 
@@ -304,12 +306,13 @@ mistake by name, and stops with status 1.
 | `DPOP_NONCE_PREVIOUS_KEY` | none | A second key that is accepted, for changing the first |
 | `DATABASE_HOST`, `_NAME`, `_USER`, `_PASSWORD` | | PostgreSQL, for the used proofs |
 | `DATABASE_PORT` | `5432` | |
-| `DATABASE_TLS` | `verified` | Or `disabled`, for a database on the same machine |
+| `DATABASE_TLS` | `verified` | `disabled` is only allowed with `ENVIRONMENT=development` |
 | `DATABASE_POOL_SIZE` | `8` | Connections of each server. Not measured |
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where the server listens |
-| `METRICS_HOST`, `METRICS_PORT` | `0.0.0.0`, `9464` | Where Prometheus reads the metrics. The port must differ from `PORT` |
+| `METRICS_HOST`, `METRICS_PORT` | `127.0.0.1`, `9464` | Where Prometheus reads the metrics. Set `METRICS_HOST=0.0.0.0` in containers with a `NetworkPolicy`. The port must differ from `PORT` |
 | `NETTY_THREADS` | zio-http default | Optional API event-loop thread count, 1 to 256. The metrics server has its own thread. |
-| `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Not measured |
+| `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Half of this limit caps requests waiting on the authorization server |
+| `MAX_CONCURRENT_REQUESTS_PER_CLIENT` | none | Optional cap on concurrent protected handlers per verified `client_id` on each server |
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` (case insensitive) |
@@ -318,7 +321,8 @@ mistake by name, and stops with status 1.
 | `PROOF_STORE` | `postgres` | `memory` needs no database, but is only safe with a single server that never restarts |
 
 Changing the nonce key takes three deployments: the new key as the previous one, then the two swapped,
-then the old one removed.
+then the old one removed. After the last server switches to issuing with the new key, wait at least
+the nonce lifetime plus allowed clock skew before removing the old key.
 
 ## Deploying
 
@@ -341,8 +345,8 @@ This project is not deployed itself: an application that uses it is. This is wha
   is always so on Alpine, where loading it would end the JVM.
 - The image starts Java with `--enable-native-access=ALL-UNNAMED`. Without it, Java 25 logs a warning about that
   library, and a later version will refuse to load it.
-- The proxy should also limit how many requests each client can send. The server only limits all
-  requests together (`MAX_CONCURRENT_REQUESTS`), so a single client can take every place.
+- Rate-limit requests at the proxy. The per-client limit applies after authentication, so requests
+  can still occupy global slots during signature verification, replay checks and introspection.
 - Every answer except those of `/health` has an `X-Request-Id`, which is `requestId` in the logs. Let
   the proxy set it, and replace what clients send, so that its logs have the same one.
 - The used proofs must survive a change of the database server. If its replica is behind when it
@@ -350,6 +354,19 @@ This project is not deployed itself: an application that uses it is. This is wha
   old. Synchronous replication prevents that.
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
+- Adapt the examples in `deploy/` before deployment. Match the namespace and pod labels to the proxy
+  and Prometheus workloads. Include `nginx.conf` in the HTTP context, supply the certificate and key
+  and adjust the upstream and rate limit. The example assumes a root public URL.
+  Tune alert thresholds against observed traffic.
+
+### Exposure windows (incident time limits)
+
+| What | How long | Where it is set |
+|---|---|---|
+| Reuse of an active introspection result | 10 seconds by default from the start of the lookup. Fresh routes skip reuse | `INTROSPECTION_CACHE_SECONDS` |
+| A withdrawn signing key still works | About 5 minutes, or up to 1 hour if the JWKS endpoint is unreachable | `refreshEvery` and `maxAge` in `SigningKeyConfig` |
+| A DPoP nonce is accepted | 5 minutes from issuance | `lifetime` in `DpopNonceConfig` |
+| A DPoP proof is accepted | 60 seconds, single use | `maxAge` in `DpopProofConfig` |
 
 ### Keycloak
 
@@ -391,7 +408,8 @@ sbt --client Docker/publishLocal   # for the processor of this computer
 sbt --client Docker/publish        # for amd64 and arm64, and sends it to the registry
 ```
 
-For a release, set `version` and `dockerRepository` in `build.sbt`, log in with `docker login`, and look for known
+Local builds default to `0.1.0-SNAPSHOT` and the `localhost` registry. For a release, export
+`RELEASE_VERSION` and `DOCKER_REGISTRY` before starting sbt, log in with `docker login`, and look for known
 vulnerabilities before publishing. No workflow does that. The scan fails when a serious one has a fix:
 
 ```

@@ -1,13 +1,27 @@
 package resourceserver.model.introspection
 
-import zio.json.{jsonMemberNames, JsonCodec, JsonDecoder, SnakeCase}
+import zio.json.{jsonField, jsonMemberNames, JsonCodec, JsonDecoder, SnakeCase}
 
 import resourceserver.model.{RawClaims, UnreadMember}
+import resourceserver.model.jose.NumericDate
 
 // RFC 7662, OAuth 2.0 Token Introspection.
 
 /**
-  * What the authorization server knows about a token (section 2.2). Additional members can be
+  * Lenient representation of `cnf` inside an introspection response so malformed or inactive
+  * responses still parse, while active responses are cross-checked strictly against the verified
+  * JWT sender constraint.
+  */
+final case class IntrospectionConfirmation(
+    jkt: Option[String] = None,
+    @jsonField("x5t#S256") x5tS256: Option[String] = None
+) derives CanEqual,
+      JsonCodec
+
+/**
+  * What the authorization server knows about a token (section 2.2). Optional standard fields are
+  * cross-checked against the verified JWT when present so post-issuance scope downgrades,
+  * sender-constraint mismatches, or token substitutions are caught. Additional members can be
   * decoded lazily via [[decodeClaims]] when needed.
   *
   * @param active
@@ -23,6 +37,14 @@ final case class IntrospectionResponse(
     active: Boolean,
     authorizationDetails: Option[UnreadMember] = None,
     act: Option[UnreadMember] = None,
+    scope: Option[String] = None,
+    clientId: Option[String] = None,
+    tokenType: Option[String] = None,
+    exp: Option[NumericDate] = None,
+    sub: Option[String] = None,
+    iss: Option[String] = None,
+    jti: Option[String] = None,
+    cnf: Option[IntrospectionConfirmation] = None,
     private[resourceserver] val rawClaims: RawClaims = RawClaims.Empty
 ) derives CanEqual {
 
@@ -39,13 +61,47 @@ object IntrospectionResponse {
   private final case class Wire(
       active: Boolean,
       authorizationDetails: Option[UnreadMember] = None,
-      act: Option[UnreadMember] = None
+      act: Option[UnreadMember] = None,
+      scope: Option[String] = None,
+      clientId: Option[String] = None,
+      tokenType: Option[String] = None,
+      exp: Option[NumericDate] = None,
+      sub: Option[String] = None,
+      iss: Option[String] = None,
+      jti: Option[String] = None,
+      cnf: Option[IntrospectionConfirmation] = None
   ) derives JsonCodec
 
   given JsonCodec[IntrospectionResponse] =
     summon[JsonCodec[Wire]].transform(
-      wire => IntrospectionResponse(wire.active, wire.authorizationDetails, wire.act),
-      response => Wire(response.active, response.authorizationDetails, response.act)
+      wire =>
+        IntrospectionResponse(
+          active = wire.active,
+          authorizationDetails = wire.authorizationDetails,
+          act = wire.act,
+          scope = wire.scope,
+          clientId = wire.clientId,
+          tokenType = wire.tokenType,
+          exp = wire.exp,
+          sub = wire.sub,
+          iss = wire.iss,
+          jti = wire.jti,
+          cnf = wire.cnf
+        ),
+      response =>
+        Wire(
+          active = response.active,
+          authorizationDetails = response.authorizationDetails,
+          act = response.act,
+          scope = response.scope,
+          clientId = response.clientId,
+          tokenType = response.tokenType,
+          exp = response.exp,
+          sub = response.sub,
+          iss = response.iss,
+          jti = response.jti,
+          cnf = response.cnf
+        )
     )
 
 }

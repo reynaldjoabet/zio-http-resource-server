@@ -16,7 +16,8 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
   val config: IntrospectionConfig = IntrospectionConfig(
     HttpsUrl("https://as.example/introspect"),
     ClientId("api"),
-    valueOf(ClientSigningKey.either(clientKey.toJSONString))
+    valueOf(ClientSigningKey.either(clientKey.toJSONString)),
+    maxWaiting = 200
   )
 
   private val token  = accessToken("a")
@@ -243,6 +244,61 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         _           <- scope.close(Exit.unit)
         waitingExit <- waiting.await
       } yield assertTrue(waitingExit.isFailure)
+    },
+    test("limits how many callers can wait for the authorization server") {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        service <- IntrospectionService.scoped(
+                     _ => started.succeed(()) *> finish.await.as(active),
+                     config.copy(maxWaiting = 2)
+                   )
+        first  <- service.check(accessToken("w-1")).fork
+        _      <- started.await
+        second <- service.check(accessToken("w-2")).fork
+        _      <- TestClock.adjust(Duration.Zero)
+        third  <- service.check(accessToken("w-3")).either
+        _      <- finish.succeed(())
+        _      <- first.join *> second.join
+      } yield assertTrue(third == Left(AuthError.Unavailable("introspection")))
+    },
+    test("a late active answer cannot replace a newer revocation") {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        service <- IntrospectionService.scoped(
+                     _ =>
+                       started
+                         .succeed(())
+                         .flatMap(first =>
+                           if (first) finish.await.as(active)
+                           else ZIO.succeed(IntrospectionResponse(active = false))
+                         ),
+                     config
+                   )
+        early <- service.check(token).fork
+        _     <- started.await
+        fresh <- service.check(token, fresh = true).either
+        _     <- finish.succeed(())
+        _     <- early.join
+        later <- service.check(token).either
+      } yield assertTrue(
+        fresh == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
+        later == fresh
+      )
+    },
+    test("supports a fresh revocation check that bypasses the introspection cache") {
+      for {
+        answer  <- Ref.make(active)
+        service <- IntrospectionService.scoped(_ => answer.get, config)
+        _       <- service.check(token)
+        _       <- answer.set(IntrospectionResponse(active = false))
+        cached  <- service.check(token).either
+        fresh   <- service.check(token, fresh = true).either
+      } yield assertTrue(
+        cached.isRight,
+        fresh == Left(AuthError.InvalidToken(AccessTokenError.Revoked))
+      )
     }
   ) @@ TestAspect.silentLogging @@ TestAspect.timeout(30.seconds)
 

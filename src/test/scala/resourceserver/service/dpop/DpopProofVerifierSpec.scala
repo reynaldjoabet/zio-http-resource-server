@@ -239,16 +239,46 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )
     },
-    test("accepts the same address in another form") {
+    test("accepts the same address in another form, ignoring query and fragment (RFC 9449 4.3)") {
       ZIO
         .foreachDiscard(
           List(
             "HTTPS://API.example/accounts",
             "https://api.example:443/accounts",
-            "https://api.example/%61ccounts"
+            "https://api.example/%61ccounts",
+            "https://api.example/accounts?page=1&sort=asc",
+            "https://api.example/accounts#section",
+            "https://api.example/accounts?page=1#section"
           )
         )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))))
         .as(assertCompletes)
+    },
+    test("refuses another path or host even when the right address is hidden in query or fragment") {
+      ZIO
+        .foreach(
+          List(
+            "https://api.example/other?https://api.example/accounts",
+            "https://evil.example/accounts?https://api.example/accounts",
+            "https://api.example/other#/accounts",
+            "https://api.example/accounts/1?x=1"
+          )
+        )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))).either)
+        .map(results =>
+          assertTrue(results.forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri))))
+        )
+    },
+    test("respects optional exp and nbf claims in a proof") {
+      for {
+        expired   <- verify(List(proof(valid, claims = _.updated("exp", seconds(-11))))).either
+        validExp  <- verify(List(proof(valid, claims = _.updated("exp", seconds(-9))))).either
+        futureNbf <- verify(List(proof(valid, claims = _.updated("nbf", seconds(11))))).either
+        validNbf  <- verify(List(proof(valid, claims = _.updated("nbf", seconds(10))))).either
+      } yield assertTrue(
+        expired == Left(AuthError.InvalidDpopProof(DpopProofError.TooOld)),
+        validExp.isRight,
+        futureNbf == Left(AuthError.InvalidDpopProof(DpopProofError.InTheFuture)),
+        validNbf.isRight
+      )
     },
     refuses("a proof that is too old", DpopProofError.TooOld)(
       List(proof(valid, claims = _.updated("iat", seconds(-61))))

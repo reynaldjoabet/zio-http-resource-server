@@ -17,6 +17,7 @@ import resourceserver.model.{
   PositiveDuration,
   PublicUrl
 }
+import resourceserver.model.database.DatabaseTls
 
 /**
   * @param requestLimit
@@ -43,7 +44,8 @@ final case class ServerConfig(
     environment: Environment,
     logLevel: LogLevel = LogLevel.Info,
     proofCleanupBatches: Int = 200,
-    nettyThreads: Option[Int] = None
+    nettyThreads: Option[Int] = None,
+    perClientRequestLimit: Option[ConcurrentRequestLimit] = None
 )
 
 object ServerConfig {
@@ -78,8 +80,16 @@ object ServerConfig {
         case store => Right(store)
       }
       .switch(
-        ProofStore.Postgres -> DatabaseConfig.config.map(ProofStoreConfig.Postgres(_)),
-        ProofStore.Memory   -> Config.succeed(ProofStoreConfig.Memory)
+        ProofStore.Postgres -> DatabaseConfig.config.mapOrFail {
+          case found
+              if found.tls == DatabaseTls.Disabled && environment == Environment.Production =>
+            Left(
+              SettingReader
+                .refused("DATABASE_TLS", "Should be verified, unless ENVIRONMENT=development")
+            )
+          case found => Right(ProofStoreConfig.Postgres(found))
+        },
+        ProofStore.Memory -> Config.succeed(ProofStoreConfig.Memory)
       )
 
   /**
@@ -92,6 +102,9 @@ object ServerConfig {
       SettingReader
         .number("MAX_CONCURRENT_REQUESTS")(ConcurrentRequestLimit.either)
         .withDefault(ConcurrentRequestLimit(200)) ++
+      SettingReader
+        .number("MAX_CONCURRENT_REQUESTS_PER_CLIENT")(ConcurrentRequestLimit.either)
+        .optional ++
       SettingReader
         .number("MAX_UNSENT_BYTES")(ByteLimit.either)
         .withDefault(ByteLimit(64 * 1024 * 1024)) ++
@@ -124,6 +137,7 @@ object ServerConfig {
               port,
               url,
               limit,
+              perClientLimit,
               unsent,
               drain,
               metricsConfig,
@@ -152,7 +166,8 @@ object ServerConfig {
             environment,
             logLevel,
             cleanupBatches,
-            nettyThreads
+            nettyThreads,
+            perClientLimit
           )
       }
       .mapOrFail(serverConfig =>

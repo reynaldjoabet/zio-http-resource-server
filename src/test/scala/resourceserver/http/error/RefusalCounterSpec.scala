@@ -20,6 +20,8 @@ object RefusalCounterSpec extends ZIOSpecDefault {
         labels(AuthError.NoCredentials) == ("NoCredentials", ""),
         RefusalCounter.labels(ApiError.Busy(ApiError.BusyReason.Concurrency)).toTuple ==
           ("Busy", "concurrency"),
+        RefusalCounter.labels(ApiError.Busy(ApiError.BusyReason.ClientConcurrency)).toTuple ==
+          ("Busy", "client_concurrency"),
         RefusalCounter.labels(ApiError.Busy(ApiError.BusyReason.UnsentBytes)).toTuple ==
           ("Busy", "unsent_bytes")
       )

@@ -2,7 +2,7 @@ import com.typesafe.sbt.packager.docker.CmdLike
 import Dependencies._
 
 ThisBuild / scalaVersion     := "3.9.0"
-ThisBuild / version          := "0.1.0"
+ThisBuild / version          := sys.env.getOrElse("RELEASE_VERSION", "0.1.0-SNAPSHOT")
 ThisBuild / organization     := "moneystack"
 ThisBuild / organizationName := "MoneyStack"
 
@@ -32,7 +32,7 @@ lazy val ImageCrypto = config("image-crypto").hide
 lazy val imageSettings = Seq(
   ivyConfigurations     += ImageCrypto,
   libraryDependencies  ++= nativeCryptoOfImage.values.map(_ % ImageCrypto).toSeq,
-  dockerRepository      := Some("registry.example.com"),
+  dockerRepository      := sys.env.get("DOCKER_REGISTRY").orElse(Some("localhost")),
   dockerBuildxPlatforms := nativeCryptoOfImage.keys.map(processor => s"linux/$processor").toSeq,
   dockerBuildOptions   ++= Seq(
     s"--build-arg=VERSION=${version.value}",

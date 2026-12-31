@@ -29,7 +29,8 @@ final case class IntrospectionConfig(
     key: ClientSigningKey,
     cacheTime: PositiveDuration = PositiveDuration(10, SECONDS),
     cacheSize: Int = 10_000,
-    assertionAudience: Option[AudienceMember] = None
+    assertionAudience: Option[AudienceMember] = None,
+    maxWaiting: Int = 100
 )
 
 object IntrospectionConfig {

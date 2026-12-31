@@ -4,9 +4,10 @@ import java.time.Instant
 
 import zio.{Clock, IO, URLayer, ZIO, ZLayer}
 
-import resourceserver.model.{AccessRequirement, AuthScheme, RefusedRequest, VerifiedRequest}
+import resourceserver.model.{AccessRequirement, AuthScheme, RefusedRequest, Scope, VerifiedRequest}
 import resourceserver.model.dpop.ReceivedRequest
 import resourceserver.model.error.{AccessTokenError, AuthError}
+import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.jose.JwkThumbprint
 import resourceserver.model.token.{
   AccessToken,
@@ -110,10 +111,27 @@ object RequestVerifier {
                .mapError(AuthError.InvalidToken(_))
         nextNonce <- proofVerifier.verify(proofHeaders, receivedRequest, accessToken, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
-        introspectionResponse <- introspectionService.check(accessToken)
-        _                     <- ZIO
+        introspectionResponse <-
+          introspectionService.check(accessToken, fresh = required.freshRevocationCheck)
+        _ <- ZIO.fromEither(
+               checkIntrospectionConsistency(accessTokenClaims, key, introspectionResponse)
+             )
+        _ <- introspectionResponse.exp match {
+               case None      => ZIO.unit
+               case Some(exp) =>
+                 Clock.instant.flatMap(now =>
+                   ZIO
+                     .fail(AuthError.InvalidToken(AccessTokenError.Expired))
+                     .unless(now.minusSeconds(10).isBefore(exp))
+                 )
+             }
+        _ <- ZIO
                .fail(AuthError.InsufficientScope(required.scope))
-               .unless(accessTokenClaims.scope.exists(_.includes(required.scope)))
+               .unless(
+                 accessTokenClaims.scope.exists(_.includes(required.scope)) &&
+                   introspectionResponse.scope
+                     .forall(raw => Scope.either(raw).exists(_.includes(required.scope)))
+               )
         _ <- required.login match {
                case None        => ZIO.unit
                case Some(login) =>
@@ -127,6 +145,40 @@ object RequestVerifier {
         accessTokenClaims.withRawIntrospectionClaims(introspectionResponse.rawClaims),
         nextNonce
       )
+
+    /**
+      * Cross-checks optional claims returned by RFC 7662 token introspection against the verified
+      * JWT claims to catch Bearer downgrades, sender-constraint mismatches, or token substitution.
+      */
+    private def checkIntrospectionConsistency(
+        claims: AccessTokenClaims,
+        boundKey: JwkThumbprint,
+        introspection: IntrospectionResponse
+    ): Either[AuthError, Unit] =
+      for {
+        _ <- Either.cond(
+               introspection.tokenType.forall(_.equalsIgnoreCase(AuthScheme.DPoP)),
+               (),
+               AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)
+             )
+        _ <- Either.cond(
+               introspection.cnf.forall(c => c.x5tS256.isEmpty && c.jkt.contains(boundKey: String)),
+               (),
+               AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
+             )
+        _ <- Either.cond(
+               introspection.iss.forall(_ == (claims.iss: String)),
+               (),
+               AuthError.InvalidToken(AccessTokenError.WrongIssuer)
+             )
+        _ <- Either.cond(
+               introspection.sub.forall(_ == (claims.sub: String)) &&
+                 introspection.clientId.forall(_ == (claims.clientId: String)) &&
+                 introspection.jti.forall(_ == (claims.jti: String)),
+               (),
+               AuthError.InvalidToken(AccessTokenError.Revoked)
+             )
+      } yield ()
 
     private def meetsLoginRequirements(
         accessTokenClaims: AccessTokenClaims,

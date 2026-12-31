@@ -10,7 +10,7 @@ import scala.jdk.CollectionConverters.*
 import zio.*
 import zio.test.*
 
-import com.nimbusds.jose.jwk.{Curve, JWK}
+import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyOperation, KeyUse}
 import com.nimbusds.jose.jwk.gen.{ECKeyGenerator, OctetSequenceKeyGenerator, RSAKeyGenerator}
 import resourceserver.config.dpop.DpopNonceConfig
 import resourceserver.service.dpop.DpopNonceService
@@ -351,6 +351,9 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     refusesToken("a token from the future", "NotYetValid")(target =>
       numericDateAt(60).flatMap(time => target.sendToken(_.updated("iat", time)))
     ),
+    refusesToken("a token with auth_time in the future", "NotYetValid")(target =>
+      numericDateAt(60).flatMap(time => target.sendToken(_.updated("auth_time", time)))
+    ),
     suite("without a claim that has to be there")(
       List("iss", "exp", "aud", "sub", "client_id", "iat", "jti").map(name =>
         refusesToken(name, "InvalidClaims")(_.sendToken(_ - name))
@@ -476,11 +479,51 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
                       "DPoP"              -> proof,
                       "X-Forwarded-Host"  -> "evil.example",
                       "X-Forwarded-Proto" -> "https",
-                      "Forwarded"         -> "host=evil.example;proto=https"
+                      "Forwarded"         -> "host=evil.example;proto=https",
+                      "X-Original-URL"    -> "/v1/other",
+                      "X-Rewrite-URL"     -> "/v1/other"
                     )
                   )
       } yield result
     ),
+    test("A2/A5: proof cannot be replayed via percent-encoded or non-canonical request paths") {
+      for {
+        target  <- ZIO.service[Target]
+        token   <- target.server.newToken()
+        proof   <- target.proofFor(token)
+        headers  = List("Authorization" -> s"DPoP $token", "DPoP" -> proof)
+        first   <- target.send(headers, path = "/me")
+        encoded <- target.send(headers, path = "/%6de")
+        dotted  <- target.send(headers, path = "/./me")
+        doubled <- target.send(headers, path = "//me")
+      } yield assertTrue(first.reply.status == 200) &&
+        refused(encoded, 401, "invalid_dpop_proof", "AlreadyUsed") &&
+        refused(dotted, 401, "invalid_dpop_proof", "AlreadyUsed") &&
+        refused(doubled, 401, "invalid_dpop_proof", "AlreadyUsed")
+    },
+    test("A5: cached DPoP header still enforces key binding, signature, and payload integrity") {
+      for {
+        target <- ZIO.service[Target]
+        token1 <- target.server.newToken()
+        proof1 <- target.proofFor(token1)
+        warmed <- target.send(token1, proof1)
+        // Token bound to a different key, paired with the cached clientKey header
+        tokenOther <- target.server.newToken(_.updated("cnf", boundTo(otherKey)))
+        proofOther <- target.proofFor(tokenOther)
+        wrongKey   <- target.send(tokenOther, proofOther)
+        // Cached header with tampered signature
+        proofBadSig <- target.proofFor(token1, sign = withES256(otherKey))
+        badSig      <- target.send(token1, proofBadSig)
+        // Cached header with invalid base64url payload length (4k + 1)
+        parts       = proof1.split('.')
+        badPayload <- target.send(token1, s"${parts(0)}.a.${parts(2)}")
+        // Legitimate follow-up request still works
+        after <- target.sendToken()
+      } yield assertTrue(warmed.reply.status == 200, after.reply.status == 200) &&
+        refused(wrongKey, 401, "invalid_token", "BoundToOtherKey") &&
+        refused(badSig, 401, "invalid_dpop_proof", "BadSignature") &&
+        refused(badPayload, 401, "invalid_dpop_proof", "BadSignature")
+    },
     test("a proof for GET is not good for HEAD, nor for the path with a slash at the end") {
       for {
         target <- ZIO.service[Target]
@@ -571,6 +614,18 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     refusesProof("a key on another curve", "BadSignature")(
       _.sendProof(header = _.updated("jwk", publicJwk(p384Key)))
     ),
+    refusesProof("a key whose key_ops forbids verify", "BadSignature") { target =>
+      val encryptOpsKey =
+        ECKey
+          .Builder(clientKey)
+          .keyOperations(java.util.Set.of(KeyOperation.ENCRYPT))
+          .build
+      target.sendProof(header = _.updated("jwk", publicJwk(encryptOpsKey)))
+    },
+    refusesProof("a key whose use is enc", "BadSignature") { target =>
+      val encUseKey = ECKey.Builder(clientKey).keyUse(KeyUse.ENCRYPTION).build
+      target.sendProof(header = _.updated("jwk", publicJwk(encUseKey)))
+    },
     refusesProof("the algorithm none", "Malformed")(
       _.sendProof(header = _.updated("alg", jsonString("none")), sign = _ => Array.emptyByteArray)
     ),
@@ -746,6 +801,70 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       } yield assertTrue(
         tokens.map(_.reply.status).forall(status => status == 400 || status == 401),
         proofs.map(_.reply.status).forall(_ == 401),
+        afterResult.reply.status == 200
+      )
+    },
+    test("A1: duplicate JSON keys and deeply nested JWS headers are refused without crashing") {
+      def rawHeaderJwt(rawHeaderJson: String, payloadJson: String, sign: Sign): String = {
+        val input = s"${base64(rawHeaderJson.getBytes)}.${base64(payloadJson.getBytes)}"
+        s"$input.${base64(sign(input.getBytes))}"
+      }
+      for {
+        target      <- ZIO.service[Target]
+        nowSec      <- Clock.instant.map(_.getEpochSecond)
+        nonce       <- target.nonceMadeAt(0)
+        tokenPayload =
+          s"""{"iss":"https://as.example","aud":"https://api.example","sub":"user-1","client_id":"client-1","jti":"${UUID.randomUUID}","iat":$nowSec,"exp":${nowSec + 300},"scope":"profile:read","cnf":${boundTo(
+              clientKey
+            )}}"""
+        dupTypToken = rawHeaderJwt(
+                        """{"typ":"JWT","typ":"at+jwt","alg":"ES256","kid":"server"}""",
+                        tokenPayload,
+                        withES256(serverKey)
+                      )
+        dupAlgToken = rawHeaderJwt(
+                        """{"typ":"at+jwt","alg":"none","alg":"ES256","kid":"server"}""",
+                        tokenPayload,
+                        withES256(serverKey)
+                      )
+        dupCritToken =
+          rawHeaderJwt(
+            """{"typ":"at+jwt","alg":"ES256","kid":"server","crit":["x"],"crit":null}""",
+            tokenPayload,
+            withES256(serverKey)
+          )
+        deepHeaderToken =
+          rawHeaderJwt(
+            s"""{"typ":"at+jwt","alg":"ES256","kid":"server","x":${"[" * 4000 + "]" * 4000}}""",
+            tokenPayload,
+            withES256(serverKey)
+          )
+        validToken  <- target.server.newToken()
+        proofPayload =
+          s"""{"jti":"${UUID.randomUUID}","htm":"GET","htu":"https://api.example/v1/me","iat":$nowSec,"ath":"${sha256(
+              validToken
+            )}","nonce":"$nonce"}"""
+        dupProof =
+          rawHeaderJwt(
+            s"""{"typ":"JWT","typ":"dpop+jwt","alg":"ES256","jwk":${publicJwk(clientKey)}}""",
+            proofPayload,
+            withES256(clientKey)
+          )
+        tokenResults <- ZIO.foreach(List(dupTypToken, dupAlgToken, dupCritToken, deepHeaderToken))(
+                          t => target.proofFor(t).flatMap(target.send(t, _))
+                        )
+        proofResult <- target.send(validToken, dupProof)
+        // Crafted X-Request-Id with quotes/spaces is replaced, never reflected
+        badIdReply <- TestHttpClient.send(
+                        target.server.port,
+                        "/me",
+                        List("X-Request-Id" -> "bad\"id with spaces")
+                      )
+        afterResult <- target.sendToken()
+      } yield assertTrue(
+        tokenResults.forall(r => r.reply.status == 401 && r.problems == List("Malformed")),
+        proofResult.reply.status == 401 && proofResult.problems == List("Malformed"),
+        badIdReply.headers.get("x-request-id").exists(id => id.nonEmpty && !id.contains("bad")),
         afterResult.reply.status == 200
       )
     }

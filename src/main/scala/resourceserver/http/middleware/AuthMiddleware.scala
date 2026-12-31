@@ -5,9 +5,10 @@ import zio.http.{Handler, HandlerAspect, Header, Method, Request, Response, Rout
 
 import resourceserver.http.error.{ApiError, RefusalCounter, RefusalLog}
 import resourceserver.http.ApiRoutes
-import resourceserver.infra.LogContext
+import resourceserver.infra.{CommonKeyedLimiter, LogContext}
 import resourceserver.model.{
   AccessRequirement,
+  ClientId,
   HttpsUrl,
   PublicUrl,
   RefusedRequest,
@@ -35,7 +36,8 @@ final class AuthMiddleware(
     publicUrl: PublicUrl,
     metadataUrl: HttpsUrl,
     refusalLog: RefusalLog,
-    logAnswersAtInfo: Boolean = true
+    logAnswersAtInfo: Boolean = true,
+    perClientLimiter: Option[CommonKeyedLimiter[ClientId]] = None
 ) {
 
   /**
@@ -93,6 +95,24 @@ final class AuthMiddleware(
     protect(read)(Routes(reading)) ++ protect(write, writeLogin)(Routes(writing))
   }
 
+  /**
+    * Like [[protect(scope)]], additionally bypassing the introspection cache so token revocation
+    * takes effect immediately on sensitive routes (such as payments or deletions).
+    */
+  def protectWithFreshCheck(scope: OAuthScope)(
+      routes: Routes[AccessTokenClaims, Response]
+  ): ApiRoutes =
+    protectWith(AccessRequirement(scope, freshRevocationCheck = true))(routes)
+
+  /**
+    * Like [[protect(scope, login)]], additionally bypassing the introspection cache so token
+    * revocation takes effect immediately on sensitive routes.
+    */
+  def protectWithFreshCheck(scope: OAuthScope, login: AuthenticationRequirements)(
+      routes: Routes[AccessTokenClaims, Response]
+  ): ApiRoutes =
+    protectWith(AccessRequirement(scope, Some(login), freshRevocationCheck = true))(routes)
+
   private def protectWith(required: AccessRequirement)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes =
@@ -118,17 +138,31 @@ final class AuthMiddleware(
   ): Handler[AccessTokenClaims, Response, Request, Response] =
     Handler.scoped[AccessTokenClaims](
       Handler.fromFunctionZIO[Request](request =>
-        ZIO.serviceWithZIO[AccessTokenClaims](accessTokenClaims =>
-          (if (!logAnswersAtInfo) handler(request)
+        ZIO.serviceWithZIO[AccessTokenClaims] { accessTokenClaims =>
+          val run = perClientLimiter match {
+            case None          => handler(request)
+            case Some(limiter) =>
+              val busy: ApiError = ApiError.Busy(ApiError.BusyReason.ClientConcurrency)
+              limiter
+                .limit[AccessTokenClaims & Scope, Either[ApiError, Response], Response](
+                  accessTokenClaims.clientId,
+                  Left(busy)
+                )(handler(request).mapError(Right(_)))
+                .catchAll {
+                  case Left(error)     => RefusalCounter.count(error) *> ZIO.fail(error.response)
+                  case Right(response) => ZIO.fail(response)
+                }
+          }
+          (if (!logAnswersAtInfo) run
            else
-             handler(request).onExit(exit =>
+             run.onExit(exit =>
                ZIO.logInfo("Request answered") @@ LogContext.details(
                  "method" -> request.method.name,
                  "route"  -> route,
                  "status" -> status(exit)
                )
              )) @@ LogContext.details(RefusalLog.senderOf(accessTokenClaims)*)
-        )
+        }
       )
     )
 

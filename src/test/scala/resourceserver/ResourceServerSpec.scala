@@ -216,6 +216,68 @@ object ResourceServerSpec extends ZIOSpecDefault {
         recoveredReply.status == 200
       )
     },
+    test("still answers other requests while the authorization server hangs under load") {
+      for {
+        testResourceServer <-
+          start(
+            requestLimit = resourceserver.model.ConcurrentRequestLimit(6),
+            inMemoryProofStore = true
+          )
+        tokens <-
+          ZIO.foreach(1 to 10)(n => testResourceServer.newToken(_.updated("jti", s"\"t-$n\"")))
+        nonce  <- testResourceServer.nonce(tokens.head)
+        proofs <- ZIO.foreach(tokens)(t => testResourceServer.newProof(t, Some(nonce)))
+        _      <- ZIO.succeed(testResourceServer.authorizationServer.setHanging(true))
+        flood  <- ZIO
+                   .foreachPar(tokens.zip(proofs))((t, p) => testResourceServer.get(t, p))
+                   .fork
+        _       <- ZIO.sleep(150.millis)
+        other   <- TestHttpClient.send(testResourceServer.port, "/me")
+        health  <- TestHttpClient.send(testResourceServer.port, "/health/live")
+        _       <- ZIO.succeed(testResourceServer.authorizationServer.setHanging(false))
+        replies <- flood.join
+      } yield assertTrue(
+        other.status == 401,
+        health.status == 200,
+        replies.exists(_.status == 503)
+      )
+    },
+    test("a sensitive route with protectWithFreshCheck rejects a revoked token immediately") {
+      val api = ApiDefinition(auth =>
+        auth.protect(ProfileRoutes.ReadScope)(
+          Routes(Method.GET / "me" -> handler(Response.ok))
+        ) ++
+          auth.protectWithFreshCheck(ProfileRoutes.ReadScope)(
+            Routes(Method.GET / "pay" -> handler(Response.ok))
+          )
+      )
+      for {
+        server <- start(
+                    cacheTime = PositiveDuration(30, java.util.concurrent.TimeUnit.SECONDS),
+                    api = _ => ZIO.succeed(api),
+                    inMemoryProofStore = true
+                  )
+        token  <- server.newToken()
+        nonce  <- server.nonce(token)
+        sendPay = server
+                    .newProof(
+                      token,
+                      Some(nonce),
+                      _.updated("htu", "\"https://api.example/v1/pay\"")
+                    )
+                    .flatMap(p =>
+                      TestHttpClient.send(
+                        server.port,
+                        "/pay",
+                        List("Authorization" -> s"DPoP $token", "DPoP" -> p)
+                      )
+                    )
+        before     <- sendPay
+        _          <- ZIO.succeed(server.authorizationServer.revoke(token))
+        cachedRead <- server.newProof(token, Some(nonce)).flatMap(server.get(token, _))
+        after      <- sendPay
+      } yield assertTrue(before.status == 200, cachedRead.status == 200, after.status == 401)
+    },
     test("shows metrics to Prometheus on a port of their own, without anything a client sent") {
       for {
         testResourceServer <- start()

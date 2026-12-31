@@ -70,7 +70,7 @@ class RequestVerifierBench {
     requestVerifier = RequestVerifier(
       tokenVerifier,
       proofVerifier,
-      _ => ZIO.succeed(IntrospectionResponse(active = true))
+      (_, _) => ZIO.succeed(IntrospectionResponse(active = true))
     )
   }
 

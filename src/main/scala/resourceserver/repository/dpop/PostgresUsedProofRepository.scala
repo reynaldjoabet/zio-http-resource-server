@@ -47,7 +47,7 @@ final class PostgresUsedProofRepository private (
             )
           case _ => ZIO.unit
         }
-        .mapError(_ => AuthError.Unavailable("used proofs"))
+        .mapError(_ => Unavailable)
     }
 
   /**
@@ -102,6 +102,8 @@ object PostgresUsedProofRepository {
   private val MaxInsertBatchSize = 500
   // Far more than the requests that the server works on. An answer takes at most as long as three calls
   private val MaxWaitingProofs = 1000
+
+  private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("used proofs")
 
   private val CleanupInterval: Duration = 10.seconds
 
@@ -256,9 +258,7 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(hasRequiredPrivileges)
-      batcher <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(
-                   markAll(database)
-                 )
+      batcher             <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
       rejectionLogLimiter <- CommonLogLimiter.make(10)
       repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter)
       _                   <- repository

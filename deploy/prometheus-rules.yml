@@ -1,0 +1,42 @@
+groups:
+  - name: resource-server
+    rules:
+      - alert: SigningKeysNotRefreshed
+        expr: time() - signing_keys_loaded_timestamp_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Authorization server signing keys have not refreshed for 15 minutes"
+
+      - alert: DependencyUnavailable
+        expr: sum by (job, namespace, problem) (rate(requests_refused_total{error="Unavailable"}[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Resource server refusing requests because dependency {{ $labels.problem }} is unavailable"
+
+      - alert: ServerBusy
+        expr: sum by (job, namespace, problem) (rate(requests_refused_total{error="Busy"}[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Resource server capacity limit reached ({{ $labels.problem }})"
+
+      - alert: PossibleStolenTokens
+        expr: sum by (job, namespace, problem) (rate(requests_refused_total{problem=~"AlreadyUsed|BoundToOtherKey"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated DPoP replay or key-binding mismatches ({{ $labels.problem }})"
+
+      - alert: DatabasePoolFull
+        expr: database_connections_active / database_connections_max > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connection pool above 90% utilization"

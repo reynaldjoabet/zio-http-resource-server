@@ -28,7 +28,7 @@ import resourceserver.http.middleware.{
   SecurityHeadersMiddleware
 }
 import resourceserver.infra.*
-import resourceserver.model.{ByteLimit, Environment, Port, PositiveDuration}
+import resourceserver.model.{ByteLimit, ClientId, Environment, Port, PositiveDuration}
 import resourceserver.model.database.*
 import resourceserver.model.error.*
 import resourceserver.model.jose.SignatureProvider
@@ -85,6 +85,9 @@ object ResourceServer {
         serveApi(serverConfig, api, trustedCertificates, onListening)
     )
 
+  private def maxWaiting(serverConfig: ServerConfig): Int =
+    (serverConfig.requestLimit / 2).max(1)
+
   private def serveApi(
       serverConfig: ServerConfig,
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
@@ -93,8 +96,8 @@ object ResourceServer {
   ): IO[StartupFailure, Nothing] =
     serve(serverConfig, api, onListening).provide(
       ZLayer.succeed(serverConfig.accessToken),
-      ZLayer.succeed(serverConfig.signingKey),
-      ZLayer.succeed(serverConfig.introspection),
+      ZLayer.succeed(serverConfig.signingKey.copy(maxWaiting = maxWaiting(serverConfig))),
+      ZLayer.succeed(serverConfig.introspection.copy(maxWaiting = maxWaiting(serverConfig))),
       ZLayer.succeed(serverConfig.dpopNonce),
       ZLayer.succeed(DpopProofConfig()),
       CommonHttpClient.verifying(trustedCertificates).mapError(StartupFailure("HTTP client", _)),
@@ -143,17 +146,21 @@ object ResourceServer {
     for {
       requestVerifier        <- ZIO.service[RequestVerifier]
       requestLimitMiddleware <- RequestLimitMiddleware.make(serverConfig.requestLimit)
-      largeAnswerMiddleware  <- LargeAnswerMiddleware.make(serverConfig.unsentLimit)
-      refusalLog             <- RefusalLog.make
-      metadataUrl             = MetadataRoutes.metadataUrl(serverConfig.publicUrl)
-      protectedRoutes         =
+      perClientLimiter       <- ZIO.foreach(serverConfig.perClientRequestLimit)(limit =>
+                            CommonKeyedLimiter.make[ClientId](limit)
+                          )
+      largeAnswerMiddleware <- LargeAnswerMiddleware.make(serverConfig.unsentLimit)
+      refusalLog            <- RefusalLog.make
+      metadataUrl            = MetadataRoutes.metadataUrl(serverConfig.publicUrl)
+      protectedRoutes        =
         definition.routes(
           AuthMiddleware(
             requestVerifier,
             serverConfig.publicUrl,
             metadataUrl,
             refusalLog,
-            logAnswersAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal
+            logAnswersAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal,
+            perClientLimiter = perClientLimiter
           )
         )
       metadataRoutes = MetadataRoutes(

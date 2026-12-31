@@ -23,6 +23,8 @@ final case class DpopProofClaims(
     htu: HttpTargetUri,
     iat: NumericDate,
     ath: Option[AccessTokenHash] = None,
-    nonce: Option[DpopNonce] = None
+    nonce: Option[DpopNonce] = None,
+    exp: Option[NumericDate] = None,
+    nbf: Option[NumericDate] = None
 ) derives CanEqual,
       JsonCodec

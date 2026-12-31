@@ -6,7 +6,7 @@ import java.text.ParseException
 
 import com.nimbusds.jose.{JOSEException, JWSAlgorithm, JWSHeader, JWSObject, JWSSigner, Payload}
 import com.nimbusds.jose.crypto.{ECDSASigner, RSASSASigner}
-import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyUse, OctetKeyPair, RSAKey}
+import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyOperation, KeyUse, OctetKeyPair, RSAKey}
 import com.nimbusds.jose.util.Base64URL
 import resourceserver.model.jose.SignatureProvider
 
@@ -50,6 +50,8 @@ object ClientSigningKey {
       JWK.parse(json) match {
         case key if !key.isPrivate                                            => Left("Should be a private key")
         case key if !Option(key.getKeyUse).forall(_.equals(KeyUse.SIGNATURE)) =>
+          Left("Should be a signing key")
+        case key if !Option(key.getKeyOperations).forall(_.contains(KeyOperation.SIGN)) =>
           Left("Should be a signing key")
         case ec: ECKey if ec.getCurve.equals(Curve.P_256) =>
           checkAlg(ec, JWSAlgorithm.ES256).map(_ =>

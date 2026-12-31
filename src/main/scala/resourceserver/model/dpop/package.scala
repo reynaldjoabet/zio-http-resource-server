@@ -53,7 +53,8 @@ object HttpMethod
 }
 
 /**
-  * An `htu`: the URL of the request without query and fragment (RFC 9449 section 4.2).
+  * An `htu`: the URL of the request (RFC 9449 section 4.2). A query or fragment is allowed and
+  * ignored when comparing (section 4.3).
   */
 type HttpTargetUri = HttpTargetUri.T
 object HttpTargetUri extends RefinedSubtype[String, HttpTargetText] {
@@ -68,10 +69,13 @@ object HttpTargetUri extends RefinedSubtype[String, HttpTargetText] {
 type ProofText = MaxLength[4000] & CompactJws
 
 /**
-  * An http or https URL with a host, and no query or fragment.
+  * An http or https URL with a host. A query or fragment is permitted and ignored during DPoP `htu`
+  * comparison (RFC 9449 section 4.3).
   */
 type HttpTargetText =
   DescribedAs[
-    CompiledMatch["(?i)https?://(?![/:@])(?:[a-z0-9._~:/@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})++"],
-    "Should be an http or https URL with a host and no query or fragment"
+    CompiledMatch[
+      "(?i)https?://(?![/:@])(?:[a-z0-9._~:/@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})++(?:[?#](?:[a-z0-9._~:/?#@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})*+)?"
+    ],
+    "Should be an http or https URL with a host"
   ]

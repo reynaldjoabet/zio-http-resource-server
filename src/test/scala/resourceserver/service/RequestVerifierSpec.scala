@@ -19,7 +19,8 @@ import resourceserver.model.{
   VerifiedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
-import resourceserver.model.introspection.IntrospectionResponse
+import resourceserver.model.introspection.{IntrospectionConfirmation, IntrospectionResponse}
+import resourceserver.model.jose.NumericDate
 import resourceserver.model.token.{Acr, AuthenticationRequirements, TokenClaimsPolicy}
 import resourceserver.repository.dpop.*
 import resourceserver.service.dpop.*
@@ -315,6 +316,65 @@ object RequestVerifierSpec extends ZIOSpecDefault {
           verified.claims.decodeCustomClaims[Custom] == Right(Custom("acme", List("account:1"))),
           verified.claims.decodeIntrospectionClaims[Introspected] == Right(Introspected("org-9"))
         )
+      )
+    },
+    test("A6/A8: cross-checks optional introspection fields against the verified JWT claims") {
+      val valid                                = token()
+      def ask(response: IntrospectionResponse) =
+        verify(List(s"DPoP $valid"), List(proof(valid)), ask = ZIO.succeed(response)).either
+      val consistent = IntrospectionResponse(
+        active = true,
+        scope = Some("accounts:read accounts:write"),
+        clientId = Some("client-1"),
+        tokenType = Some("DPoP"),
+        exp = Some(NumericDate(now.plusSeconds(300))),
+        sub = Some("user-1"),
+        iss = Some("https://as.example"),
+        jti = Some("token-1"),
+        cnf = Some(IntrospectionConfirmation(jkt = Some(thumbprint(clientKey))))
+      )
+      for {
+        ok              <- ask(consistent)
+        bearerDowngrade <-
+          ask(consistent.copy(tokenType = Some("Bearer")))
+        wrongKey <-
+          ask(
+            consistent.copy(cnf = Some(IntrospectionConfirmation(jkt = Some(thumbprint(otherKey)))))
+          )
+        certBinding <-
+          ask(
+            consistent.copy(cnf =
+              Some(
+                IntrospectionConfirmation(
+                  jkt = Some(thumbprint(clientKey)),
+                  x5tS256 = Some("a" * 43)
+                )
+              )
+            )
+          )
+        wrongIssuer <-
+          ask(consistent.copy(iss = Some("https://evil.example")))
+        wrongSubject <-
+          ask(consistent.copy(sub = Some("victim")))
+        wrongClient <-
+          ask(consistent.copy(clientId = Some("other-client")))
+        wrongJti <-
+          ask(consistent.copy(jti = Some("other-jti")))
+        expired <-
+          ask(consistent.copy(exp = Some(NumericDate(now.minusSeconds(11)))))
+        downgradedScope <-
+          ask(consistent.copy(scope = Some("other:read")))
+      } yield assertTrue(
+        ok.isRight,
+        bearerDowngrade == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)),
+        wrongKey == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)),
+        certBinding == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)),
+        wrongIssuer == Left(AuthError.InvalidToken(AccessTokenError.WrongIssuer)),
+        wrongSubject == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
+        wrongClient == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
+        wrongJti == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
+        expired == Left(AuthError.InvalidToken(AccessTokenError.Expired)),
+        downgradedScope == Left(AuthError.InsufficientScope(read))
       )
     }
   )

@@ -42,6 +42,8 @@ object ReadinessDrain {
       )
     }
 
+  private val TimeToSend: Duration = 200.millis
+
   /**
     * zio-http (3.12.1) counts a request as finished once its answer is queued, and Netty closes the
     * connections before it sends what is queued. So the last answers could get lost when the server
@@ -54,7 +56,7 @@ object ReadinessDrain {
     routes.transform(handler =>
       Handler.scoped[Any](
         Handler.fromFunctionZIO[Request](request =>
-          ZIO.addFinalizer(ZIO.sleep(50.millis).whenZIO(draining)) *> handler(request)
+          ZIO.addFinalizer(ZIO.sleep(TimeToSend).whenZIO(draining)) *> handler(request)
         )
       )
     )

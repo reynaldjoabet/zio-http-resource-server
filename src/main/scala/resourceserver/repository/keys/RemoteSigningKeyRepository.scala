@@ -7,7 +7,7 @@ import zio.metrics.Metric
 
 import resourceserver.client.keys.SigningKeyClient
 import resourceserver.config.keys.SigningKeyConfig
-import resourceserver.infra.{CommonRetry, LogContext}
+import resourceserver.infra.{CommonRetry, CommonWaitLimiter, LogContext}
 import resourceserver.model.error.AuthError
 import com.nimbusds.jose.jwk.JWK
 
@@ -21,6 +21,7 @@ final class RemoteSigningKeyRepository private (
     config: SigningKeyConfig,
     loadedKeys: Ref[RemoteSigningKeyRepository.LoadedKeys],
     reloadState: Ref[RemoteSigningKeyRepository.ReloadState],
+    waitLimiter: CommonWaitLimiter,
     scope: Scope
 ) extends SigningKeyRepository {
 
@@ -29,7 +30,7 @@ final class RemoteSigningKeyRepository private (
   def find(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
     findLoaded(keyId).flatMap {
       case Some(matchingKeys) if matchingKeys.nonEmpty => ZIO.succeed(matchingKeys)
-      case _                                           => reloadAndFind(keyId)
+      case _                                           => waitLimiter.limit(Unavailable)(reloadAndFind(keyId))
     }
 
   private def findLoaded(keyId: Option[String]): UIO[Option[List[JWK]]] =
@@ -206,12 +207,14 @@ object RemoteSigningKeyRepository {
       _                         <- recordLoad(now)
       loadedKeys                <- Ref.make(LoadedKeys(keys, now))
       reloadState               <- Ref.make(ReloadState(None, None))
+      waitLimiter               <- CommonWaitLimiter.make(signingKeyConfig.maxWaiting)
       remoteSigningKeyRepository =
         RemoteSigningKeyRepository(
           load,
           signingKeyConfig,
           loadedKeys,
           reloadState,
+          waitLimiter,
           scope
         )
       _ <- remoteSigningKeyRepository.refreshScheduled

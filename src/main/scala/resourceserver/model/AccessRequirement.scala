@@ -7,6 +7,11 @@ import resourceserver.model.token.AuthenticationRequirements
   *
   * @param login
   *   None when it does not matter when and how the user logged in
+  * @param freshRevocationCheck
+  *   when true, bypasses the introspection cache and asks the authorization server directly
   */
-final case class AccessRequirement(scope: Scope, login: Option[AuthenticationRequirements] = None)
-    derives CanEqual
+final case class AccessRequirement(
+    scope: Scope,
+    login: Option[AuthenticationRequirements] = None,
+    freshRevocationCheck: Boolean = false
+) derives CanEqual

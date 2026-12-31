@@ -33,10 +33,17 @@ class OAuthValuesSuite extends TypeSuite {
     "https:///jwks",
     "https://?a"
   )
-  rule("HttpTargetUri", HttpTargetUri.either)("https://api.example/v1", "http://localhost:8080/")(
+  rule("HttpTargetUri", HttpTargetUri.either)(
+    "https://api.example/v1",
+    "http://localhost:8080/",
     "https://api.example/v1?a=b",
     "https://api.example/v1#f",
-    "/v1"
+    "https://api.example/v1?a=b#f"
+  )(
+    "/v1",
+    "https://?a=b",
+    "https://#f",
+    "https://api.example/v1?a b"
   )
 
   rule("StringOrURI", JwtIssuer.either, Subject.either, AudienceMember.either)(

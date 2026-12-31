@@ -21,14 +21,16 @@ final class TestAuthorizationServer private (
     server: TestHttpsServer,
     revoked: AtomicReference[Set[String]],
     down: AtomicReference[Boolean],
+    hanging: AtomicReference[Boolean],
     asked: AtomicInteger
 ) {
 
-  def jwksUri: HttpsUrl              = HttpsUrl.assume(server.url("/jwks"))
-  def introspectionUri: HttpsUrl     = HttpsUrl.assume(server.url("/introspect"))
-  def trust: ClientSSLConfig         = server.trust
-  def revoke(token: String): Unit    = { val _ = revoked.updateAndGet(_ + token) }
-  def setDown(isDown: Boolean): Unit = down.set(isDown)
+  def jwksUri: HttpsUrl                    = HttpsUrl.assume(server.url("/jwks"))
+  def introspectionUri: HttpsUrl           = HttpsUrl.assume(server.url("/introspect"))
+  def trust: ClientSSLConfig               = server.trust
+  def revoke(token: String): Unit          = { val _ = revoked.updateAndGet(_ + token) }
+  def setDown(isDown: Boolean): Unit       = down.set(isDown)
+  def setHanging(isHanging: Boolean): Unit = hanging.set(isHanging)
 
   /**
     * How often it was asked about a token.
@@ -53,6 +55,7 @@ object TestAuthorizationServer {
     ZIO.suspendSucceed {
       val revoked = AtomicReference(Set.empty[String])
       val down    = AtomicReference(false)
+      val hanging = AtomicReference(false)
       val asked   = AtomicInteger()
 
       def introspect(form: String): Answer = {
@@ -81,8 +84,14 @@ object TestAuthorizationServer {
       }
 
       TestHttpsServer
-        .start()(request => Some(if (down.get) Answer(503, "") else answer(request)))
-        .map(new TestAuthorizationServer(_, revoked, down, asked))
+        .start() { request =>
+          if (hanging.get) {
+            try Thread.sleep(10_000L)
+            catch { case _: InterruptedException => () }
+            None
+          } else Some(if (down.get) Answer(503, "") else answer(request))
+        }
+        .map(new TestAuthorizationServer(_, revoked, down, hanging, asked))
     }
 
 }

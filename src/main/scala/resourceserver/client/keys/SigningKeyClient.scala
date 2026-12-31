@@ -7,8 +7,9 @@ import scala.jdk.CollectionConverters.*
 
 import zio.{IO, ZIO}
 
-import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, JWKSet, KeyUse, OctetKeyPair, RSAKey}
+import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, JWKSet, KeyOperation, KeyUse, OctetKeyPair, RSAKey}
 import resourceserver.infra.{CommonCallTimer, CommonHttpClient}
+import resourceserver.model.jose.SignedJwt
 import resourceserver.model.HttpsUrl
 
 /**
@@ -84,11 +85,12 @@ object SigningKeyClient {
     } catch { case _: ParseException => Left(Failure.Malformed) }
 
   private def isUsable(key: JWK): Boolean =
-    Option(key.getKeyUse).forall(_.equals(KeyUse.SIGNATURE)) && (key match {
-      case rsa: RSAKey        => rsa.size >= 2048
-      case ec: ECKey          => ec.getCurve.equals(Curve.P_256)
-      case pair: OctetKeyPair => pair.getCurve.equals(Curve.Ed25519)
-      case _                  => false
-    })
+    Option(key.getKeyUse).forall(_.equals(KeyUse.SIGNATURE)) &&
+      Option(key.getKeyOperations).forall(_.contains(KeyOperation.VERIFY)) && (key match {
+        case rsa: RSAKey        => SignedJwt.hasAcceptedSize(rsa)
+        case ec: ECKey          => ec.getCurve.equals(Curve.P_256)
+        case pair: OctetKeyPair => pair.getCurve.equals(Curve.Ed25519)
+        case _                  => false
+      })
 
 }

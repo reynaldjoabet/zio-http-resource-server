@@ -51,7 +51,7 @@ object TestHttpsServer {
     * @param answer
     *   None closes the connection without an answer
     */
-  def start(name: String = "localhost")(
+  def start(name: String = "localhost", protocols: List[String] = Nil)(
       answer: Received => Option[Answer]
   ): RIO[Scope, TestHttpsServer] =
     for {
@@ -74,7 +74,19 @@ object TestHttpsServer {
                 )
       _ <- ZIO.attemptBlocking {
              server.setExecutor(handlerExecutor)
-             server.setHttpsConfigurator(HttpsConfigurator(tlsContext))
+             server.setHttpsConfigurator(
+               if (protocols.isEmpty) HttpsConfigurator(tlsContext)
+               else
+                 new HttpsConfigurator(tlsContext) {
+                   override def configure(
+                       params: com.sun.net.httpserver.HttpsParameters
+                   ): Unit = {
+                     val sslParams = getSSLContext.getDefaultSSLParameters
+                     sslParams.setProtocols(protocols.toArray)
+                     params.setSSLParameters(sslParams)
+                   }
+                 }
+             )
              val _ = server.createContext("/", exchange => handle(exchange, answer))
              server.bind(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
              server.start()

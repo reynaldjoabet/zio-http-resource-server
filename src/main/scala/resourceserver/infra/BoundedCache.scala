@@ -31,6 +31,8 @@ private[resourceserver] final class BoundedCache[K <: AnyRef, V <: AnyRef] priva
 
   def put(key: K, value: V): Unit = cache.put(key, value)
 
+  def invalidate(key: K): Unit = cache.invalidate(key)
+
   /**
     * Atomically insert the value or return the value already present.
     */

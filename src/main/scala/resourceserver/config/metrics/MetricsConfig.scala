@@ -18,7 +18,7 @@ object MetricsConfig {
   val PortSetting = "METRICS_PORT"
 
   val config: Config[MetricsConfig] =
-    (SettingReader.text("METRICS_HOST")(HostName.either).withDefault(HostName("0.0.0.0")) ++
+    (SettingReader.text("METRICS_HOST")(HostName.either).withDefault(HostName("127.0.0.1")) ++
       SettingReader.number(PortSetting)(Port.either).withDefault(Port(9464)))
       .map(MetricsConfig(_, _))
 

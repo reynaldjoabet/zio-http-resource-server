@@ -2,7 +2,7 @@ package resourceserver.service.dpop
 
 import java.net.{URI, URISyntaxException}
 import java.nio.charset.StandardCharsets.US_ASCII
-import java.security.{GeneralSecurityException, KeyFactory, PublicKey, Signature}
+import java.security.{GeneralSecurityException, KeyFactory, MessageDigest, PublicKey, Signature}
 import java.security.spec.{MGF1ParameterSpec, PSSParameterSpec, X509EncodedKeySpec}
 import java.time.Instant
 import java.util.{Base64, Locale}
@@ -198,7 +198,12 @@ object DpopProofVerifier {
         dpopProof       <- singleProof(proofHeaders)
         dpopProofClaims <- verifySignatureAndDecodeClaims(dpopProof, boundTo)
         _               <- checkCondition(
-               dpopProofClaims.ath.contains(accessToken.digest),
+               dpopProofClaims.ath.exists(ath =>
+                 MessageDigest.isEqual(
+                   (ath: String).getBytes(US_ASCII),
+                   (accessToken.digest: String).getBytes(US_ASCII)
+                 )
+               ),
                DpopProofError.OtherToken
              )
         _ <-
@@ -210,6 +215,14 @@ object DpopProofVerifier {
         _ <- checkCondition(!now.isAfter(acceptedUntil(dpopProofClaims)), DpopProofError.TooOld)
         _ <- checkCondition(
                !dpopProofClaims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
+               DpopProofError.InTheFuture
+             )
+        _ <- checkCondition(
+               dpopProofClaims.exp.forall(now.minusNanos(config.clockSkew.toNanos).isBefore(_)),
+               DpopProofError.TooOld
+             )
+        _ <- checkCondition(
+               dpopProofClaims.nbf.forall(!_.isAfter(now.plusNanos(config.clockSkew.toNanos))),
                DpopProofError.InTheFuture
              )
       } yield dpopProofClaims

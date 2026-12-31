@@ -6,9 +6,9 @@ import zio.*
 import zio.test.*
 
 import resourceserver.config.dpop.ProofStoreConfig
+import resourceserver.model.{Environment, PositiveDuration}
 import resourceserver.model.database.DatabaseTls
 import resourceserver.model.jose.AudienceMember
-import resourceserver.model.Environment
 import resourceserver.testkit.TestCredentials.{serverKey, serverRSAKey}
 
 object ServerConfigSpec extends ZIOSpecDefault {
@@ -43,11 +43,24 @@ object ServerConfigSpec extends ZIOSpecDefault {
     ServerConfig.load(ConfigProvider.fromMap(settings)).flip.map(SettingReader.problems)
 
   def spec = suite("ServerConfig")(
+    test("database timeouts must survive conversion to whole milliseconds") {
+      ConfigProvider.fromMap(valid).load(database.DatabaseConfig.config).map { db =>
+        def accepts(timeout: PositiveDuration): Boolean =
+          scala.util.Try(db.copy(callTimeout = timeout)).isSuccess
+        assertTrue(
+          !accepts(PositiveDuration(0, java.util.concurrent.TimeUnit.MILLISECONDS)),
+          !accepts(PositiveDuration(999, java.util.concurrent.TimeUnit.MICROSECONDS)),
+          accepts(PositiveDuration(1, java.util.concurrent.TimeUnit.MILLISECONDS))
+        )
+      }
+    },
     test("reads the settings, with safe defaults") {
       load(valid).map(serverConfig =>
         assertTrue(
           serverConfig.port == 8080,
+          serverConfig.metrics.host == "127.0.0.1",
           serverConfig.metrics.port == 9464,
+          serverConfig.perClientRequestLimit.isEmpty,
           serverConfig.drainTime.toSeconds == 5L,
           serverConfig.environment == Environment.Production,
           serverConfig.logLevel == LogLevel.Info,
@@ -66,25 +79,25 @@ object ServerConfigSpec extends ZIOSpecDefault {
     test("reads the settings that have a default") {
       load(
         valid ++ Map(
-          "PORT"                        -> "9000",
-          "METRICS_HOST"                -> "127.0.0.1",
-          "METRICS_PORT"                -> "9001",
-          "SHUTDOWN_DRAIN_SECONDS"      -> "0",
-          "INTROSPECTION_CACHE_SECONDS" -> "0",
-          "MAX_CONCURRENT_REQUESTS"     -> "5",
-          "MAX_UNSENT_BYTES"            -> "6",
-          "CLIENT_PRIVATE_KEY"          -> serverRSAKey.toJSONString,
-          "CLIENT_ASSERTION_AUDIENCE"   -> "https://as.example/introspect",
-          "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
-          "DATABASE_TLS"                -> "disabled",
-          "NETTY_THREADS"               -> "2",
-          "PROOF_CLEANUP_BATCHES"       -> "12",
-          "LOG_LEVEL"                   -> "DEBUG"
+          "PORT"                               -> "9000",
+          "METRICS_HOST"                       -> "0.0.0.0",
+          "METRICS_PORT"                       -> "9001",
+          "SHUTDOWN_DRAIN_SECONDS"             -> "0",
+          "INTROSPECTION_CACHE_SECONDS"        -> "0",
+          "MAX_CONCURRENT_REQUESTS"            -> "5",
+          "MAX_CONCURRENT_REQUESTS_PER_CLIENT" -> "3",
+          "MAX_UNSENT_BYTES"                   -> "6",
+          "CLIENT_PRIVATE_KEY"                 -> serverRSAKey.toJSONString,
+          "CLIENT_ASSERTION_AUDIENCE"          -> "https://as.example/introspect",
+          "DPOP_NONCE_PREVIOUS_KEY"            -> nonceKey,
+          "NETTY_THREADS"                      -> "2",
+          "PROOF_CLEANUP_BATCHES"              -> "12",
+          "LOG_LEVEL"                          -> "DEBUG"
         )
       ).map(serverConfig =>
         assertTrue(
           serverConfig.port == 9000,
-          serverConfig.metrics.host == "127.0.0.1",
+          serverConfig.metrics.host == "0.0.0.0",
           serverConfig.metrics.port == 9001,
           serverConfig.drainTime.toSeconds == 0L,
           serverConfig.introspection.cacheTime.toSeconds == 0L,
@@ -92,6 +105,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
             AudienceMember("https://as.example/introspect")
           ),
           serverConfig.requestLimit == 5,
+          serverConfig.perClientRequestLimit.exists(_ == 3),
           serverConfig.unsentLimit == 6,
           serverConfig.dpopNonce.previousKey.isDefined,
           serverConfig.nettyThreads.contains(2),
@@ -129,19 +143,20 @@ object ServerConfigSpec extends ZIOSpecDefault {
         "METRICS_HOST"            -> "a b",
         "METRICS_PORT"            -> "99999",
         // The default of PORT
-        "METRICS_PORT"                -> "8080",
-        "MAX_CONCURRENT_REQUESTS"     -> "-1",
-        "MAX_UNSENT_BYTES"            -> "64MB",
-        "SHUTDOWN_DRAIN_SECONDS"      -> "5s",
-        "INTROSPECTION_CACHE_SECONDS" -> "3600",
-        "CLIENT_ASSERTION_AUDIENCE"   -> "",
-        "NETTY_THREADS"               -> "0",
-        "NETTY_THREADS"               -> "257",
-        "PROOF_CLEANUP_BATCHES"       -> "0",
-        "PROOF_CLEANUP_BATCHES"       -> "10001",
-        "LOG_LEVEL"                   -> "verbose",
-        "PROOF_STORE"                 -> "Memory",
-        "ENVIRONMENT"                 -> "dev"
+        "METRICS_PORT"                       -> "8080",
+        "MAX_CONCURRENT_REQUESTS"            -> "-1",
+        "MAX_CONCURRENT_REQUESTS_PER_CLIENT" -> "0",
+        "MAX_UNSENT_BYTES"                   -> "64MB",
+        "SHUTDOWN_DRAIN_SECONDS"             -> "5s",
+        "INTROSPECTION_CACHE_SECONDS"        -> "3600",
+        "CLIENT_ASSERTION_AUDIENCE"          -> "",
+        "NETTY_THREADS"                      -> "0",
+        "NETTY_THREADS"                      -> "257",
+        "PROOF_CLEANUP_BATCHES"              -> "0",
+        "PROOF_CLEANUP_BATCHES"              -> "10001",
+        "LOG_LEVEL"                          -> "verbose",
+        "PROOF_STORE"                        -> "Memory",
+        "ENVIRONMENT"                        -> "dev"
       )
       ZIO
         .foreach(wrong)((name, value) =>
@@ -162,16 +177,24 @@ object ServerConfigSpec extends ZIOSpecDefault {
         )
       )
     },
-    test("keeps the used proofs in memory only in development") {
+    test("keeps the used proofs in memory and unencrypted database TLS only in development") {
       for {
-        refused <- problems(valid + ("PROOF_STORE" -> "memory"))
-        allowed <- load(
-                     valid.filterNot((name, _) => name.startsWith("DATABASE")) ++
-                       Map("PROOF_STORE" -> "memory", "ENVIRONMENT" -> "development")
-                   )
+        refusedMemory <- problems(valid + ("PROOF_STORE" -> "memory"))
+        refusedTls    <- problems(valid + ("DATABASE_TLS" -> "disabled"))
+        allowedTls    <-
+          load(valid ++ Map("DATABASE_TLS" -> "disabled", "ENVIRONMENT" -> "development"))
+        allowedMemory <- load(
+                           valid.filterNot((name, _) => name.startsWith("DATABASE")) ++
+                             Map("PROOF_STORE" -> "memory", "ENVIRONMENT" -> "development")
+                         )
       } yield assertTrue(
-        refused.map((name, _) => name) == List("PROOF_STORE"),
-        allowed.proofStore == ProofStoreConfig.Memory
+        refusedMemory.map((name, _) => name) == List("PROOF_STORE"),
+        refusedTls.map((name, _) => name) == List("DATABASE_TLS"),
+        allowedMemory.proofStore == ProofStoreConfig.Memory,
+        allowedTls.proofStore match {
+          case ProofStoreConfig.Postgres(db) => db.tls == DatabaseTls.Disabled
+          case _                             => false
+        }
       )
     },
     test("does not print secrets") {

@@ -60,8 +60,9 @@ object ApiError {
     */
   enum BusyReason(val label: String) derives CanEqual {
 
-    case Concurrency extends BusyReason("concurrency")
-    case UnsentBytes extends BusyReason("unsent_bytes")
+    case Concurrency       extends BusyReason("concurrency")
+    case ClientConcurrency extends BusyReason("client_concurrency")
+    case UnsentBytes       extends BusyReason("unsent_bytes")
 
   }
 

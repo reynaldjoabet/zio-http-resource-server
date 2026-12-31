@@ -10,7 +10,7 @@ import resourceserver.model.jose.Subject
 import resourceserver.model.token.AccessTokenClaims
 import resourceserver.repository.keys.SigningKeyRepository
 import resourceserver.testkit.TestCredentials.*
-import com.nimbusds.jose.jwk.{ECKey, JWK, KeyUse}
+import com.nimbusds.jose.jwk.{ECKey, JWK, KeyOperation, KeyUse}
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jose.Algorithm
 
@@ -130,9 +130,10 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
           )
         )
     },
-    test("refuses a key that is for encryption, or for another algorithm") {
+    test("refuses a key that is for encryption, wrong key_ops, or another algorithm") {
       val keys = List(
         ECKey.Builder(serverKey).keyUse(KeyUse.ENCRYPTION).build,
+        ECKey.Builder(serverKey).keyOperations(java.util.Set.of(KeyOperation.ENCRYPT)).build,
         ECKey.Builder(serverKey).algorithm(Algorithm("ECDH-ES")).build
       )
       ZIO
@@ -177,6 +178,9 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
     ),
     refuses("a token before its nbf", AccessTokenError.NotYetValid)(
       token(claims = _.updated("nbf", seconds(11)))
+    ),
+    refuses("a token with auth_time in the future", AccessTokenError.NotYetValid)(
+      token(claims = _.updated("auth_time", seconds(11)))
     ),
     test("refuses a token without one of the required claims, and names it") {
       ZIO

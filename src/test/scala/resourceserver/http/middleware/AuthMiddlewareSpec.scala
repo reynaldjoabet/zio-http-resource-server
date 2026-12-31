@@ -7,6 +7,7 @@ import zio.test.*
 import resourceserver.http.error.RefusalLog
 import resourceserver.http.ApiRoutes
 import resourceserver.model.{
+  AccessRequirement,
   HttpsUrl,
   JsonReader,
   PublicUrl,
@@ -169,6 +170,59 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
       } yield assertTrue(
         missingTokenEntries.size == 100,
         otherFailures.map(_.message) == List("Request refused", "Request not decided")
+      )
+    },
+    test("per-client concurrency limiter rejects excess requests from one client without blocking another") {
+      for {
+        refusalLog <- RefusalLog.make
+        limiter    <- resourceserver.infra.CommonKeyedLimiter.make[resourceserver.model.ClientId](1)
+        started    <- Promise.make[Nothing, Unit]
+        finish     <- Promise.make[Nothing, Unit]
+        verifier    = new RequestVerifier {
+                     def verify(
+                         authorizationHeaders: List[String],
+                         proofHeaders: List[String],
+                         receivedRequest: resourceserver.model.dpop.ReceivedRequest,
+                         required: AccessRequirement
+                     ): IO[RefusedRequest, VerifiedRequest] = {
+                       val cid = authorizationHeaders.headOption.getOrElse("client-1")
+                       ZIO.succeed(
+                         VerifiedRequest(
+                           claims.copy(clientId = resourceserver.model.ClientId.assume(cid)),
+                           None
+                         )
+                       )
+                     }
+                   }
+        routes = AuthMiddleware(
+                   verifier,
+                   PublicUrl("https://api.example"),
+                   HttpsUrl("https://api.example/.well-known/oauth-protected-resource"),
+                   refusalLog,
+                   perClientLimiter = Some(limiter)
+                 ).protect(OAuthScope(ScopeToken("accounts:read")))(
+                   Routes(
+                     Method.GET / "work" -> handler { (req: Request) =>
+                       if (req.headers.get("Authorization").contains("client-a"))
+                         started.succeed(()) *> finish.await.as(Response.ok)
+                       else ZIO.succeed(Response.ok)
+                     }
+                   )
+                 ).routes
+        send = (client: String) =>
+                 ZIO.scoped(
+                   routes.runZIO(Request.get(URL.root / "work").addHeader("Authorization", client))
+                 )
+        first   <- send("client-a").fork
+        _       <- started.await
+        blocked <- send("client-a")
+        other   <- send("client-b")
+        _       <- finish.succeed(())
+        done    <- first.join
+      } yield assertTrue(
+        blocked.status.code == 503,
+        other.status.code == 200,
+        done.status.code == 200
       )
     }
   ) @@ TestAspect.sequential @@ TestAspect.silentLogging @@
