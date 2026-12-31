@@ -37,7 +37,7 @@ Recompile clients and update imports, named arguments and pattern matches. In pa
   and restrict ingress to the monitoring workload.
 - Production startup rejects `DATABASE_TLS=disabled`. Configure verified PostgreSQL TLS.
   Programmatic database calls require a timeout of at least one millisecond.
-- Local builds use `0.1.0-SNAPSHOT` and the `localhost` registry. Set `RELEASE_VERSION` and
+- Local builds use `0.1.0` and the `localhost` registry. Set `RELEASE_VERSION` and
   `DOCKER_REGISTRY` explicitly for releases.
 
 ### Authentication and availability

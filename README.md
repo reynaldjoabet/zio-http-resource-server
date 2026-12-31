@@ -38,7 +38,7 @@ sbt --client publishLocal
 An application on the same computer then needs this in its `build.sbt`, and Scala 3.9 or newer:
 
 ```scala
-libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0-SNAPSHOT" % "compile->compile;test->test"
+libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0" % "compile->compile;test->test"
 ```
 
 - It brings the libraries that it needs. The native crypto library is marked optional in the POM because its jar is
@@ -408,7 +408,7 @@ sbt --client Docker/publishLocal   # for the processor of this computer
 sbt --client Docker/publish        # for amd64 and arm64, and sends it to the registry
 ```
 
-Local builds default to `0.1.0-SNAPSHOT` and the `localhost` registry. For a release, export
+Local builds default to `0.1.0` and the `localhost` registry. For a release, export
 `RELEASE_VERSION` and `DOCKER_REGISTRY` before starting sbt, log in with `docker login`, and look for known
 vulnerabilities before publishing. No workflow does that. The scan fails when a serious one has a fix:
 
