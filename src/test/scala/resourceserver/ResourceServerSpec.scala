@@ -231,7 +231,14 @@ object ResourceServerSpec extends ZIOSpecDefault {
         flood  <- ZIO
                    .foreachPar(tokens.zip(proofs))((t, p) => testResourceServer.get(t, p))
                    .fork
-        _       <- ZIO.sleep(150.millis)
+        _ <- ZIO
+               .succeed(testResourceServer.authorizationServer.waitingWhileHanging)
+               .repeat(Schedule.recurUntil[Int](_ >= 3).addDelay(_ => 10.millis))
+               .timeoutFail(
+                 IllegalStateException("Hanging requests did not reach authorization server")
+               )(
+                 5.seconds
+               )
         other   <- TestHttpClient.send(testResourceServer.port, "/me")
         health  <- TestHttpClient.send(testResourceServer.port, "/health/live")
         _       <- ZIO.succeed(testResourceServer.authorizationServer.setHanging(false))

@@ -214,24 +214,21 @@ object ResourceServer {
     ZLayer.fromFunction(HttpClient(_: Client, HttpCallTimeout, MaxResponseBytes))
 
   private val signingKeyClient: URLayer[HttpClient & SigningKeyConfig, SigningKeyClient] =
-    ZLayer {
-      for {
-        httpClient       <- ZIO.service[HttpClient]
-        signingKeyConfig <- ZIO.service[SigningKeyConfig]
-      } yield SigningKeyClient(httpClient, signingKeyConfig.uri)
-    }
+    ZLayer.fromFunction((client: HttpClient, config: SigningKeyConfig) =>
+      SigningKeyClient(client, config.uri)
+    )
 
   private val introspectionClient: URLayer[
     HttpClient & IntrospectionConfig & ClientAssertionService,
     IntrospectionClient
   ] =
-    ZLayer {
-      for {
-        httpClient          <- ZIO.service[HttpClient]
-        introspectionConfig <- ZIO.service[IntrospectionConfig]
-        assertionService    <- ZIO.service[ClientAssertionService]
-      } yield IntrospectionClient(httpClient, introspectionConfig.uri, assertionService.create)
-    }
+    ZLayer.fromFunction(
+      (
+          client: HttpClient,
+          config: IntrospectionConfig,
+          assertionService: ClientAssertionService
+      ) => IntrospectionClient(client, config.uri, assertionService.create)
+    )
 
   private def proofStoreLayer(
       proofStoreConfig: ProofStoreConfig,

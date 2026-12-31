@@ -175,7 +175,7 @@ final class AuthMiddleware(
   private def status(exit: Exit[Response, Response]): String = exit match {
     case Exit.Success(response) => response.status.code.toString
     case Exit.Failure(cause)    =>
-      cause.failureOption.fold(if (cause.isInterrupted) "cancelled" else "failed")(
+      cause.failureOption.fold(if (cause.isInterruptedOnly) "cancelled" else "failed")(
         _.status.code.toString
       )
   }

@@ -13,7 +13,7 @@ object Dependencies {
     val nimbus         = "10.11.1"
     val postgresql     = "42.7.15"
     val testcontainers = "2.0.5"
-    val zio            = "2.1.28"
+    val zio            = "2.2.0"
     val zioHttp        = "3.12.1"
     val zioJson        = "1.1.3"
     val zioLogging     = "2.5.5"

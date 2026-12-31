@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Dependencies and concurrency
+
+- Upgraded ZIO to 2.2.0 (staying on Scala 3.9.0 LTS).
+- HTTP requests, introspection and signing key lookups use nonblocking `Semaphore.tryWithPermit`
+  permits. Excess requests still receive 503 immediately.
+- Switched request logging and metrics exit classification to `Cause#isInterruptedOnly` so defects
+  coinciding with cancellation are not misreported as cancelled, and moved HTTP 431 header-size
+  rejections ahead of request timeout/disconnect handling.
+
 ### Breaking Scala API changes
 
 Recompile clients and update imports, named arguments and pattern matches. In particular,

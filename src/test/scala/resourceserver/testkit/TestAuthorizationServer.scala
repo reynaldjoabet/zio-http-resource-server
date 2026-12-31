@@ -22,15 +22,26 @@ final class TestAuthorizationServer private (
     revoked: AtomicReference[Set[String]],
     down: AtomicReference[Boolean],
     hanging: AtomicReference[Boolean],
+    hangingLock: AnyRef,
+    hangingCount: AtomicInteger,
     asked: AtomicInteger
 ) {
 
-  def jwksUri: HttpsUrl                    = HttpsUrl.assume(server.url("/jwks"))
-  def introspectionUri: HttpsUrl           = HttpsUrl.assume(server.url("/introspect"))
-  def trust: ClientSSLConfig               = server.trust
-  def revoke(token: String): Unit          = { val _ = revoked.updateAndGet(_ + token) }
-  def setDown(isDown: Boolean): Unit       = down.set(isDown)
-  def setHanging(isHanging: Boolean): Unit = hanging.set(isHanging)
+  def jwksUri: HttpsUrl              = HttpsUrl.assume(server.url("/jwks"))
+  def introspectionUri: HttpsUrl     = HttpsUrl.assume(server.url("/introspect"))
+  def trust: ClientSSLConfig         = server.trust
+  def revoke(token: String): Unit    = { val _ = revoked.updateAndGet(_ + token) }
+  def setDown(isDown: Boolean): Unit = down.set(isDown)
+
+  def setHanging(isHanging: Boolean): Unit = hangingLock.synchronized {
+    hanging.set(isHanging)
+    if (!isHanging) hangingLock.notifyAll()
+  }
+
+  /**
+    * How many requests are currently suspended inside the simulated hang.
+    */
+  def waitingWhileHanging: Int = hangingCount.get
 
   /**
     * How often it was asked about a token.
@@ -53,10 +64,12 @@ object TestAuthorizationServer {
 
   def start(keys: JWKSet, clientKey: JWK): RIO[Scope, TestAuthorizationServer] =
     ZIO.suspendSucceed {
-      val revoked = AtomicReference(Set.empty[String])
-      val down    = AtomicReference(false)
-      val hanging = AtomicReference(false)
-      val asked   = AtomicInteger()
+      val revoked      = AtomicReference(Set.empty[String])
+      val down         = AtomicReference(false)
+      val hanging      = AtomicReference(false)
+      val hangingLock  = new AnyRef
+      val hangingCount = AtomicInteger()
+      val asked        = AtomicInteger()
 
       def introspect(form: String): Answer = {
         val formFields         = parameters(form)
@@ -86,12 +99,24 @@ object TestAuthorizationServer {
       TestHttpsServer
         .start() { request =>
           if (hanging.get) {
-            try Thread.sleep(10_000L)
-            catch { case _: InterruptedException => () }
+            val _ = hangingCount.incrementAndGet()
+            try {
+              val deadline = System.nanoTime() + 10_000_000_000L
+              hangingLock.synchronized {
+                while (hanging.get) {
+                  val remainingMillis = (deadline - System.nanoTime()) / 1_000_000L
+                  if (remainingMillis <= 0L) hanging.set(false)
+                  else hangingLock.wait(remainingMillis)
+                }
+              }
+            } catch { case _: InterruptedException => () }
+            finally { val _ = hangingCount.decrementAndGet() }
             None
           } else Some(if (down.get) Answer(503, "") else answer(request))
         }
-        .map(new TestAuthorizationServer(_, revoked, down, hanging, asked))
+        .map(
+          new TestAuthorizationServer(_, revoked, down, hanging, hangingLock, hangingCount, asked)
+        )
     }
 
 }

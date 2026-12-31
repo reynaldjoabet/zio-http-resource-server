@@ -91,7 +91,9 @@ object RequestMetricsMiddleware {
   private def status(exit: Exit[Response, Response]): String = exit match {
     case Exit.Success(response) => statusCode(response.status.code)
     case Exit.Failure(cause)    =>
-      cause.failureOption.fold("cancelled")(response => statusCode(response.status.code))
+      cause.failureOption.fold(if (cause.isInterruptedOnly) "cancelled" else "500")(response =>
+        statusCode(response.status.code)
+      )
   }
 
   private def statusCode(code: Int): String = code match {

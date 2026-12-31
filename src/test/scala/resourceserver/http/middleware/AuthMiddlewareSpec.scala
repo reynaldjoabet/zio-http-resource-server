@@ -227,7 +227,6 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         done.status.code == 200
       )
     }
-  ) @@ TestAspect.sequential @@ TestAspect.silentLogging @@
-    TestAspect.withLiveClock @@ TestAspect.timeout(30.seconds)
+  ) @@ TestAspect.sequential @@ TestAspect.silentLogging @@ TestAspect.timeout(30.seconds)
 
 }

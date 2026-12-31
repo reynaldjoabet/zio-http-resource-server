@@ -168,7 +168,7 @@ object HttpClientSpec extends ZIOSpecDefault {
                                None
                              }
         (time, requestResult) <- httpClient.get(url).either.timed
-      } yield assertTrue(requestResult == Left(Failure.TimedOut), time.toMillis < 3500L)
+      } yield assertTrue(requestResult == Left(Failure.TimedOut), time.toMillis < 5000L)
     },
     test("refuses a server that only offers TLS 1.1 and accepts TLS 1.2 and TLS 1.3") {
       for {

@@ -252,16 +252,20 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
     },
     test("limits how many callers can wait for the authorization server") {
       for {
-        started <- Promise.make[Nothing, Unit]
-        finish  <- Promise.make[Nothing, Unit]
-        service <- IntrospectionService.scoped(
-                     _ => started.succeed(()) *> finish.await.as(active),
+        startedCount <- Ref.make(0)
+        bothStarted  <- Promise.make[Nothing, Unit]
+        finish       <- Promise.make[Nothing, Unit]
+        service      <- IntrospectionService.scoped(
+                     _ =>
+                       startedCount
+                         .updateAndGet(_ + 1)
+                         .flatMap(n => bothStarted.succeed(()).when(n == 2)) *>
+                         finish.await.as(active),
                      config.copy(maxConcurrentWaiters = 2)
                    )
         first  <- service.introspect(accessToken("w-1")).fork
-        _      <- started.await
         second <- service.introspect(accessToken("w-2")).fork
-        _      <- TestClock.adjust(Duration.Zero)
+        _      <- bothStarted.await
         third  <- service.introspect(accessToken("w-3")).either
         _      <- finish.succeed(())
         _      <- first.join *> second.join

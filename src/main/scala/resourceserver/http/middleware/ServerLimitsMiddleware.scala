@@ -41,20 +41,20 @@ object ServerLimitsMiddleware {
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            (if (headersTooLarge(request))
-               refuse(ApiError.HeadersTooLarge)
-             else handler(request))
-              // Return on timeout while the handler holds its permit through cleanup.
-              .disconnect
-              .timeoutTo(refuse(ApiError.TimedOut))(ZIO.succeed(_))(timeout)
-              .flatten
-              .catchAllCause(cause =>
-                cause.failureOrCause match {
-                  case Left(response) => ZIO.succeed(response)
-                  case Right(defect)  =>
-                    ZIO.logErrorCause("Request failed", defect) *> refuse(ApiError.Internal)
-                }
-              )
+            if (headersTooLarge(request)) refuse(ApiError.HeadersTooLarge)
+            else
+              handler(request)
+                // Return on timeout while the handler holds its permit through cleanup.
+                .disconnect
+                .timeout(timeout)
+                .someOrElseZIO(refuse(ApiError.TimedOut))
+                .catchAllCause(cause =>
+                  cause.failureOrCause match {
+                    case Left(response) => ZIO.succeed(response)
+                    case Right(defect)  =>
+                      ZIO.logErrorCause("Request failed", defect) *> refuse(ApiError.Internal)
+                  }
+                )
           )
         )
       )

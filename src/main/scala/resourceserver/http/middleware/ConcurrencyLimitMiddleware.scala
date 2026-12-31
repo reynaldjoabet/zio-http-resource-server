@@ -13,10 +13,7 @@ import resourceserver.model.ConcurrentRequestLimit
   *
   * The server reads the whole body before a request gets here, so slow clients take no places.
   */
-final class ConcurrencyLimitMiddleware private (
-    activeRequests: Ref[Int],
-    limit: ConcurrentRequestLimit
-) {
+final class ConcurrencyLimitMiddleware private (permits: Semaphore) {
 
   val limitConcurrency: Middleware[Any] = new Middleware[Any] {
     def apply[Env1 <: Any, Err](routes: Routes[Env1, Err]): Routes[Env1, Err] =
@@ -29,17 +26,12 @@ final class ConcurrencyLimitMiddleware private (
     * The place is given back when the work ends in any way.
     */
   private def withPermit[R](work: ZIO[R, Response, Response]): ZIO[R, Response, Response] =
-    ZIO.acquireReleaseWith(tryAcquire)(acquired => activeRequests.update(_ - 1).when(acquired)) {
-      acquired =>
-        if (acquired) work
-        else {
-          val busy = ApiError.Overloaded(ApiError.OverloadReason.Concurrency)
-          ApiErrorMetrics.count(busy).as(busy.response)
-        }
+    permits.tryWithPermit(work).flatMap {
+      case Some(response) => ZIO.succeed(response)
+      case None           =>
+        val busy = ApiError.Overloaded(ApiError.OverloadReason.Concurrency)
+        ApiErrorMetrics.count(busy).as(busy.response)
     }
-
-  private val tryAcquire: UIO[Boolean] =
-    activeRequests.modify(count => if (count < limit) (true, count + 1) else (false, count))
 
 }
 
@@ -52,6 +44,6 @@ object ConcurrencyLimitMiddleware {
 
   def make(concurrentRequestLimit: ConcurrentRequestLimit): UIO[ConcurrencyLimitMiddleware] =
     maxConcurrentRequests.set(concurrentRequestLimit.toDouble) *>
-      Ref.make(0).map(ConcurrencyLimitMiddleware(_, concurrentRequestLimit))
+      Semaphore.make(concurrentRequestLimit.toLong).map(ConcurrencyLimitMiddleware(_))
 
 }
