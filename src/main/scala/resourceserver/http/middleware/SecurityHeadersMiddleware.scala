@@ -1,6 +1,6 @@
 package resourceserver.http.middleware
 
-import zio.http.{Handler, Request, Response}
+import zio.http.Response
 
 import resourceserver.http.ApiRoutes
 
@@ -12,15 +12,7 @@ import resourceserver.http.ApiRoutes
 object SecurityHeadersMiddleware {
 
   def withSecurityHeaders(routes: ApiRoutes): ApiRoutes =
-    routes.transform(
-      _.transform(handler =>
-        Handler.scoped(
-          Handler.fromFunctionZIO[Request](request =>
-            handler(request).mapBoth(addHeaders, addHeaders)
-          )
-        )
-      )
-    )
+    routes.transform(_.transform(_.mapError(addHeaders).map(addHeaders)))
 
   private def addHeaders(response: Response): Response =
     response

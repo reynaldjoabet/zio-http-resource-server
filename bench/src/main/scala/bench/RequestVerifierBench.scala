@@ -11,6 +11,7 @@ import org.openjdk.jmh.annotations.{Scope as BenchScope, *}
 import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.{AccessRequirement, PositiveDuration, Scope as OAuthScope, ScopeToken}
 import resourceserver.model.dpop.DpopNonce
+import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.jose.JwkThumbprint
 import resourceserver.model.token.AccessToken
 import resourceserver.repository.dpop.UsedProofRepository
@@ -64,7 +65,11 @@ class RequestVerifierBench {
       TestCredentials.nonceService,
       alwaysFirst
     )
-    requestVerifier = RequestVerifier(tokenVerifier, proofVerifier, _ => ZIO.unit)
+    requestVerifier = RequestVerifier(
+      tokenVerifier,
+      proofVerifier,
+      _ => ZIO.succeed(IntrospectionResponse(active = true))
+    )
   }
 
   private def run[E, A](effect: IO[E, A]): A =

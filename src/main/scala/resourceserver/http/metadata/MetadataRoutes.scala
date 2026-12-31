@@ -18,11 +18,9 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
   /**
     * The well-known part goes between the host and the path of the API (RFC 9728 section 3.1).
     */
-  private val metadataPath: String =
-    s"/.well-known/oauth-protected-resource${Option(URI(publicUrl).getRawPath).getOrElse("")}"
+  private val metadataPath: String = MetadataRoutes.metadataPath(publicUrl)
 
-  // An https URL with other characters of the same kind in its path
-  val metadataUrl: HttpsUrl = HttpsUrl.assume(URI(publicUrl).resolve(metadataPath).toString)
+  val metadataUrl: HttpsUrl = MetadataRoutes.metadataUrl(publicUrl)
 
   private val document: String = ProtectedResourceMetadata(
     // The rule of PublicUrl is stricter
@@ -45,5 +43,16 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
       )
     )
   )
+
+}
+
+object MetadataRoutes {
+
+  private[metadata] def metadataPath(publicUrl: PublicUrl): String =
+    s"/.well-known/oauth-protected-resource${Option(URI(publicUrl).getRawPath).getOrElse("")}"
+
+  // An https URL with other characters of the same kind in its path
+  def metadataUrl(publicUrl: PublicUrl): HttpsUrl =
+    HttpsUrl.assume(URI(publicUrl).resolve(metadataPath(publicUrl)).toString)
 
 }

@@ -2,7 +2,7 @@ package resourceserver.service.dpop
 
 import java.nio.charset.StandardCharsets.US_ASCII
 import java.nio.ByteBuffer
-import java.security.{GeneralSecurityException, SecureRandom}
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Base64
 
@@ -10,8 +10,7 @@ import zio.{Clock, UIO, URLayer, ZIO, ZLayer}
 
 import resourceserver.config.dpop.DpopNonceConfig
 import resourceserver.model.dpop.{DpopNonce, DpopNonceKey}
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.Cipher
+import javax.crypto.Mac
 
 /**
   * The nonces that a client has to put in its proofs (RFC 9449 sections 8 and 9). Without them, a
@@ -55,8 +54,8 @@ object DpopNonceService {
     ZLayer.fromFunction(DpopNonceService(_))
 
   /**
-    * Needs no store: a nonce is the time at which it was made, encrypted with AES-GCM, so every
-    * server with the key can check it.
+    * Needs no store: a nonce is the time at which it was made, authenticated with HMAC-SHA256, so
+    * every server with the key can check it without an IV collision limit or randomness contention.
     */
   private final class LiveDpopNonceService(config: DpopNonceConfig) extends DpopNonceService {
 
@@ -79,7 +78,7 @@ object DpopNonceService {
       */
     private def age(nonce: DpopNonce, now: Instant): Option[Long] =
       decode(nonce)
-        .flatMap(bytes => keys.iterator.flatMap(decrypt(_, bytes)).nextOption())
+        .flatMap(bytes => keys.iterator.flatMap(verify(_, bytes)).nextOption())
         .map(now.toEpochMilli - _)
         .filter(nonceAgeMillis =>
           nonceAgeMillis <= lifetime(config) && -nonceAgeMillis <= config.clockSkew.toMillis
@@ -87,33 +86,31 @@ object DpopNonceService {
 
   }
 
-  private val random = SecureRandom()
+  private val Algorithm  = "HmacSHA256"
+  private val TimeBytes  = java.lang.Long.BYTES
+  private val TagBytes   = 32
+  private val NonceBytes = TimeBytes + TagBytes
+
+  /**
+    * Part of every MAC, so that nothing else that was made with the same key is a nonce.
+    */
+  private val DomainSeparator = "dpop-nonce-v2".getBytes(US_ASCII)
+
+  private val threadLocalMac: ThreadLocal[Mac] =
+    ThreadLocal.withInitial(() => Mac.getInstance(Algorithm))
 
   /**
     * A nonce that was made at this time. Outside of this file only for tests.
     */
   private[resourceserver] def createAt(key: DpopNonceKey, now: Instant): DpopNonce = {
-    val iv = new Array[Byte](IvBytes)
-    random.nextBytes(iv)
-    val cipher = Cipher.getInstance(Transformation)
-    cipher.init(Cipher.ENCRYPT_MODE, key.secret, GCMParameterSpec(TagBits, iv))
-    cipher.updateAAD(AssociatedData)
-    val issuedAtBytes = ByteBuffer.allocate(java.lang.Long.BYTES).putLong(now.toEpochMilli).array
+    val issuedAtBytes = ByteBuffer.allocate(TimeBytes).putLong(now.toEpochMilli).array
+    val tag           = computeTag(key, issuedAtBytes)
+    val combined      = new Array[Byte](NonceBytes)
+    System.arraycopy(issuedAtBytes, 0, combined, 0, TimeBytes)
+    System.arraycopy(tag, 0, combined, TimeBytes, TagBytes)
     // base64url fits the rule of the type
-    DpopNonce.assume(
-      Base64.getUrlEncoder.withoutPadding.encodeToString(iv ++ cipher.doFinal(issuedAtBytes))
-    )
+    DpopNonce.assume(Base64.getUrlEncoder.withoutPadding.encodeToString(combined))
   }
-
-  private val Transformation = "AES/GCM/NoPadding"
-  private val TagBits        = 128
-  private val IvBytes        = 12
-  private val NonceBytes     = IvBytes + java.lang.Long.BYTES + TagBits / 8
-
-  /**
-    * Part of every encryption, so that nothing else that was made with the same key is a nonce.
-    */
-  private val AssociatedData = "dpop-nonce-v1".getBytes(US_ASCII)
 
   private def lifetime(dpopNonceConfig: DpopNonceConfig): Long = dpopNonceConfig.lifetime.toMillis
 
@@ -126,12 +123,25 @@ object DpopNonceService {
   /**
     * The time in it. None if it was made with another key or changed.
     */
-  private def decrypt(key: DpopNonceKey, bytes: Array[Byte]): Option[Long] =
-    try {
-      val cipher = Cipher.getInstance(Transformation)
-      cipher.init(Cipher.DECRYPT_MODE, key.secret, GCMParameterSpec(TagBits, bytes, 0, IvBytes))
-      cipher.updateAAD(AssociatedData)
-      Some(ByteBuffer.wrap(cipher.doFinal(bytes, IvBytes, bytes.length - IvBytes)).getLong)
-    } catch { case _: GeneralSecurityException => None }
+  private def verify(key: DpopNonceKey, bytes: Array[Byte]): Option[Long] = {
+    val expected = computeTag(key, bytes, 0, TimeBytes)
+    val actual   = java.util.Arrays.copyOfRange(bytes, TimeBytes, NonceBytes)
+    if (MessageDigest.isEqual(expected, actual))
+      Some(ByteBuffer.wrap(bytes, 0, TimeBytes).getLong)
+    else None
+  }
+
+  private def computeTag(
+      key: DpopNonceKey,
+      timeBytes: Array[Byte],
+      offset: Int = 0,
+      length: Int = TimeBytes
+  ): Array[Byte] = {
+    val mac = threadLocalMac.get
+    mac.init(key.secret)
+    mac.update(DomainSeparator)
+    mac.update(timeBytes, offset, length)
+    mac.doFinal
+  }
 
 }

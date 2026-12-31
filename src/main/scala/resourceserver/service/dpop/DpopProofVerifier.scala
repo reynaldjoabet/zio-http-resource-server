@@ -1,12 +1,16 @@
 package resourceserver.service.dpop
 
 import java.net.{URI, URISyntaxException}
+import java.nio.charset.StandardCharsets.US_ASCII
+import java.security.{GeneralSecurityException, KeyFactory, PublicKey, Signature}
+import java.security.spec.{MGF1ParameterSpec, PSSParameterSpec, X509EncodedKeySpec}
 import java.time.Instant
-import java.util.Locale
+import java.util.{Base64, Locale}
 
-import zio.{Clock, IO, URLayer, ZIO, ZLayer}
+import zio.*
 
 import resourceserver.config.dpop.DpopProofConfig
+import resourceserver.infra.BoundedCache
 import resourceserver.model.dpop.{
   DpopNonce,
   DpopProof,
@@ -16,10 +20,19 @@ import resourceserver.model.dpop.{
   ReceivedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
-import resourceserver.model.jose.{JwkThumbprint, JwtType, SignedJwt}
+import resourceserver.model.jose.{
+  JwkThumbprint,
+  JwsAlgorithm,
+  JwtType,
+  SignatureProvider,
+  SignedJwt
+}
 import resourceserver.model.token.AccessToken
+import resourceserver.model.JsonReader
 import resourceserver.repository.dpop.UsedProofRepository
-import com.nimbusds.jose.jwk.JWK
+import com.nimbusds.jose.crypto.impl.ECDSA
+import com.nimbusds.jose.jwk.{ECKey, JWK, OctetKeyPair, RSAKey}
+import com.nimbusds.jose.JOSEException
 
 /**
   * Checks a DPoP proof that came with an access token, as RFC 9449 section 4.3 says. It must have a
@@ -46,21 +59,96 @@ trait DpopProofVerifier {
 
 object DpopProofVerifier {
 
+  private val RememberedHeaders      = 10_000L
+  private val RememberTime: Duration = 5.minutes
+
+  private val Ed25519Prefix: Array[Byte] =
+    Array(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00).map(_.toByte)
+
+  private val Ps256Spec = PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1)
+
+  private val threadLocalEs256: ThreadLocal[Signature] =
+    ThreadLocal.withInitial(() =>
+      SignatureProvider.native.fold(Signature.getInstance("SHA256withECDSA"))(
+        Signature.getInstance("SHA256withECDSA", _)
+      )
+    )
+
+  /**
+    * A validated DPoP JWS header: its parsed algorithm, key thumbprint, and pre-built JCA
+    * [[PublicKey]]. Cached by exact base64url header text only after a valid signature check, so
+    * repeat requests from the same client skip JWK JSON parsing, curve validation, thumbprint
+    * hashing, and KeyFactory conversion while still verifying every proof's cryptographic
+    * signature.
+    */
+  private final class VerifiedHeader(
+      val algorithm: JwsAlgorithm,
+      val thumbprint: JwkThumbprint,
+      val publicKey: PublicKey
+  ) {
+
+    def verifySignature(signingInput: Array[Byte], sigB64: String): Boolean =
+      try {
+        val rawSig = Base64.getUrlDecoder.decode(sigB64)
+        algorithm match {
+          case alg if alg == JwsAlgorithm.ES256 =>
+            rawSig.length == 64 && {
+              val derSig = ECDSA.transcodeSignatureToDER(rawSig)
+              val sig    = threadLocalEs256.get
+              sig.initVerify(publicKey)
+              sig.update(signingInput)
+              sig.verify(derSig)
+            }
+          case alg if alg == JwsAlgorithm.PS256 =>
+            val sig = SignatureProvider.native.fold(Signature.getInstance("RSASSA-PSS"))(
+              Signature.getInstance("RSASSA-PSS", _)
+            )
+            sig.setParameter(Ps256Spec)
+            sig.initVerify(publicKey)
+            sig.update(signingInput)
+            sig.verify(rawSig)
+          case _ =>
+            val sig = Signature.getInstance("Ed25519")
+            sig.initVerify(publicKey)
+            sig.update(signingInput)
+            sig.verify(rawSig)
+        }
+      } catch {
+        case _: (JOSEException | GeneralSecurityException | IllegalArgumentException) => false
+      }
+
+  }
+
   def apply(
       dpopProofConfig: DpopProofConfig,
       nonceService: DpopNonceService,
       usedProofs: UsedProofRepository
-  ): DpopProofVerifier = LiveDpopProofVerifier(dpopProofConfig, nonceService, usedProofs)
+  ): DpopProofVerifier = {
+    val headerCache = Unsafe.unsafe(implicit unsafe =>
+      Runtime.default.unsafe
+        .run(BoundedCache.make[String, VerifiedHeader](RememberedHeaders, RememberTime))
+        .getOrThrowFiberFailure()
+    )
+    LiveDpopProofVerifier(dpopProofConfig, nonceService, usedProofs, headerCache)
+  }
 
   val layer: URLayer[
     DpopProofConfig & DpopNonceService & UsedProofRepository,
     DpopProofVerifier
-  ] = ZLayer.fromFunction(DpopProofVerifier(_, _, _))
+  ] = ZLayer {
+    for {
+      config       <- ZIO.service[DpopProofConfig]
+      nonceService <- ZIO.service[DpopNonceService]
+      usedProofs   <- ZIO.service[UsedProofRepository]
+      headerCache  <- BoundedCache.make[String, VerifiedHeader](RememberedHeaders, RememberTime)
+    } yield LiveDpopProofVerifier(config, nonceService, usedProofs, headerCache)
+  }
 
   private final class LiveDpopProofVerifier(
       config: DpopProofConfig,
       nonceService: DpopNonceService,
-      usedProofs: UsedProofRepository
+      usedProofs: UsedProofRepository,
+      headerCache: BoundedCache[String, VerifiedHeader]
   ) extends DpopProofVerifier {
 
     def verify(
@@ -95,25 +183,9 @@ object DpopProofVerifier {
         now: Instant
     ): Either[AuthError, DpopProofClaims] =
       for {
-        dpopProof <- singleProof(proofHeaders)
-        message   <- SignedJwt.read(dpopProof.value).toRight(invalid(DpopProofError.Malformed))
-        _         <- checkCondition(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
-        _         <- checkCondition(message.algorithm.isDefined, DpopProofError.AlgorithmNotAllowed)
-        key       <- message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
-        _         <- checkCondition(message.canBeSignedBy(key), DpopProofError.BadSignature)
-        // Before the signature, so that the server only calculates with a key that the token names
-        _ <- Either.cond(
-               thumbprint(key) == boundTo,
-               (),
-               AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
-             )
-        _               <- checkCondition(message.isSignedBy(key), DpopProofError.BadSignature)
-        dpopProofClaims <-
-          message
-            .claims[DpopProofClaims]
-            .left
-            .map(text => invalid(DpopProofError.InvalidClaims(text)))
-        _ <- checkCondition(
+        dpopProof       <- singleProof(proofHeaders)
+        dpopProofClaims <- verifySignatureAndDecodeClaims(dpopProof, boundTo)
+        _               <- checkCondition(
                dpopProofClaims.ath.contains(accessToken.digest),
                DpopProofError.OtherToken
              )
@@ -129,6 +201,100 @@ object DpopProofVerifier {
                DpopProofError.InTheFuture
              )
       } yield dpopProofClaims
+
+    private def verifySignatureAndDecodeClaims(
+        dpopProof: DpopProof,
+        boundTo: JwkThumbprint
+    ): Either[AuthError, DpopProofClaims] = {
+      val compact    = dpopProof.value
+      val dot1       = compact.indexOf('.')
+      val dot2       = compact.indexOf('.', dot1 + 1)
+      val headerB64  = compact.substring(0, dot1)
+      val payloadB64 = compact.substring(dot1 + 1, dot2)
+      val sigB64     = compact.substring(dot2 + 1)
+
+      headerCache.get(headerB64) match {
+        case Some(cachedHeader) =>
+          for {
+            // Before the signature, so that the server only calculates with a key that the token names
+            _ <- Either.cond(
+                   cachedHeader.thumbprint == boundTo,
+                   (),
+                   AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
+                 )
+            signingInput = compact.substring(0, dot2).getBytes(US_ASCII)
+            _           <- checkCondition(
+                   cachedHeader.verifySignature(signingInput, sigB64),
+                   DpopProofError.BadSignature
+                 )
+            payloadBytes <- decodeBase64Url(payloadB64)
+            claims       <- JsonReader
+                        .read[DpopProofClaims](payloadBytes)
+                        .left
+                        .map(text => invalid(DpopProofError.InvalidClaims(text)))
+          } yield claims
+
+        case None =>
+          for {
+            message <- SignedJwt.read(compact).toRight(invalid(DpopProofError.Malformed))
+            _       <- checkCondition(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
+            alg     <- message.algorithm.toRight(invalid(DpopProofError.AlgorithmNotAllowed))
+            key     <-
+              message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
+            _ <- checkCondition(message.canBeSignedBy(key), DpopProofError.BadSignature)
+            // Before the signature, so that the server only calculates with a key that the token names
+            keyThumbprint = thumbprint(key)
+            _            <- Either.cond(
+                   keyThumbprint == boundTo,
+                   (),
+                   AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
+                 )
+            verifiedHeader <- buildVerifiedHeader(alg, keyThumbprint, key)
+            signingInput    = compact.substring(0, dot2).getBytes(US_ASCII)
+            _              <- checkCondition(
+                   verifiedHeader.verifySignature(signingInput, sigB64),
+                   DpopProofError.BadSignature
+                 )
+            // Cache only after the signature succeeded, so unverified headers cannot fill the cache
+            _                = headerCache.put(headerB64, verifiedHeader)
+            dpopProofClaims <-
+              message
+                .claims[DpopProofClaims]
+                .left
+                .map(text => invalid(DpopProofError.InvalidClaims(text)))
+          } yield dpopProofClaims
+      }
+    }
+
+    private def decodeBase64Url(text: String): Either[AuthError, Array[Byte]] =
+      try Right(Base64.getUrlDecoder.decode(text))
+      catch { case _: IllegalArgumentException => Left(invalid(DpopProofError.Malformed)) }
+
+    private def buildVerifiedHeader(
+        algorithm: JwsAlgorithm,
+        keyThumbprint: JwkThumbprint,
+        key: JWK
+    ): Either[AuthError, VerifiedHeader] =
+      try {
+        val publicKeyOpt: Option[PublicKey] = key match {
+          case ec: ECKey          => Some(ec.toECPublicKey)
+          case rsa: RSAKey        => Some(rsa.toRSAPublicKey)
+          case pair: OctetKeyPair =>
+            val point = pair.getX.decode
+            Option.when(point.length == 32)(
+              KeyFactory
+                .getInstance("Ed25519")
+                .generatePublic(X509EncodedKeySpec(Ed25519Prefix ++ point))
+            )
+          case _ => None
+        }
+        publicKeyOpt
+          .map(VerifiedHeader(algorithm, keyThumbprint, _))
+          .toRight(invalid(DpopProofError.BadSignature))
+      } catch {
+        case _: (JOSEException | GeneralSecurityException) =>
+          Left(invalid(DpopProofError.BadSignature))
+      }
 
     private def singleProof(proofHeaders: List[String]): Either[AuthError, DpopProof] =
       proofHeaders match {
@@ -157,9 +323,12 @@ object DpopProofVerifier {
     private def isSameUri(
         sentHttpTargetUri: HttpTargetUri,
         expectedHttpTargetUri: HttpTargetUri
-    ): Boolean =
-      normalize(sentHttpTargetUri)
-        .exists(normalize(expectedHttpTargetUri).contains)
+    ): Boolean = {
+      val sent     = sentHttpTargetUri: String
+      val expected = expectedHttpTargetUri: String
+      (sent == expected && sent.indexOf('@') < 0) ||
+      normalize(sentHttpTargetUri).exists(normalize(expectedHttpTargetUri).contains)
+    }
 
   }
 

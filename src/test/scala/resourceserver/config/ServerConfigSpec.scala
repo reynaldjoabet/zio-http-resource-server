@@ -7,10 +7,13 @@ import zio.test.*
 
 import resourceserver.config.dpop.ProofStoreConfig
 import resourceserver.model.database.DatabaseTls
+import resourceserver.model.jose.AudienceMember
 import resourceserver.model.Environment
 import resourceserver.testkit.TestCredentials.{serverKey, serverRSAKey}
 
 object ServerConfigSpec extends ZIOSpecDefault {
+
+  private given CanEqual[LogLevel, LogLevel] = CanEqual.derived
 
   private val nonceKey = Base64.getEncoder.encodeToString(Array.tabulate(32)(n => (n * 7).toByte))
 
@@ -47,8 +50,10 @@ object ServerConfigSpec extends ZIOSpecDefault {
           serverConfig.metrics.port == 9464,
           serverConfig.drainTime.toSeconds == 5L,
           serverConfig.environment == Environment.Production,
+          serverConfig.logLevel == LogLevel.Info,
           serverConfig.accessToken.issuer == "https://as.example",
           serverConfig.introspection.cacheTime.toSeconds == 10L,
+          serverConfig.introspection.assertionAudience.isEmpty,
           serverConfig.proofStore match {
             case ProofStoreConfig.Postgres(databaseConfig) =>
               databaseConfig.tls == DatabaseTls.Verified && databaseConfig.password.stringValue == "correct, horse" &&
@@ -69,8 +74,10 @@ object ServerConfigSpec extends ZIOSpecDefault {
           "MAX_CONCURRENT_REQUESTS"     -> "5",
           "MAX_UNSENT_BYTES"            -> "6",
           "CLIENT_PRIVATE_KEY"          -> serverRSAKey.toJSONString,
+          "CLIENT_ASSERTION_AUDIENCE"   -> "https://as.example/introspect",
           "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
-          "DATABASE_TLS"                -> "disabled"
+          "DATABASE_TLS"                -> "disabled",
+          "LOG_LEVEL"                   -> "debug"
         )
       ).map(serverConfig =>
         assertTrue(
@@ -79,9 +86,13 @@ object ServerConfigSpec extends ZIOSpecDefault {
           serverConfig.metrics.port == 9001,
           serverConfig.drainTime.toSeconds == 0L,
           serverConfig.introspection.cacheTime.toSeconds == 0L,
+          serverConfig.introspection.assertionAudience.contains(
+            AudienceMember("https://as.example/introspect")
+          ),
           serverConfig.requestLimit == 5,
           serverConfig.unsentLimit == 6,
-          serverConfig.dpopNonce.previousKey.isDefined
+          serverConfig.dpopNonce.previousKey.isDefined,
+          serverConfig.logLevel == LogLevel.Debug
         )
       )
     },
@@ -119,6 +130,8 @@ object ServerConfigSpec extends ZIOSpecDefault {
         "MAX_UNSENT_BYTES"            -> "64MB",
         "SHUTDOWN_DRAIN_SECONDS"      -> "5s",
         "INTROSPECTION_CACHE_SECONDS" -> "3600",
+        "CLIENT_ASSERTION_AUDIENCE"   -> "",
+        "LOG_LEVEL"                   -> "verbose",
         "PROOF_STORE"                 -> "Memory",
         "ENVIRONMENT"                 -> "dev"
       )
@@ -168,6 +181,15 @@ object ServerConfigSpec extends ZIOSpecDefault {
         ShutdownLimit.from(Map.empty).toSeconds == 28L,
         ShutdownLimit.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "0")).toSeconds == 23L,
         ShutdownLimit.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "x")).toSeconds == 28L
+      )
+    },
+    test("reads LOG_LEVEL for bootstrap before configuration is loaded") {
+      assertTrue(
+        LogLevelSetting.from(Map.empty) == LogLevel.Info,
+        LogLevelSetting.from(Map("LOG_LEVEL" -> "DEBUG")) == LogLevel.Debug,
+        LogLevelSetting.from(Map("LOG_LEVEL" -> "warn")) == LogLevel.Warning,
+        LogLevelSetting.from(Map("LOG_LEVEL" -> "error")) == LogLevel.Error,
+        LogLevelSetting.from(Map("LOG_LEVEL" -> "unknown")) == LogLevel.Info
       )
     }
   )

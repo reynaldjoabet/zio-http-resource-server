@@ -14,9 +14,9 @@ enum ApiError derives CanEqual {
   case Refused(error: AuthError)
 
   /**
-    * As many requests as allowed are being worked on.
+    * A server capacity limit was reached.
     */
-  case Busy
+  case Busy(reason: ApiError.BusyReason)
   case TookTooLong
 
   /**
@@ -55,6 +55,16 @@ enum ApiError derives CanEqual {
 
 object ApiError {
 
+  /**
+    * Which limit caused a 503 Busy refusal. Kept out of client responses and used only in metrics.
+    */
+  enum BusyReason(val label: String) derives CanEqual {
+
+    case Concurrency extends BusyReason("concurrency")
+    case UnsentBytes extends BusyReason("unsent_bytes")
+
+  }
+
   extension (apiError: ApiError) {
 
     /**
@@ -69,7 +79,7 @@ object ApiError {
       case Refused(AuthError.InsufficientScope(_))              => Status.Forbidden
       case Refused(AuthError.InsufficientUserAuthentication(_)) => Status.Unauthorized
       case Refused(AuthError.Unavailable(_))                    => Status.ServiceUnavailable
-      case Busy                                                 => Status.ServiceUnavailable
+      case Busy(_)                                              => Status.ServiceUnavailable
       case TookTooLong                                          => Status.ServiceUnavailable
       case HeadersTooLarge                                      => Status.RequestHeaderFieldsTooLarge
       case BodyTooLarge                                         => Status.RequestEntityTooLarge
@@ -95,9 +105,9 @@ object ApiError {
     }
 
     private def document: ErrorResponse = apiError match {
-      case Refused(refused)   => refusal(refused)
-      case Busy | TookTooLong => unavailable
-      case HeadersTooLarge    =>
+      case Refused(refused)      => refusal(refused)
+      case Busy(_) | TookTooLong => unavailable
+      case HeadersTooLarge       =>
         ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The headers are too large")))
       case BodyTooLarge =>
         ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The body is too large")))

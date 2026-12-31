@@ -2,13 +2,15 @@ package resourceserver.service.introspection
 
 import java.util.UUID
 
+import scala.annotation.targetName
+
 import zio.{Clock, UIO, URLayer, ZIO, ZLayer}
 import zio.json.*
 
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.token.AccessTokenConfig
 import resourceserver.model.introspection.*
-import com.nimbusds.jose.{JOSEObjectType, JWSHeader, JWSObject, Payload}
+import com.nimbusds.jose.{JOSEObjectType, JWSHeader, Payload}
 import resourceserver.model.*
 import resourceserver.model.jose.*
 
@@ -25,12 +27,24 @@ trait ClientAssertionService {
 
 object ClientAssertionService {
 
+  @targetName("applyForAudience")
+  def apply(
+      clientId: ClientId,
+      clientSigningKey: ClientSigningKey,
+      audience: AudienceMember
+  ): ClientAssertionService =
+    LiveClientAssertionService(clientId, clientSigningKey, audience)
+
   def apply(
       clientId: ClientId,
       clientSigningKey: ClientSigningKey,
       authorizationServer: Issuer
   ): ClientAssertionService =
-    LiveClientAssertionService(clientId, clientSigningKey, authorizationServer)
+    LiveClientAssertionService(
+      clientId,
+      clientSigningKey,
+      AudienceMember.assume(authorizationServer)
+    )
 
   val layer: URLayer[IntrospectionConfig & AccessTokenConfig, ClientAssertionService] =
     ZLayer {
@@ -40,14 +54,14 @@ object ClientAssertionService {
       } yield ClientAssertionService(
         introspection.clientId,
         introspection.key,
-        accessTokenConfig.issuer
+        introspection.assertionAudience.getOrElse(AudienceMember.assume(accessTokenConfig.issuer))
       )
     }
 
   private final class LiveClientAssertionService(
       clientId: ClientId,
       key: ClientSigningKey,
-      authorizationServer: Issuer
+      audience: AudienceMember
   ) extends ClientAssertionService {
 
     val create: UIO[ClientAuthentication] =
@@ -61,7 +75,7 @@ object ClientAssertionService {
                      // IntrospectionConfig checked the client id for these two as well
                      iss = JwtIssuer.assume(clientId),
                      sub = Subject.assume(clientId),
-                     aud = Audience(AudienceMember.assume(authorizationServer)),
+                     aud = Audience(audience),
                      exp = NumericDate(now.plusSeconds(LifetimeSeconds)),
                      iat = NumericDate(now),
                      jti = id
@@ -74,9 +88,7 @@ object ClientAssertionService {
     private def sign(clientAssertionClaims: ClientAssertionClaims): String = {
       val header = JWSHeader.Builder(key.algorithm).`type`(Type)
       key.keyId.foreach(id => header.keyID(id))
-      val jws = JWSObject(header.build, Payload(clientAssertionClaims.toJson))
-      jws.sign(key.signer)
-      jws.serialize
+      key.sign(header.build, Payload(clientAssertionClaims.toJson))
     }
 
   }

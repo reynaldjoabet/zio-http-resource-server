@@ -84,7 +84,10 @@ object DpopNonceServiceSpec extends ZIOSpecDefault {
       for {
         _                 <- TestClock.setTime(now)
         foundCheckResults <- zio.ZIO.foreach(sent)(service.check)
-      } yield assertTrue(foundCheckResults.size == 39, foundCheckResults.forall(isRefused))
+      } yield assertTrue(
+        foundCheckResults.size == bytes.length + 3,
+        foundCheckResults.forall(isRefused)
+      )
     },
     test("what it gives after a refusal is accepted") {
       for {

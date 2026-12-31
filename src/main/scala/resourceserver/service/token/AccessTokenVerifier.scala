@@ -93,10 +93,11 @@ object AccessTokenVerifier {
     ): IO[AuthError, AccessTokenClaims] = {
       val suitable = candidates.filter(jwt.canBeSignedBy)
       val result   = for {
-        _      <- checkCondition(suitable.nonEmpty, AccessTokenError.UnknownKey)
-        signer <- suitable.find(jwt.isSignedBy).toRight(AccessTokenError.BadSignature)
-        claims <- jwt.claims[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
-      } yield Verified(jwt.keyId, signer, claims)
+        _             <- checkCondition(suitable.nonEmpty, AccessTokenError.UnknownKey)
+        signer        <- suitable.find(jwt.isSignedBy).toRight(AccessTokenError.BadSignature)
+        (claims, raw) <-
+          jwt.claimsWithRaw[AccessTokenClaims].left.map(AccessTokenError.InvalidClaims(_))
+      } yield Verified(jwt.keyId, signer, claims.withRawTokenClaims(raw))
 
       ZIO.fromEither(result).mapError(AuthError.InvalidToken(_)).flatMap { verified =>
         ZIO.succeed(claimsCache.put(digest, verified)) *>

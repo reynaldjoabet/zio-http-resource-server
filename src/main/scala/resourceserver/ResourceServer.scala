@@ -103,66 +103,89 @@ object ResourceServer {
       RemoteSigningKeyRepository.layer.mapError(StartupFailure("Signing keys", _)),
       database(serverConfig.proofStore).mapError(StartupFailure("Database", _)),
       ClientAssertionService.layer,
-      IntrospectionService.layer,
       DpopNonceService.layer,
       DpopProofVerifier.layer,
-      AccessTokenVerifier.layer,
-      RequestVerifier.layer
+      AccessTokenVerifier.layer
     )
 
   private def serve(
       serverConfig: ServerConfig,
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       onListening: Port => UIO[Unit]
-  ): ZIO[RequestVerifier & Option[CommonDatabase], StartupFailure, Nothing] = ZIO.scoped {
+  ): ZIO[
+    AccessTokenVerifier & DpopProofVerifier & IntrospectionClient & IntrospectionConfig &
+      Option[CommonDatabase],
+    StartupFailure,
+    Nothing
+  ] = ZIO.scoped {
     for {
-      database               <- ZIO.service[Option[CommonDatabase]]
-      definition             <- api(database).mapError(StartupFailure("API", _))
+      database   <- ZIO.service[Option[CommonDatabase]]
+      definition <- api(database).mapError(StartupFailure("API", _))
+      never      <- serveDefinition(serverConfig, definition, onListening)
+                 .provideSome[
+                   AccessTokenVerifier & DpopProofVerifier & IntrospectionClient &
+                     IntrospectionConfig
+                 ](
+                   ZLayer.succeed(definition.tokenClaimsPolicy),
+                   IntrospectionService.layer,
+                   RequestVerifier.layer
+                 )
+    } yield never
+  }
+
+  private def serveDefinition(
+      serverConfig: ServerConfig,
+      definition: ApiDefinition,
+      onListening: Port => UIO[Unit]
+  ): ZIO[RequestVerifier, StartupFailure, Nothing] =
+    for {
       requestVerifier        <- ZIO.service[RequestVerifier]
       requestLimitMiddleware <- RequestLimitMiddleware.make(serverConfig.requestLimit)
       largeAnswerMiddleware  <- LargeAnswerMiddleware.make(serverConfig.unsentLimit)
       refusalLog             <- RefusalLog.make
-      metadataRoutes          = MetadataRoutes(
-                         serverConfig.publicUrl,
-                         serverConfig.accessToken.issuer,
-                         definition.scopes
-                       )
-      protectedRoutes =
+      metadataUrl             = MetadataRoutes.metadataUrl(serverConfig.publicUrl)
+      protectedRoutes         =
         definition.routes(
           AuthMiddleware(
             requestVerifier,
             serverConfig.publicUrl,
-            metadataRoutes.metadataUrl,
+            metadataUrl,
             refusalLog
           )
         )
+      metadataRoutes = MetadataRoutes(
+                         serverConfig.publicUrl,
+                         serverConfig.accessToken.issuer,
+                         definition.resolvedScopes(protectedRoutes.scopes)
+                       )
+      withBodyLimit = definition.largeBodies.fold(identity[ApiRoutes])(
+                        BodyLimitMiddleware.withBodyLimit
+                      )
       never <- ReadinessDrain
                  .serve(Duration.fromScala(serverConfig.drainTime), onListening)(draining =>
-                   definition.largeBodies.fold(identity[ApiRoutes])(
-                     BodyLimitMiddleware.withBodyLimit
-                   )(
-                     HealthRoutes.routes(draining) ++ SecurityHeadersMiddleware.withSecurityHeaders(
+                   withBodyLimit(HealthRoutes.routes(draining)) ++
+                     SecurityHeadersMiddleware.withSecurityHeaders(
                        RequestIdMiddleware.withRequestId(
-                         // Around the limits, so that what they refuse is measured too
-                         RequestMetricsMiddleware.withMetrics(
-                           largeAnswerMiddleware.limitUnsent(
-                             RouteLimitsMiddleware.withLimits(
-                               protectedRoutes,
-                               requestLimitMiddleware,
-                               cheapRoutes = metadataRoutes.routes
+                         withBodyLimit(
+                           // Around the limits, so that what they refuse is measured too
+                           RequestMetricsMiddleware.withMetrics(
+                             largeAnswerMiddleware.limitUnsent(
+                               RouteLimitsMiddleware.withLimits(
+                                 protectedRoutes,
+                                 requestLimitMiddleware,
+                                 cheapRoutes = metadataRoutes.routes
+                               )
                              )
                            )
                          )
                        )
                      )
-                   )
                  )
                  .provideLayer(
                    ZLayer.succeed(settings(serverConfig, definition.largeBodies)) >>> Server.live
                  )
                  .mapError(StartupFailure("Server", _))
     } yield never
-  }
 
   private val httpClient: URLayer[Client, CommonHttpClient] =
     ZLayer.fromFunction(CommonHttpClient(_: Client, HttpCallTimeout, MaxAnswerBytes))

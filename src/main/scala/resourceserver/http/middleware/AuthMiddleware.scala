@@ -64,16 +64,32 @@ final class AuthMiddleware(
   ): ApiRoutes = protectWith(AccessRequirement(scope, Some(login)))(routes)
 
   /**
-    * For routes that read and change data: `GET` needs one scope and every other method the other
-    * one, so an app that only shows data cannot change it. A route for any method (`Method.ANY`)
-    * needs the second one too, also for `GET`.
+    * For routes that read and change data: `GET` and `HEAD` need one scope and every other method
+    * the other one, so an app that only shows data cannot change it. A route for any method
+    * (`Method.ANY`) needs the second one too, also for `GET`.
     */
   def protect(read: OAuthScope, write: OAuthScope)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes = {
     import AuthMiddleware.given
-    val (reading, writing) = routes.routes.partition(_.routePattern.method == Method.GET)
+    val (reading, writing) = routes.routes.partition(route =>
+      route.routePattern.method == Method.GET || route.routePattern.method == Method.HEAD
+    )
     protect(read)(Routes(reading)) ++ protect(write)(Routes(writing))
+  }
+
+  /**
+    * Like [[protect(read, write)]], additionally requiring recent or step-up user authentication
+    * (RFC 9470) for mutating routes while keeping `GET` and `HEAD` at the normal login level.
+    */
+  def protect(read: OAuthScope, write: OAuthScope, writeLogin: AuthenticationRequirements)(
+      routes: Routes[AccessTokenClaims, Response]
+  ): ApiRoutes = {
+    import AuthMiddleware.given
+    val (reading, writing) = routes.routes.partition(route =>
+      route.routePattern.method == Method.GET || route.routePattern.method == Method.HEAD
+    )
+    protect(read)(Routes(reading)) ++ protect(write, writeLogin)(Routes(writing))
   }
 
   private def protectWith(required: AccessRequirement)(
@@ -86,7 +102,8 @@ final class AuthMiddleware(
           val name = route.routePattern.pathCodec.render
           (Routes(route.transform(logAnswers(name, _))) @@ authenticate(required, name)).routes
         }
-      )
+      ),
+      if (routes.routes.isEmpty) Set.empty else required.scope.tokens
     )
 
   /**
@@ -214,20 +231,38 @@ object AuthMiddleware {
     * (section 3.3) allows in a path are not encoded.
     */
   private[resourceserver] def path(request: Request): String = {
-    val path          = request.url.path
-    val trailingSlash = if (path.hasTrailingSlash && path.segments.nonEmpty) "/" else ""
-    path.segments.map(encode).mkString("/", "/", trailingSlash)
+    val path     = request.url.path
+    val segments = path.segments
+    if (segments.isEmpty) "/"
+    else if (segments.size == 1 && !path.hasTrailingSlash) s"/${encode(segments(0))}"
+    else {
+      val trailingSlash = if (path.hasTrailingSlash) "/" else ""
+      segments.map(encode).mkString("/", "/", trailingSlash)
+    }
   }
 
-  private def encode(segment: String): String =
-    segment
-      .getBytes("UTF-8")
-      .map { byte =>
-        val char    = (byte & 0xff).toChar
-        val allowed = (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
-          (char >= '0' && char <= '9') || "-._~!$&'()*+,;=:@".indexOf(char.toInt) >= 0
-        if (allowed) char.toString else f"%%${byte & 0xff}%02X"
-      }
-      .mkString
+  private def isAllowedPathChar(char: Char): Boolean =
+    (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+      (char >= '0' && char <= '9') || "-._~!$&'()*+,;=:@".indexOf(char.toInt) >= 0
+
+  private def encode(segment: String): String = {
+    var i         = 0
+    val len       = segment.length
+    var allSimple = true
+    while (i < len && allSimple) {
+      val char = segment.charAt(i)
+      if (char >= 128 || !isAllowedPathChar(char)) allSimple = false
+      i += 1
+    }
+    if (allSimple) segment
+    else
+      segment
+        .getBytes("UTF-8")
+        .map { byte =>
+          val char = (byte & 0xff).toChar
+          if (isAllowedPathChar(char)) char.toString else f"%%${byte & 0xff}%02X"
+        }
+        .mkString
+  }
 
 }

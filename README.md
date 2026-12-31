@@ -41,8 +41,9 @@ An application on the same computer then needs this in its `build.sbt`, and Scal
 libraryDependencies += "moneystack" %% "zio-http-resource-server" % "0.1.0" % "compile->compile;test->test"
 ```
 
-- It brings the libraries that it needs, except the native crypto library, whose jar is a different one for each
-  platform. Copy `nativeCrypto` from `project/Dependencies.scala`: without it the server does not work.
+- It brings the libraries that it needs. The native crypto library is marked optional in the POM because its jar is
+  platform-specific: copy `nativeCrypto` from `project/Dependencies.scala` for fast native ES256/PS256 verification, or
+  omit it to fall back automatically to Java's built-in crypto.
 - `test->test` adds the test kit: `resourceserver.testkit.TestResourceServer` starts the whole server with the API
   of the application. It reads `src/main/resources/db/migration` of the application: the migrations and `afterMigrate.sql`.
 - After every change here, publish again. The version stays the same, and the application finds the new code.
@@ -59,13 +60,17 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
       serverConfig: ServerConfig,
       database: Option[CommonDatabase]
   ): ZIO[Scope, Throwable, ApiDefinition] =
-    ZIO.succeed(ApiDefinition(List(ScopeToken("accounts:read")), auth => AccountRoutes(auth).routes))
+    ZIO.succeed(ApiDefinition(auth => AccountRoutes(auth).routes))
 
 }
 ```
 
-- **Routes:** `ApiDefinition` has the routes and every scope that they need, which clients read in the
-  metadata. `/me` is only there with `ProfileRoutes.api`.
+- **Routes:** `ApiDefinition` derives `scopes_supported` automatically from every `auth.protect(...)` call (or you can
+  still pass an explicit scope list for ordering/extras). `/me` is only there with `ProfileRoutes.api`.
+- **Custom token claims & `authorization_details`:** routes can lazily decode additional JWT claims via
+  `claims.decodeCustomClaims[A]` and introspection claims via `claims.decodeIntrospectionClaims[A]`. Pass
+  `tokenClaimsPolicy = TokenClaimsPolicy(allowAuthorizationDetails = true)` (or `allowAct = true`) in `ApiDefinition.of`
+  only when routes enforce those claims.
 - **Large bodies:** a body can have at most 64 KB. For a route that takes files, give `ApiDefinition` a
   `LargeBodies(limit, isTakenBy)` as its third argument. Everything else keeps the usual limit. A file is in memory as
   a whole, so limit how many can come at once.
@@ -99,8 +104,9 @@ val routes: ApiRoutes = authMiddleware.protect(Scope(ScopeToken("accounts:read")
 The server only takes `ApiRoutes`, so a route without `protect` does not compile. For one that needs no
 token, write `ApiRoutes.public(Routes(...))` and say why.
 
-For routes that read and change data, `protect(read, write)` takes two scopes: `GET` needs the first one and
-every other method the second.
+For routes that read and change data, `protect(read, write)` takes two scopes: `GET` and `HEAD` need the first one and
+every other method the second. `protect(read, write, writeLogin)` additionally requires recent or step-up user
+authentication for mutating routes.
 
 ### Asking for a new login
 
@@ -287,7 +293,8 @@ mistake by name, and stops with status 1.
 | `INTROSPECTION_URI` | | Its introspection endpoint |
 | `INTROSPECTION_CACHE_SECONDS` | `10` | How late a revocation can take effect, 0 to 60 |
 | `CLIENT_ID` | | The name of this API at the authorization server |
-| `CLIENT_PRIVATE_KEY` | | A private JWK: EC on P-256, or RSA of at least 2048 bits. Register the public key there, for `private_key_jwt` |
+| `CLIENT_PRIVATE_KEY` | | A private JWK: EC on P-256, Ed25519, or RSA of 2048 to 8192 bits. Register the public key there, for `private_key_jwt` |
+| `CLIENT_ASSERTION_AUDIENCE` | `ISSUER` | Optional `aud` override for `private_key_jwt` assertions (e.g., the introspection endpoint URI for providers that expect it) |
 | `DPOP_NONCE_KEY` | | `openssl rand -base64 32`. The same on every server |
 | `DPOP_NONCE_PREVIOUS_KEY` | none | A second key that is accepted, for changing the first |
 | `DATABASE_HOST`, `_NAME`, `_USER`, `_PASSWORD` | | PostgreSQL, for the used proofs |
@@ -299,6 +306,7 @@ mistake by name, and stops with status 1.
 | `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Not measured |
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
 | `ENVIRONMENT` | `production` | `development` allows `PROOF_STORE=memory` |
 | `PROOF_STORE` | `postgres` | `memory` needs no database, but is only safe with a single server that never restarts |
 
@@ -421,8 +429,11 @@ tokens, and nothing that a client sent. They can still be read while the server 
 |---|---|---|
 | `http_request_duration_seconds` | `route`, `method`, `status` | Requests and how long they took. `_count` is their number. `/health` is not in it, nor what is refused before a route is chosen, such as a body that is too large |
 | `http_requests_active` | `route`, `method` | Requests that are worked on now |
-| `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken` and `Expired`. `UseDpopNonce` is normal: every client starts with it |
+| `http_concurrent_requests_max` | | Configured concurrency limit (`MAX_CONCURRENT_REQUESTS`) |
+| `http_unsent_response_bytes`, `_max` | | Bytes of large responses waiting in memory for slow clients, and the configured limit (`MAX_UNSENT_BYTES`) |
+| `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken`/`Expired` or `Busy`/`concurrency` vs `Busy`/`unsent_bytes`. `UseDpopNonce` is normal: every client starts with it |
 | `dependency_call_duration_seconds` | `dependency`, `result` | Calls to `database`, `introspection` and `signing_keys`: `ok`, `failed` or `cancelled` |
+| `used_proof_batch_size`, `used_proof_waiting` | | Batch sizes written to PostgreSQL and proof checks currently waiting for or running a batch |
 | `cache_lookups_total` | `cache`, `result` | Whether a cache had the answer, `hit` or `miss`. `access_tokens` are the tokens whose signature was checked before (only valid ones are counted), `introspection` what the authorization server said about them |
 | `signing_keys_loaded_timestamp_seconds` | | When the keys of the authorization server were last loaded |
 | `database_connections_active`, `_max` | | Use of the connection pool. Only with PostgreSQL |

@@ -36,7 +36,8 @@ object RefusalCounter {
           ""
       }
       (refusedAuthError.productPrefix, problem)
-    case other => (other.productPrefix, "")
+    case ApiError.Busy(reason) => ("Busy", reason.label)
+    case other                 => (other.productPrefix, "")
   }
 
 }

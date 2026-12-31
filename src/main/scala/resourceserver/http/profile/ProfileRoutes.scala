@@ -40,6 +40,6 @@ object ProfileRoutes {
   val ReadScopeToken: ScopeToken = ScopeToken("profile:read")
   val ReadScope: Scope           = Scope(ReadScopeToken)
 
-  val api: ApiDefinition = ApiDefinition(List(ReadScopeToken), ProfileRoutes(_).routes)
+  val api: ApiDefinition = ApiDefinition(ProfileRoutes(_).routes)
 
 }

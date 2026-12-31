@@ -13,7 +13,8 @@ import resourceserver.model.token.{
   AccessTokenClaims,
   AuthenticationRequirements,
   SenderConstraint,
-  Token68
+  Token68,
+  TokenClaimsPolicy
 }
 import resourceserver.service.dpop.DpopProofVerifier
 import resourceserver.service.introspection.IntrospectionService
@@ -52,18 +53,21 @@ object RequestVerifier {
   def apply(
       tokenVerifier: AccessTokenVerifier,
       proofVerifier: DpopProofVerifier,
-      introspectionService: IntrospectionService
-  ): RequestVerifier = LiveRequestVerifier(tokenVerifier, proofVerifier, introspectionService)
+      introspectionService: IntrospectionService,
+      policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
+  ): RequestVerifier =
+    LiveRequestVerifier(tokenVerifier, proofVerifier, introspectionService, policy)
 
   val layer: URLayer[
-    AccessTokenVerifier & DpopProofVerifier & IntrospectionService,
+    AccessTokenVerifier & DpopProofVerifier & IntrospectionService & TokenClaimsPolicy,
     RequestVerifier
-  ] = ZLayer.fromFunction(RequestVerifier(_, _, _))
+  ] = ZLayer.fromFunction(RequestVerifier(_, _, _, _))
 
   private final class LiveRequestVerifier(
       tokenVerifier: AccessTokenVerifier,
       proofVerifier: DpopProofVerifier,
-      introspectionService: IntrospectionService
+      introspectionService: IntrospectionService,
+      policy: TokenClaimsPolicy
   ) extends RequestVerifier {
 
     def verify(
@@ -78,13 +82,14 @@ object RequestVerifier {
             .fromEither(readAccessToken(authorizationHeaders))
             .flatMap(token => tokenVerifier.verify(token).map((token, _)))
             .mapError(RefusedRequest(_, None))
-        nextNonce <-
+        (verifiedClaims, nextNonce) <-
           checkAccess(accessToken, accessTokenClaims, proofHeaders, receivedRequest, required)
             .mapError(RefusedRequest(_, Some(accessTokenClaims)))
-      } yield VerifiedRequest(accessTokenClaims, nextNonce)
+      } yield VerifiedRequest(verifiedClaims, nextNonce)
 
     /**
-      * What a valid token still needs. Gives the nonce for the next requests.
+      * What a valid token still needs. Gives the enriched claims and the nonce for the next
+      * requests.
       */
     private def checkAccess(
         accessToken: AccessToken,
@@ -92,19 +97,22 @@ object RequestVerifier {
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
         required: AccessRequirement
-    ): IO[AuthError, Option[DpopNonce]] =
+    ): IO[AuthError, (AccessTokenClaims, Option[DpopNonce])] =
       for {
         key <- ZIO.fromEither(boundKey(accessTokenClaims))
         _   <- ZIO
                .fromEither(
-                 UnsupportedClaims
-                   .requireAbsent(accessTokenClaims.authorizationDetails, accessTokenClaims.act)
+                 UnsupportedClaims.requireAbsent(
+                   accessTokenClaims.authorizationDetails,
+                   accessTokenClaims.act,
+                   policy
+                 )
                )
                .mapError(AuthError.InvalidToken(_))
         nextNonce <- proofVerifier.verify(proofHeaders, receivedRequest, accessToken, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
-        _ <- introspectionService.check(accessToken)
-        _ <- ZIO
+        introspectionResponse <- introspectionService.check(accessToken)
+        _                     <- ZIO
                .fail(AuthError.InsufficientScope(required.scope))
                .unless(accessTokenClaims.scope.exists(_.includes(required.scope)))
         now <- Clock.instant
@@ -113,7 +121,10 @@ object RequestVerifier {
                  .fail(AuthError.InsufficientUserAuthentication(login))
                  .unless(meetsLoginRequirements(accessTokenClaims, login, now))
              )
-      } yield nextNonce
+      } yield (
+        accessTokenClaims.withRawIntrospectionClaims(introspectionResponse.rawClaims),
+        nextNonce
+      )
 
     private def meetsLoginRequirements(
         accessTokenClaims: AccessTokenClaims,

@@ -4,12 +4,16 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.sql.{PreparedStatement, ResultSet, Types}
 import java.time.{Duration as JavaDuration, Instant}
-import java.util.HexFormat
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.RejectedExecutionException
+import java.util.Arrays
 
 import zio.*
+import zio.metrics.Metric
+import zio.metrics.MetricKeyType.Histogram.Boundaries
 
 import com.augustnagro.magnum.*
-import resourceserver.infra.{CommonBatcher, CommonDatabase, LogContext}
+import resourceserver.infra.{CommonBatcher, CommonDatabase, CommonLogLimiter, LogContext}
 import resourceserver.model.dpop.ProofId
 import resourceserver.model.error.AuthError
 
@@ -19,7 +23,9 @@ import resourceserver.model.error.AuthError
   */
 final class PostgresUsedProofRepository private (
     database: CommonDatabase,
-    batcher: CommonBatcher[PostgresUsedProofRepository.UsedProof, Boolean]
+    batcher: CommonBatcher[PostgresUsedProofRepository.UsedProof, Boolean],
+    rejectionLogLimiter: CommonLogLimiter,
+    waitingCount: AtomicInteger
 ) extends UsedProofRepository {
 
   import PostgresUsedProofRepository.*
@@ -32,8 +38,20 @@ final class PostgresUsedProofRepository private (
     Clock.instant.flatMap { now =>
       val retentionSeconds =
         JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
-      batcher
-        .attemptCall(UsedProof(hash(proofId), retentionSeconds))
+      ZIO
+        .suspendSucceed {
+          val _ = waitingCount.incrementAndGet()
+          batcher
+            .attemptCall(UsedProof(hash(proofId), retentionSeconds))
+            .ensuring(ZIO.succeed { val _ = waitingCount.decrementAndGet() })
+        }
+        .tapError {
+          case rejected: RejectedExecutionException =>
+            rejectionLogLimiter.limit(
+              ZIO.logErrorCause("Used proofs batcher rejected request", Cause.fail(rejected))
+            )
+          case _ => ZIO.unit
+        }
         .mapError(_ => AuthError.Unavailable("used proofs"))
     }
 
@@ -71,16 +89,39 @@ object PostgresUsedProofRepository {
   // Far more than the requests that the server works on. An answer takes at most as long as three calls
   private val MaxWaitingProofs = 1000
 
+  private val CleanupInterval: Duration = 10.seconds
+
+  private val batchSize = Metric.histogram(
+    "used_proof_batch_size",
+    "Number of DPoP proofs written together in one database statement",
+    Boundaries.fromChunk(Chunk(1, 2, 5, 10, 25, 50, 100, 250, 500))
+  )
+
+  private val waitingProofs = Metric.gauge(
+    "used_proof_waiting",
+    "DPoP proof checks currently waiting for or executing a database batch"
+  )
+
+  private final class HashKey(val bytes: Array[Byte]) {
+
+    private val cachedHash: Int = Arrays.hashCode(bytes)
+
+    override def hashCode(): Int = cachedHash
+
+    override def equals(other: Any): Boolean = other match {
+      case that: HashKey => Arrays.equals(bytes, that.bytes)
+      case _             => false
+    }
+
+  }
+
   /**
     * @param retentionSeconds
     *   how long to keep it
     */
   private final class UsedProof(val hash: Array[Byte], val retentionSeconds: Double) {
 
-    /**
-      * The hash as text, because arrays are compared by reference.
-      */
-    val hashHex: String = HexFormat.of.formatHex(hash)
+    val key: HashKey = HashKey(hash)
 
   }
 
@@ -89,17 +130,20 @@ object PostgresUsedProofRepository {
     * the first of them can get `true`.
     */
   private def markAll(
-      database: CommonDatabase
+      database: CommonDatabase,
+      waitingCount: AtomicInteger
   )(usedProofs: Chunk[UsedProof]): Task[Chunk[Boolean]] =
-    database
-      .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.hashHex)).run())
-      .map { insertedHashes =>
-        val insertedHashesHex = scala.collection.mutable.HashSet.from(
-          insertedHashes.iterator.map(HexFormat.of.formatHex(_))
-        )
-        usedProofs.map(usedProof => insertedHashesHex.remove(usedProof.hashHex))
-      }
-      .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
+    batchSize.update(usedProofs.size.toDouble) *>
+      waitingProofs.set(waitingCount.get.toDouble) *>
+      database
+        .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
+        .map { insertedHashes =>
+          val insertedKeys = scala.collection.mutable.HashSet.from(
+            insertedHashes.iterator.map(HashKey(_))
+          )
+          usedProofs.map(usedProof => insertedKeys.remove(usedProof.key))
+        }
+        .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
 
   /**
     * Gives the hashes of those that were not used before.
@@ -167,8 +211,8 @@ object PostgresUsedProofRepository {
 
   /**
     * Fails when the table is not there or this user may not use it: otherwise the server would
-    * start and then refuse every request. Deletes expired rows every minute, as long as the scope
-    * is open.
+    * start and then refuse every request. Deletes expired rows regularly, as long as the scope is
+    * open.
     */
   def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
     for {
@@ -187,16 +231,21 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(hasRequiredPrivileges)
-      batcher   <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
-      repository = PostgresUsedProofRepository(database, batcher)
-      _         <- repository.deleteExpired
+      waitingCount <- ZIO.succeed(AtomicInteger(0))
+      _            <- waitingProofs.set(0.0)
+      batcher      <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(
+                   markAll(database, waitingCount)
+                 )
+      rejectionLogLimiter <- CommonLogLimiter.make(10)
+      repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter, waitingCount)
+      _                   <- repository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)
              )
              // The next round deletes them
              .catchAllCause(cause => ZIO.logErrorCause("Expired proofs not deleted", cause))
-             .schedule(Schedule.spaced(1.minute).jittered)
+             .schedule(Schedule.spaced(CleanupInterval).jittered)
              .forkScoped
     } yield repository
 

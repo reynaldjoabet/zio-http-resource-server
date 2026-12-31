@@ -9,7 +9,7 @@ import zio.json.JsonDecoder
 import com.nimbusds.jose.{JOSEException, JWSObject, JWSVerifier}
 import com.nimbusds.jose.crypto.{ECDSAVerifier, RSASSAVerifier}
 import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyUse, OctetKeyPair, RSAKey}
-import resourceserver.model.JsonReader
+import resourceserver.model.{JsonReader, RawClaims}
 
 /**
   * A signed JWT that was read. Nothing in it can be trusted before [[isSignedBy]] is true for a key
@@ -41,6 +41,11 @@ final class SignedJwt private (jws: JWSObject) {
       .exists(_.sameAs(expectedJwtType))
 
   def claims[A: JsonDecoder]: Either[String, A] = JsonReader.read[A](jws.getPayload.toBytes)
+
+  private[resourceserver] def claimsWithRaw[A: JsonDecoder]: Either[String, (A, RawClaims)] = {
+    val bytes = jws.getPayload.toBytes
+    JsonReader.read[A](bytes).map(_ -> RawClaims.of(bytes))
+  }
 
   /**
     * Whether the key is of the right kind for the algorithm and is not reserved for something else.

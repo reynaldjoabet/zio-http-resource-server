@@ -25,14 +25,25 @@ object JsonReader {
     utf8(json).flatMap(read[A](_))
 
   private def utf8(bytes: Array[Byte]): Either[String, String] =
-    try Right(StandardCharsets.UTF_8.newDecoder.decode(ByteBuffer.wrap(bytes)).toString)
-    catch { case _: CharacterCodingException => Left("Should be UTF-8") }
+    if (isPureAscii(bytes)) Right(new String(bytes, StandardCharsets.US_ASCII))
+    else
+      try Right(StandardCharsets.UTF_8.newDecoder.decode(ByteBuffer.wrap(bytes)).toString)
+      catch { case _: CharacterCodingException => Left("Should be UTF-8") }
+
+  private def isPureAscii(bytes: Array[Byte]): Boolean = {
+    var i = 0
+    while (i < bytes.length) {
+      if ((bytes(i) & 0x80) != 0) return false
+      i += 1
+    }
+    true
+  }
 
   /**
     * The document is an object, a list or a text. A number alone is refused.
     */
   def read[A](json: String)(using decoder: JsonDecoder[A]): Either[String, A] =
-    if (HugeNumber.findFirstIn(withoutStrings(json)).isDefined)
+    if (hasHugeNumber(json))
       Left("A number is too large or too small")
     else refuseTrailingText(decoder).decodeJson(json)
 
@@ -45,52 +56,77 @@ object JsonReader {
     utf8(json).flatMap(readTree(_))
 
   def readTree(json: String): Either[String, Json] =
-    if (isTooDeep(withoutStrings(json))) Left("Should not be nested so deeply")
+    if (isTooDeep(json)) Left("Should not be nested so deeply")
     else read[Json](json)
 
   // The deepest document that anybody has to send has about 6 levels
   private val MaxDepth = 32
 
   /**
-    * Whether lists and objects are inside each other more than [[MaxDepth]] times. What reads or
-    * checks a tree calls itself for each level. Some thousand levels, in a few KB, are more than
-    * the stack holds, and ZIO ends the whole server on a `StackOverflowError`. So this has to come
-    * first, and must not call itself.
+    * Whether lists and objects are inside each other more than [[MaxDepth]] times, skipping string
+    * literals without allocating. What reads or checks a tree calls itself for each level. Some
+    * thousand levels, in a few KB, are more than the stack holds, and ZIO ends the whole server on
+    * a `StackOverflowError`. So this has to come first, and must not call itself.
     */
   private def isTooDeep(json: String): Boolean = {
-    var depth            = 0
-    var maxObservedDepth = 0
-    json.foreach {
-      case '[' | '{' => depth += 1; maxObservedDepth = maxObservedDepth.max(depth)
-      case ']' | '}' => depth -= 1
-      case _         => ()
+    val len          = json.length
+    var insideString = false
+    var depth        = 0
+    var i            = 0
+    while (i < len) {
+      json.charAt(i) match {
+        case '"'                        => insideString = !insideString
+        case '\\' if insideString       => i += 1
+        case '[' | '{' if !insideString =>
+          depth += 1
+          if (depth > MaxDepth) return true
+        case ']' | '}' if !insideString => depth -= 1
+        case _                          => ()
+      }
+      i += 1
     }
-    maxObservedDepth > MaxDepth
+    false
   }
 
   /**
-    * An exponent of three digits or more, zeros in front not counted. `1e1000000000` is short, but
-    * rounding it makes a number with a billion digits, which keeps a CPU busy for minutes, and a
-    * time limit cannot stop that.
+    * Detects `[0-9.][eE][+-]?0*[1-9][0-9]{2}` outside JSON string literals in a single
+    * allocation-free pass. `1e1000000000` is short, but rounding it makes a number with a billion
+    * digits, which keeps a CPU busy for minutes, and a time limit cannot stop that.
     */
-  private val HugeNumber = "[0-9.][eE][+-]?0*[1-9][0-9]{2}".r
-
-  /**
-    * Without the texts, where such a number means nothing.
-    */
-  private def withoutStrings(json: String): String = {
-    val outsideStrings = StringBuilder(json.length)
-    var insideString   = false
-    var index          = 0
-    while (index < json.length) {
-      json.charAt(index) match {
-        case '"'                  => insideString = !insideString
-        case '\\' if insideString => index += 1
-        case char                 => if (!insideString) { val _ = outsideStrings.append(char) }
+  private def hasHugeNumber(json: String): Boolean = {
+    val len          = json.length
+    var insideString = false
+    var prevNumChar  = false
+    var i            = 0
+    while (i < len) {
+      val c = json.charAt(i)
+      if (insideString) {
+        if (c == '"') insideString = false
+        else if (c == '\\') i += 1
+        prevNumChar = false
+      } else {
+        if (c == '"') {
+          insideString = true
+          prevNumChar = false
+        } else if ((c == 'e' || c == 'E') && prevNumChar) {
+          var j = i + 1
+          if (j < len && (json.charAt(j) == '+' || json.charAt(j) == '-')) j += 1
+          while (j < len && json.charAt(j) == '0') j                         += 1
+          if (j + 2 < len) {
+            val d1 = json.charAt(j)
+            val d2 = json.charAt(j + 1)
+            val d3 = json.charAt(j + 2)
+            if (d1 >= '1' && d1 <= '9' && d2 >= '0' && d2 <= '9' && d3 >= '0' && d3 <= '9')
+              return true
+          }
+          prevNumChar = false
+        } else {
+          prevNumChar = (c >= '0' && c <= '9') || c == '.'
+        }
       }
-      index += 1
+      i += 1
     }
-    outsideStrings.toString
+    false
   }
 
   private def refuseTrailingText[A](decoder: JsonDecoder[A]): JsonDecoder[A] = new JsonDecoder[A] {

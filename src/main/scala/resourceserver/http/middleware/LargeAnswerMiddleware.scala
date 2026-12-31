@@ -2,6 +2,7 @@ package resourceserver.http.middleware
 
 import zio.*
 import zio.http.{Body, Handler, Request, Response}
+import zio.metrics.Metric
 import zio.stream.ZStream
 
 import resourceserver.http.error.{ApiError, RefusalCounter}
@@ -47,17 +48,29 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
       response.body.asChunk.orDie.flatMap { bytes =>
         ZIO
           .acquireRelease(tryReserve(bytes.size))(reserved =>
-            unsentBytes.update(_ - bytes.size).when(reserved)
+            unsentBytes
+              .updateAndGet(_ - bytes.size)
+              .flatMap(total => unsentBytesGauge.set(total.toDouble))
+              .when(reserved)
           )
           .flatMap { reserved =>
             if (reserved) ZIO.succeed(response.copy(body = pieces(response.body, bytes)))
-            else RefusalCounter.count(ApiError.Busy).as(ApiError.Busy.response)
+            else {
+              val busy = ApiError.Busy(ApiError.BusyReason.UnsentBytes)
+              RefusalCounter.count(busy).as(busy.response)
+            }
           }
       }
 
-  private def tryReserve(bytes: Int): UIO[Boolean] = unsentBytes.modify(reservedBytes =>
-    if (reservedBytes + bytes <= limit) (true, reservedBytes + bytes) else (false, reservedBytes)
-  )
+  private def tryReserve(bytes: Int): UIO[Boolean] =
+    unsentBytes
+      .modify(reservedBytes =>
+        if (reservedBytes + bytes <= limit) ((true, reservedBytes + bytes), reservedBytes + bytes)
+        else ((false, reservedBytes), reservedBytes)
+      )
+      .flatMap((reserved, total) =>
+        unsentBytesGauge.set(total.toDouble).when(reserved).as(reserved)
+      )
 
 }
 
@@ -65,6 +78,16 @@ object LargeAnswerMiddleware {
 
   // What waits outside the heap for each client. A smaller answer is sent at once and not counted
   private val PieceBytes = 64 * 1024
+
+  private val unsentBytesGauge = Metric.gauge(
+    "http_unsent_response_bytes",
+    "Bytes of large API answers currently waiting in memory to be sent to clients"
+  )
+
+  private val maxUnsentBytesGauge = Metric.gauge(
+    "http_unsent_response_bytes_max",
+    "Maximum bytes of large API answers allowed to wait in memory at once"
+  )
 
   /**
     * Whether an answer is sent in pieces, so that sending it can take a while. An application can
@@ -74,7 +97,9 @@ object LargeAnswerMiddleware {
     response.body.isComplete && response.body.knownContentLength.exists(_ > PieceBytes)
 
   def make(byteLimit: ByteLimit): UIO[LargeAnswerMiddleware] =
-    Ref.make(0L).map(LargeAnswerMiddleware(_, byteLimit))
+    maxUnsentBytesGauge.set(byteLimit.toDouble) *>
+      unsentBytesGauge.set(0.0) *>
+      Ref.make(0L).map(LargeAnswerMiddleware(_, byteLimit))
 
   private def pieces(body: Body, bytes: Chunk[Byte]): Body = {
     val stream = ZStream.unfoldChunk(0)(offset =>

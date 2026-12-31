@@ -246,6 +246,10 @@ object ResourceServerSpec extends ZIOSpecDefault {
                      List("cache_lookups_total{", "cache=\"introspection\"", "result=\"miss\""),
                      List("signing_keys_loaded_timestamp_seconds "),
                      List("database_connections_max "),
+                     List("http_concurrent_requests_max "),
+                     List("http_unsent_response_bytes_max "),
+                     List("used_proof_batch_size_count "),
+                     List("used_proof_waiting "),
                      List("jvm_memory_used_bytes{")
                    )
         missing = (reply: Reply) =>

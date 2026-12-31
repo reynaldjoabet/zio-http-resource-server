@@ -7,7 +7,7 @@ import zio.Config
 import resourceserver.config.SettingReader
 import resourceserver.model.{ClientId, HttpsUrl, PositiveDuration}
 import resourceserver.model.introspection.ClientSigningKey
-import resourceserver.model.jose.Subject
+import resourceserver.model.jose.{AudienceMember, Subject}
 
 /**
   * @param uri
@@ -19,13 +19,17 @@ import resourceserver.model.jose.Subject
   *   for every request
   * @param cacheSize
   *   how many answers are kept
+  * @param assertionAudience
+  *   the `aud` of the `private_key_jwt` assertion. Defaults to `ISSUER` (FAPI 2.0), and can be set
+  *   to the introspection endpoint URI for authorization servers that expect that
   */
 final case class IntrospectionConfig(
     uri: HttpsUrl,
     clientId: ClientId,
     key: ClientSigningKey,
     cacheTime: PositiveDuration = PositiveDuration(10, SECONDS),
-    cacheSize: Int = 10_000
+    cacheSize: Int = 10_000,
+    assertionAudience: Option[AudienceMember] = None
 )
 
 object IntrospectionConfig {
@@ -36,8 +40,13 @@ object IntrospectionConfig {
       SettingReader.secret("CLIENT_PRIVATE_KEY")(ClientSigningKey.either) ++
       SettingReader
         .seconds("INTROSPECTION_CACHE_SECONDS", max = 60)
-        .withDefault(PositiveDuration(10, SECONDS)))
-      .map((uri, clientId, key, cacheTime) => IntrospectionConfig(uri, clientId, key, cacheTime))
+        .withDefault(PositiveDuration(10, SECONDS)) ++
+      SettingReader
+        .text("CLIENT_ASSERTION_AUDIENCE")(AudienceMember.either)
+        .optional)
+      .map((uri, clientId, key, cacheTime, assertionAudience) =>
+        IntrospectionConfig(uri, clientId, key, cacheTime, assertionAudience = assertionAudience)
+      )
 
   /**
     * It is also the `iss` and `sub` of the assertion, whose rule for ':' is stricter.

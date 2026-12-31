@@ -2,6 +2,7 @@ package resourceserver.http.middleware
 
 import zio.*
 import zio.http.{Handler, Middleware, Response, Routes}
+import zio.metrics.Metric
 
 import resourceserver.http.error.{ApiError, RefusalCounter}
 import resourceserver.model.ConcurrentRequestLimit
@@ -31,7 +32,10 @@ final class RequestLimitMiddleware private (
     ZIO.acquireReleaseWith(tryAcquire)(acquired => activeRequests.update(_ - 1).when(acquired)) {
       acquired =>
         if (acquired) work
-        else RefusalCounter.count(ApiError.Busy).as(ApiError.Busy.response)
+        else {
+          val busy = ApiError.Busy(ApiError.BusyReason.Concurrency)
+          RefusalCounter.count(busy).as(busy.response)
+        }
     }
 
   private val tryAcquire: UIO[Boolean] =
@@ -41,7 +45,13 @@ final class RequestLimitMiddleware private (
 
 object RequestLimitMiddleware {
 
+  private val maxConcurrentRequests = Metric.gauge(
+    "http_concurrent_requests_max",
+    "Maximum number of API requests worked on at the same moment"
+  )
+
   def make(concurrentRequestLimit: ConcurrentRequestLimit): UIO[RequestLimitMiddleware] =
-    Ref.make(0).map(RequestLimitMiddleware(_, concurrentRequestLimit))
+    maxConcurrentRequests.set(concurrentRequestLimit.toDouble) *>
+      Ref.make(0).map(RequestLimitMiddleware(_, concurrentRequestLimit))
 
 }

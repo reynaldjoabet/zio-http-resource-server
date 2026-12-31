@@ -3,6 +3,7 @@ package resourceserver.service
 import java.util.concurrent.TimeUnit.MINUTES
 
 import zio.*
+import zio.json.JsonDecoder
 import zio.test.*
 
 import resourceserver.client.introspection.IntrospectionClient
@@ -10,6 +11,7 @@ import resourceserver.config.dpop.*
 import resourceserver.model.{
   AccessRequirement,
   PositiveDuration,
+  RawClaims,
   RefusedRequest,
   Scope,
   ScopeToken,
@@ -18,7 +20,7 @@ import resourceserver.model.{
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.introspection.IntrospectionResponse
-import resourceserver.model.token.{Acr, AuthenticationRequirements}
+import resourceserver.model.token.{Acr, AuthenticationRequirements, TokenClaimsPolicy}
 import resourceserver.repository.dpop.*
 import resourceserver.service.dpop.*
 import resourceserver.service.introspection.IntrospectionService
@@ -35,26 +37,30 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       proofs: List[String],
       required: AccessRequirement = AccessRequirement(read),
       ask: IO[IntrospectionClient.Failure, IntrospectionResponse] =
-        ZIO.succeed(IntrospectionResponse(active = true))
-  ): IO[AuthError, VerifiedRequest] = decide(authorization, proofs, required, ask).mapError(_.error)
+        ZIO.succeed(IntrospectionResponse(active = true)),
+      policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
+  ): IO[AuthError, VerifiedRequest] =
+    decide(authorization, proofs, required, ask, policy).mapError(_.error)
 
   private def decide(
       authorization: List[String],
       proofs: List[String],
       required: AccessRequirement = AccessRequirement(read),
       ask: IO[IntrospectionClient.Failure, IntrospectionResponse] =
-        ZIO.succeed(IntrospectionResponse(active = true))
+        ZIO.succeed(IntrospectionResponse(active = true)),
+      policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): IO[RefusedRequest, VerifiedRequest] =
     ZIO.scoped(for {
       _                           <- TestClock.setTime(now)
       inMemoryUsedProofRepository <- InMemoryUsedProofRepository.make
-      revocation                  <- IntrospectionService.scoped(_ => ask, introspection)
+      revocation                  <- IntrospectionService.scoped(_ => ask, introspection, policy)
       accessTokenVerifier         <- AccessTokenVerifier.make(config, signingKeys)
       requestVerifier              =
         RequestVerifier(
           accessTokenVerifier,
           DpopProofVerifier(DpopProofConfig(), nonceService, inMemoryUsedProofRepository),
-          revocation
+          revocation,
+          policy
         )
       verified <- requestVerifier.verify(authorization, proofs, request, required)
     } yield verified)
@@ -281,6 +287,35 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     test("an old login is enough for a route that does not ask for one") {
       val old = token(claims = _ + secondsAgo(1_000_000))
       verify(List(s"DPoP $old"), List(proof(old))).as(assertCompletes)
+    },
+    test("decodes custom JWT and introspection claims and supports opt-in authorization_details") {
+      final case class Custom(tenant: String, authorization_details: List[String])
+          derives CanEqual,
+            JsonDecoder
+      final case class Introspected(org: String) derives CanEqual, JsonDecoder
+      val customToken = token(claims =
+        _ ++ Map(
+          "tenant"                -> "\"acme\"",
+          "authorization_details" -> """["account:1"]"""
+        )
+      )
+      val introspectionBody = """{"active":true,"org":"org-9","authorization_details":["a"]}"""
+      val response          = IntrospectionResponse(
+        active = true,
+        authorizationDetails = Some(UnreadMember),
+        rawClaims = RawClaims.of(introspectionBody.getBytes("UTF-8"))
+      )
+      verify(
+        List(s"DPoP $customToken"),
+        List(proof(customToken)),
+        ask = ZIO.succeed(response),
+        policy = TokenClaimsPolicy(allowAuthorizationDetails = true)
+      ).map(verified =>
+        assertTrue(
+          verified.claims.decodeCustomClaims[Custom] == Right(Custom("acme", List("account:1"))),
+          verified.claims.decodeIntrospectionClaims[Introspected] == Right(Introspected("org-9"))
+        )
+      )
     }
   )
 

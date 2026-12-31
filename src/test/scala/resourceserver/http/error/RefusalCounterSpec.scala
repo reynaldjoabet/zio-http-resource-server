@@ -18,7 +18,10 @@ object RefusalCounterSpec extends ZIOSpecDefault {
           ("InvalidDpopProof", "AlreadyUsed"),
         labels(AuthError.Unavailable("used proofs")) == ("Unavailable", "used proofs"),
         labels(AuthError.NoCredentials) == ("NoCredentials", ""),
-        RefusalCounter.labels(ApiError.Busy).toTuple == ("Busy", "")
+        RefusalCounter.labels(ApiError.Busy(ApiError.BusyReason.Concurrency)).toTuple ==
+          ("Busy", "concurrency"),
+        RefusalCounter.labels(ApiError.Busy(ApiError.BusyReason.UnsentBytes)).toTuple ==
+          ("Busy", "unsent_bytes")
       )
     },
     test("leaves out texts that could have a part of what a client sent") {

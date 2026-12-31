@@ -1,9 +1,9 @@
 package resourceserver.client.introspection
 
-import zio.{IO, UIO, ZIO}
+import zio.{Duration, IO, UIO, ZIO}
 
 import resourceserver.infra.{CommonCallTimer, CommonHttpClient}
-import resourceserver.model.{HttpsUrl, JsonReader}
+import resourceserver.model.{HttpsUrl, JsonReader, RawClaims}
 import resourceserver.model.introspection.{
   ClientAuthentication,
   IntrospectionRequest,
@@ -38,13 +38,16 @@ final class IntrospectionClient(
       httpResponse          <- httpClient.postForm(uri, parameters.render).mapError(Failure.Unreachable(_))
       introspectionResponse <- httpResponse.status match {
                                  case 200 =>
+                                   val bodyBytes = httpResponse.body.toArray
                                    ZIO
                                      .fromEither(
                                        JsonReader
-                                         .read[IntrospectionResponse](httpResponse.body.toArray)
+                                         .read[IntrospectionResponse](bodyBytes)
+                                         .map(_.withRawClaims(RawClaims.of(bodyBytes)))
                                      )
                                      .mapError(Failure.Malformed(_))
-                                 case 429    => ZIO.fail(Failure.TooManyRequests)
+                                 case 429 =>
+                                   ZIO.fail(Failure.TooManyRequests(httpResponse.retryAfter))
                                  case status => ZIO.fail(Failure.Refused(status))
                                }
     } yield introspectionResponse)
@@ -56,7 +59,7 @@ object IntrospectionClient {
   enum Failure derives CanEqual {
 
     case Unreachable(cause: CommonHttpClient.Failure)
-    case TooManyRequests
+    case TooManyRequests(retryAfter: Option[Duration] = None)
 
     /**
       * For example 401, when the server does not accept our key.

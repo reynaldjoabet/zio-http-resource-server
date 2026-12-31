@@ -65,8 +65,12 @@ object LargeBodiesSpec extends ZIOSpecDefault {
           List("10", "65536", "65537", Limit.toString),
         tooBig.status == 413,
         tooBig.body.contains("invalid_request"),
+        tooBig.headers.contains("x-request-id"),
+        tooBig.headers.get("x-content-type-options").contains("nosniff"),
+        tooBig.headers.contains("content-security-policy"),
         fits.body == "65536",
         other.status == 413,
+        other.headers.contains("x-request-id"),
         health.status == 413
       )
     },

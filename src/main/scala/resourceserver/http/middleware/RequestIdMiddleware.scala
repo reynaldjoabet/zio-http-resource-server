@@ -1,5 +1,6 @@
 package resourceserver.http.middleware
 
+import java.util.concurrent.ThreadLocalRandom
 import java.util.UUID
 
 import zio.*
@@ -45,6 +46,11 @@ object RequestIdMiddleware {
       case _ => newRequestId
     }
 
-  private val newRequestId: UIO[RequestId] = ZIO.succeed(RequestId.assume(UUID.randomUUID.toString))
+  private val newRequestId: UIO[RequestId] = ZIO.succeed {
+    val rng = ThreadLocalRandom.current()
+    val msb = (rng.nextLong() & 0xffffffffffff0fffL) | 0x0000000000004000L
+    val lsb = (rng.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L
+    RequestId.assume(new UUID(msb, lsb).toString)
+  }
 
 }

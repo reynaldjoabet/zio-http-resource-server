@@ -1,5 +1,7 @@
 package resourceserver.http
 
+import java.util.concurrent.TimeUnit.MINUTES
+
 import zio.*
 import zio.http.{handler, Method, Request, Response, Routes, URL}
 import zio.test.*
@@ -9,6 +11,7 @@ import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.model.{
   AccessRequirement,
   HttpsUrl,
+  PositiveDuration,
   PublicUrl,
   RefusedRequest,
   Scope as OAuthScope,
@@ -17,6 +20,7 @@ import resourceserver.model.{
 }
 import resourceserver.model.dpop.ReceivedRequest
 import resourceserver.model.error.AuthError
+import resourceserver.model.token.AuthenticationRequirements
 import resourceserver.service.RequestVerifier
 import resourceserver.testkit.TestCredentials.valueOf
 
@@ -88,7 +92,7 @@ object ApiRoutesSpec extends ZIOSpecDefault {
         ran    <- wasRun.get
       } yield assertTrue(answer.status.code == 401, !ran)
     },
-    test("with two scopes, only GET is content with the one for reading") {
+    test("with two scopes, GET and HEAD use read scope while all other methods use write scope") {
       val answer                       = handler(Response.ok)
       def routes(auth: AuthMiddleware) = auth
         .protect(
@@ -97,6 +101,7 @@ object ApiRoutesSpec extends ZIOSpecDefault {
         )(
           Routes(
             Method.GET / "accounts"    -> answer,
+            Method.HEAD / "accounts"   -> answer,
             Method.POST / "accounts"   -> answer,
             Method.PUT / "accounts"    -> answer,
             Method.PATCH / "accounts"  -> answer,
@@ -117,17 +122,62 @@ object ApiRoutesSpec extends ZIOSpecDefault {
           )
       for {
         auth    <- authMiddleware(nameScope)
-        read    <- scopeFor(auth)(Method.GET, "/accounts")
+        read    <- ZIO.foreach(List(Method.GET, Method.HEAD))(scopeFor(auth)(_, "/accounts"))
         changes <- ZIO.foreach(List(Method.POST, Method.PUT, Method.PATCH, Method.DELETE))(
                      scopeFor(auth)(_, "/accounts")
                    )
         any <- ZIO.foreach(List(Method.GET, Method.POST))(scopeFor(auth)(_, "/any"))
       } yield assertTrue(
-        read.status == 403,
-        read.challenge.contains("scope=\"accounts:read\""),
+        read.forall((status, challenge) =>
+          status == 403 && challenge.contains("scope=\"accounts:read\"")
+        ),
         (changes ++ any).forall((status, challenge) =>
           status == 403 && challenge.contains("scope=\"accounts:write\"")
         )
+      )
+    },
+    test("derives scopes automatically and supports step-up login only on write routes") {
+      val requireLogin = new RequestVerifier {
+        def verify(
+            authorizationHeaders: List[String],
+            proofHeaders: List[String],
+            receivedRequest: ReceivedRequest,
+            required: AccessRequirement
+        ): IO[RefusedRequest, VerifiedRequest] =
+          required.login match {
+            case Some(login) =>
+              ZIO.fail(RefusedRequest(AuthError.InsufficientUserAuthentication(login), None))
+            case None =>
+              ZIO.fail(RefusedRequest(AuthError.InsufficientScope(required.scope), None))
+          }
+      }
+      val readScope  = ScopeToken("accounts:read")
+      val writeScope = ScopeToken("accounts:write")
+      val stepUp     = AuthenticationRequirements(PositiveDuration(5, MINUTES))
+      for {
+        auth <- authMiddleware(requireLogin)
+        api   = ApiDefinition(a =>
+                a.protect(OAuthScope(readScope), OAuthScope(writeScope), stepUp)(
+                  Routes(
+                    Method.GET / "accounts"  -> handler(Response.ok),
+                    Method.POST / "accounts" -> handler(Response.ok)
+                  )
+                )
+              )
+        built      = api.routes(auth)
+        getReply  <- ZIO.scoped(built.routes.runZIO(Request.get("/accounts")))
+        postReply <-
+          ZIO.scoped(
+            built.routes.runZIO(Request(method = Method.POST, url = valueOf(url("/accounts"))))
+          )
+      } yield assertTrue(
+        built.scopes == Set(readScope, writeScope),
+        api.resolvedScopes(built.scopes) == List(readScope, writeScope),
+        getReply.status.code == 403,
+        postReply.status.code == 401,
+        postReply.headers
+          .get("WWW-Authenticate")
+          .exists(_.contains("insufficient_user_authentication"))
       )
     }
   ) @@ TestAspect.silentLogging

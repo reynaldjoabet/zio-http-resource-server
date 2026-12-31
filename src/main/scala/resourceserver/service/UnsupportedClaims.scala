@@ -1,6 +1,7 @@
 package resourceserver.service
 
 import resourceserver.model.error.AccessTokenError
+import resourceserver.model.token.TokenClaimsPolicy
 import resourceserver.model.UnreadMember
 
 /**
@@ -12,9 +13,15 @@ private[service] object UnsupportedClaims {
 
   def requireAbsent(
       authorizationDetails: Option[UnreadMember],
-      act: Option[UnreadMember]
+      act: Option[UnreadMember],
+      policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): Either[AccessTokenError, Unit] =
-    List("authorization_details" -> authorizationDetails, "act" -> act)
+    List(
+      Option.unless(policy.allowAuthorizationDetails)(
+        "authorization_details" -> authorizationDetails
+      ),
+      Option.unless(policy.allowAct)("act" -> act)
+    ).flatten
       .collectFirst { case (name, Some(_)) => AccessTokenError.UnsupportedClaim(name) }
       .toLeft(())
 

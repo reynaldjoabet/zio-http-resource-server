@@ -1,11 +1,14 @@
 package application
 
 import java.net.{ConnectException, InetSocketAddress, Socket}
+import java.time.Instant
+import java.util.concurrent.TimeUnit.MINUTES
 
 import scala.util.Using
 
 import zio.*
 import zio.http.{handler, Method, Request, Response, Routes}
+import zio.json.JsonDecoder
 import zio.test.*
 
 import com.augustnagro.magnum.*
@@ -13,8 +16,8 @@ import resourceserver.http.error.ApiError
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.ApiDefinition
 import resourceserver.infra.CommonDatabase
-import resourceserver.model.{Scope as OAuthScope, ScopeToken}
-import resourceserver.model.token.AccessTokenClaims
+import resourceserver.model.{PositiveDuration, Scope as OAuthScope, ScopeToken}
+import resourceserver.model.token.{AccessTokenClaims, Acr, AuthenticationRequirements}
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 
 /**
@@ -152,6 +155,54 @@ object ApplicationSpec extends ZIOSpecDefault {
             .exit
         count <- database.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
       } yield assertTrue(rollbackResult == Left("no"), rowCountExit.isFailure, count == 3L)
+    },
+    test("runs Docker-free with in-memory proof store, auto-derived scopes, step-up auth, and custom claims") {
+      final case class TenantClaims(tenant: String) derives JsonDecoder
+      val readScope   = ScopeToken("items:read")
+      val writeScope  = ScopeToken("items:write")
+      val stepUp      = AuthenticationRequirements(PositiveDuration(5, MINUTES), List(Acr("mfa")))
+      val inMemoryApi = ApiDefinition(auth =>
+        auth.protect(OAuthScope(readScope), OAuthScope(writeScope), stepUp)(
+          Routes(
+            Method.GET / "items" -> handler { (req: Request) =>
+              ZIO.serviceWith[AccessTokenClaims] { claims =>
+                val tenant = claims.decodeCustomClaims[TenantClaims].map(_.tenant).getOrElse("none")
+                val tag    = req.headers.get("X-Client-Tag").getOrElse("")
+                Response.text(s"$tenant:$tag")
+              }
+            },
+            Method.POST / "items" -> handler(Response.ok)
+          )
+        )
+      )
+      for {
+        server <- TestResourceServer.start(
+                    api = _ => ZIO.succeed(inMemoryApi),
+                    inMemoryProofStore = true
+                  )
+        readReply <- server.call(
+                       "GET",
+                       "/items",
+                       "items:read",
+                       headers = List("X-Client-Tag" -> "v2"),
+                       extraClaims = Map("tenant" -> "\"acme\"")
+                     )
+        noStepUp  <- server.call("POST", "/items", "items:write")
+        steppedUp <- server.call(
+                       "POST",
+                       "/items",
+                       "items:write",
+                       authTime = Some(Instant.now.minusSeconds(10)),
+                       acr = Some("mfa")
+                     )
+        metadata <- TestHttpClient.send(server.port, "/.well-known/oauth-protected-resource/v1")
+      } yield assertTrue(
+        readReply.status == 200,
+        readReply.body == "acme:v2",
+        noStepUp.status == 401,
+        steppedUp.status == 200,
+        metadata.body.contains(""""scopes_supported":["items:read","items:write"]""")
+      )
     }
   ) @@ TestAspect.withLiveClock @@ TestAspect.silentLogging @@ TestAspect.timeout(60.seconds)
 

@@ -28,6 +28,22 @@ object RequestMetricsMiddleware {
   private val active =
     Metric.gauge("http_requests_active", "Requests to the API that are worked on now")
 
+  private val CommonStatuses = List(
+    "200",
+    "201",
+    "204",
+    "400",
+    "401",
+    "403",
+    "404",
+    "409",
+    "413",
+    "431",
+    "500",
+    "503",
+    "cancelled"
+  )
+
   /**
     * The labels are from the pattern of the route, such as `/accounts/{id}`, and not from the
     * request: a client could send any number of different paths, and each would take memory for
@@ -41,11 +57,13 @@ object RequestMetricsMiddleware {
           MetricLabel("route", route.routePattern.pathCodec.render)
         )
         val routeDuration = duration.tagged(labels)
-        val routeActive   = active.tagged(labels)
+        val byStatus      =
+          CommonStatuses.map(code => code -> routeDuration.tagged("status", code)).toMap
+        val routeActive = active.tagged(labels)
         route.transform(handler =>
           Handler.scoped(
             Handler.fromFunctionZIO[Request](request =>
-              measured(routeDuration, routeActive, handler(request))
+              measured(routeDuration, byStatus, routeActive, handler(request))
             )
           )
         )
@@ -57,20 +75,39 @@ object RequestMetricsMiddleware {
     */
   private def measured[R](
       duration: Metric.Histogram[Double],
+      byStatus: Map[String, Metric.Histogram[Double]],
       active: Metric.Gauge[Double],
       work: ZIO[R, Response, Response]
   ): ZIO[R, Response, Response] =
     ZIO.acquireReleaseExitWith(active.increment *> Clock.nanoTime)(
       (startNanos: Long, exit: Exit[Response, Response]) =>
-        active.decrement *> Clock.nanoTime.flatMap(endNanos =>
-          duration.tagged("status", status(exit)).update((endNanos - startNanos) / 1e9)
-        )
+        active.decrement *> Clock.nanoTime.flatMap { endNanos =>
+          val code      = status(exit)
+          val histogram = byStatus.getOrElse(code, duration.tagged("status", code))
+          histogram.update((endNanos - startNanos) / 1e9)
+        }
     )(_ => work)
 
   private def status(exit: Exit[Response, Response]): String = exit match {
-    case Exit.Success(response) => response.status.code.toString
+    case Exit.Success(response) => statusCode(response.status.code)
     case Exit.Failure(cause)    =>
-      cause.failureOption.fold("cancelled")(_.status.code.toString)
+      cause.failureOption.fold("cancelled")(response => statusCode(response.status.code))
+  }
+
+  private def statusCode(code: Int): String = code match {
+    case 200   => "200"
+    case 201   => "201"
+    case 204   => "204"
+    case 400   => "400"
+    case 401   => "401"
+    case 403   => "403"
+    case 404   => "404"
+    case 409   => "409"
+    case 413   => "413"
+    case 431   => "431"
+    case 500   => "500"
+    case 503   => "503"
+    case other => other.toString
   }
 
 }

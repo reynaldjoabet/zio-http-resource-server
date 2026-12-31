@@ -24,7 +24,7 @@ object DpopNonceKey {
         Base64.getUrlDecoder.decode(text.trim.replace('+', '-').replace('/', '_'))
       if (bytes.length != 32) Left("Should be 32 bytes in base64")
       else if (bytes.distinct.length < 8) Left("Should be random")
-      else Right(DpopNonceKey(SecretKeySpec(bytes, "AES")))
+      else Right(DpopNonceKey(SecretKeySpec(bytes, "HmacSHA256")))
     } catch { case _: IllegalArgumentException => Left("Should be 32 bytes in base64") }
 
 }

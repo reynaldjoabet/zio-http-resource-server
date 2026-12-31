@@ -177,9 +177,32 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         _                              <- TestClock.adjust(11.minutes)
         tooOld                         <- signingKeyRepository.find(Some("server")).either
         _                              <- server.answerWith(Right(List(serverKey)))
-        _                              <- TestClock.adjust(7.minutes)
+        _                              <- TestClock.adjust(31.seconds)
         again                          <- signingKeyRepository.find(Some("server"))
       } yield assertTrue(still.size == 1, tooOld.isLeft, again.size == 1)
+    },
+    test("preserves JWK instances across unchanged refreshes so token cache hits survive") {
+      for {
+        calls <- Ref.make(0)
+        load   =
+          calls
+            .updateAndGet(_ + 1)
+            .map(_ => List[JWK](com.nimbusds.jose.jwk.ECKey.Builder(serverKey.toPublicJWK).build))
+        repository <- RemoteSigningKeyRepository.scoped(load, config)
+        first      <- repository.find(Some("server"))
+        _          <- TestClock.adjust(7.minutes)
+        second     <- repository.find(Some("server"))
+        count      <- calls.get
+      } yield assertTrue(count >= 2, first.size == 1, second.size == 1, first.head eq second.head)
+    },
+    test("recovers immediately on demand once expired keys can be loaded again") {
+      for {
+        (server, signingKeyRepository) <- start
+        _                              <- server.answerWith(Left(down))
+        _                              <- TestClock.adjust(61.minutes)
+        _                              <- server.answerWith(Right(List(serverKey)))
+        recovered                      <- signingKeyRepository.find(Some("server"))
+      } yield assertTrue(recovered.size == 1)
     },
     test("reads only public keys that FAPI 2.0 allows") {
       val secret        = com.nimbusds.jose.jwk.OctetSequenceKey.Builder(new Array[Byte](32)).build

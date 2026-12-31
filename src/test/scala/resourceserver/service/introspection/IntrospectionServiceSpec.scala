@@ -88,13 +88,48 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
       for {
         answer <-
           Ref.make[Either[IntrospectionClient.Failure, IntrospectionResponse]](
-            Left(IntrospectionClient.Failure.TooManyRequests)
+            Left(IntrospectionClient.Failure.TooManyRequests())
           )
         service <- IntrospectionService.scoped(_ => answer.get.absolve, config)
         failed  <- service.check(token).either
         _       <- answer.set(Right(active))
         _       <- service.check(token)
       } yield assertTrue(failed == Left(AuthError.Unavailable("introspection")))
+    },
+    test("honors Retry-After on 429 and caps excessive backoff") {
+      for {
+        calls  <- Ref.make(0)
+        answer <- Ref.make[Either[IntrospectionClient.Failure, IntrospectionResponse]](
+                    Left(IntrospectionClient.Failure.TooManyRequests(Some(5.seconds)))
+                  )
+        service <- IntrospectionService.scoped(
+                     _ => calls.update(_ + 1) *> answer.get.absolve,
+                     config
+                   )
+        first   <- service.check(token).either
+        during  <- service.check(accessToken("b")).either
+        inPause <- calls.get
+        _       <- answer.set(Right(active))
+        _       <- TestClock.adjust(5.seconds)
+        after   <- service.check(accessToken("b")).either
+        resumed <- calls.get
+        // Excessive Retry-After (e.g. 1 hour) is capped at 30 seconds
+        _      <- answer.set(Left(IntrospectionClient.Failure.TooManyRequests(Some(1.hour))))
+        _      <- service.check(accessToken("c")).either
+        _      <- answer.set(Right(active))
+        _      <- TestClock.adjust(29.seconds)
+        capped <- service.check(accessToken("d")).either
+        _      <- TestClock.adjust(2.seconds)
+        done   <- service.check(accessToken("d")).either
+      } yield assertTrue(
+        first == Left(AuthError.Unavailable("introspection")),
+        during == Left(AuthError.Unavailable("introspection")),
+        inPause == 1,
+        after.isRight,
+        resumed == 2,
+        capped == Left(AuthError.Unavailable("introspection")),
+        done.isRight
+      )
     },
     test("a client that hangs up does not stop the call for the others") {
       for {
@@ -121,7 +156,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         service <- IntrospectionService.scoped(
                      _ =>
                        calls.update(_ + 1) *> finish.await *>
-                         ZIO.fail(IntrospectionClient.Failure.TooManyRequests),
+                         ZIO.fail(IntrospectionClient.Failure.TooManyRequests()),
                      config
                    )
         waiting <- ZIO.foreach(1 to 50)(_ => service.check(token).either.fork)

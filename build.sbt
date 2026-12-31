@@ -93,7 +93,8 @@ lazy val root = (project in file("."))
       magnumZio,
       postgresql,
       hikari,
-      nativeCrypto,
+      // Optional in the published POM so downstream apps do not inherit the build machine's classifier
+      nativeCrypto             % Optional,
       zioTest                  % Test,
       zioTestSbt               % Test,
       testcontainersPostgresql % Test
@@ -118,6 +119,8 @@ lazy val bench = (project in file("bench"))
   .settings(
     name           := "zio-http-resource-server-bench",
     publish / skip := true,
+    // nativeCrypto is Optional on root, so bench adds it explicitly for JMH and load-test runs
+    libraryDependencies += nativeCrypto,
     // The native crypto library, as in the server
     Jmh / javaOptions += "--enable-native-access=ALL-UNNAMED"
   )

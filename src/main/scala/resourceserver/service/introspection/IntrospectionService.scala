@@ -1,5 +1,7 @@
 package resourceserver.service.introspection
 
+import java.time.Instant
+
 import zio.*
 
 import resourceserver.client.introspection.IntrospectionClient
@@ -8,7 +10,7 @@ import resourceserver.infra.{BoundedCache, CommonCacheCounter}
 import resourceserver.model.dpop.AccessTokenHash
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
-import resourceserver.model.token.AccessToken
+import resourceserver.model.token.{AccessToken, TokenClaimsPolicy}
 import resourceserver.service.UnsupportedClaims
 
 /**
@@ -17,19 +19,26 @@ import resourceserver.service.UnsupportedClaims
   * just before is refused.
   */
 trait IntrospectionService {
-  def check(accessToken: AccessToken): IO[AuthError, Unit]
+  def check(accessToken: AccessToken): IO[AuthError, IntrospectionResponse]
 }
 
 object IntrospectionService {
 
   private type Answer = Promise[IntrospectionClient.Failure, IntrospectionResponse]
 
-  val layer: URLayer[IntrospectionClient & IntrospectionConfig, IntrospectionService] =
+  // Cap Retry-After so a misconfigured authorization server cannot disable introspection for hours
+  private val MaxRetryAfter: Duration = 30.seconds
+
+  val layer: URLayer[
+    IntrospectionClient & IntrospectionConfig & TokenClaimsPolicy,
+    IntrospectionService
+  ] =
     ZLayer.scoped {
       for {
         introspectionClient <- ZIO.service[IntrospectionClient]
         introspectionConfig <- ZIO.service[IntrospectionConfig]
-        service             <- scoped(introspectionClient.introspect, introspectionConfig)
+        policy              <- ZIO.service[TokenClaimsPolicy]
+        service             <- scoped(introspectionClient.introspect, introspectionConfig, policy)
       } yield service
     }
 
@@ -41,23 +50,39 @@ object IntrospectionService {
   private final class LiveIntrospectionService(
       introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
       answerCache: BoundedCache[AccessTokenHash, Answer],
+      retryAfterUntil: Ref[Option[Instant]],
+      policy: TokenClaimsPolicy,
       scope: Scope
   ) extends IntrospectionService {
 
-    def check(accessToken: AccessToken): IO[AuthError, Unit] =
+    def check(accessToken: AccessToken): IO[AuthError, IntrospectionResponse] =
       ZIO
         .suspendSucceed {
           val accessTokenHash = accessToken.digest
           answerCache.get(accessTokenHash) match {
             case Some(responsePromise) =>
               CommonCacheCounter.Introspection.countHit *> responsePromise.await
-            case None => ask(accessToken, accessTokenHash)
+            case None =>
+              checkRetryAfter *> ask(accessToken, accessTokenHash)
           }
         }
         .mapError(_ => AuthError.Unavailable("introspection"))
         .flatMap(introspectionResponse =>
-          ZIO.fromEither(checkResponse(introspectionResponse)).mapError(AuthError.InvalidToken(_))
+          ZIO
+            .fromEither(checkResponse(introspectionResponse))
+            .mapError(AuthError.InvalidToken(_))
+            .as(introspectionResponse)
         )
+
+    private val checkRetryAfter: IO[IntrospectionClient.Failure, Unit] =
+      retryAfterUntil.get.flatMap {
+        case None        => ZIO.unit
+        case Some(until) =>
+          Clock.instant.flatMap(now =>
+            if (now.isBefore(until)) ZIO.fail(IntrospectionClient.Failure.TooManyRequests())
+            else ZIO.unit
+          )
+      }
 
     private def ask(
         accessToken: AccessToken,
@@ -94,12 +119,33 @@ object IntrospectionService {
                   )
                   .interruptible
                   .exit
+        _ <- updateRetryAfter(exit)
         // A failure is not kept: the next request asks again
         _ <- ZIO
                .succeed(answerCache.removeIfEqual(accessTokenHash, responsePromise))
                .when(exit.isFailure)
         _ <- responsePromise.done(exit)
       } yield ()
+
+    private def updateRetryAfter(
+        exit: Exit[IntrospectionClient.Failure, IntrospectionResponse]
+    ): UIO[Unit] =
+      exit match {
+        case Exit.Success(_)     => retryAfterUntil.set(None)
+        case Exit.Failure(cause) =>
+          cause.failureOption match {
+            case Some(IntrospectionClient.Failure.TooManyRequests(Some(delay))) if !delay.isZero =>
+              val capped = if (delay > MaxRetryAfter) MaxRetryAfter else delay
+              Clock.instant.flatMap { now =>
+                val until = now.plusNanos(capped.toNanos)
+                retryAfterUntil.update {
+                  case Some(existing) if existing.isAfter(until) => Some(existing)
+                  case _                                         => Some(until)
+                }
+              }
+            case _ => ZIO.unit
+          }
+      }
 
     private def checkResponse(
         introspectionResponse: IntrospectionResponse
@@ -108,21 +154,24 @@ object IntrospectionService {
       else
         UnsupportedClaims.requireAbsent(
           introspectionResponse.authorizationDetails,
-          introspectionResponse.act
+          introspectionResponse.act,
+          policy
         )
 
   }
 
   def scoped(
       introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
-      introspectionConfig: IntrospectionConfig
+      introspectionConfig: IntrospectionConfig,
+      policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): URIO[Scope, IntrospectionService] =
     for {
-      scope   <- ZIO.scope
-      answers <- BoundedCache.makeWithZioClock[AccessTokenHash, Answer](
+      scope           <- ZIO.scope
+      retryAfterUntil <- Ref.make(Option.empty[Instant])
+      answers         <- BoundedCache.makeWithZioClock[AccessTokenHash, Answer](
                    introspectionConfig.cacheSize.toLong,
                    Duration.fromScala(introspectionConfig.cacheTime)
                  )
-    } yield LiveIntrospectionService(introspect, answers, scope)
+    } yield LiveIntrospectionService(introspect, answers, retryAfterUntil, policy, scope)
 
 }

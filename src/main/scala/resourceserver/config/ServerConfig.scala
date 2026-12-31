@@ -1,6 +1,6 @@
 package resourceserver.config
 
-import zio.{Config, ConfigProvider, IO}
+import zio.{Config, ConfigProvider, IO, LogLevel}
 
 import resourceserver.config.database.DatabaseConfig
 import resourceserver.config.dpop.{DpopNonceConfig, ProofStoreConfig}
@@ -40,7 +40,8 @@ final case class ServerConfig(
     introspection: IntrospectionConfig,
     dpopNonce: DpopNonceConfig,
     proofStore: ProofStoreConfig,
-    environment: Environment
+    environment: Environment,
+    logLevel: LogLevel = LogLevel.Info
 )
 
 object ServerConfig {
@@ -98,6 +99,7 @@ object ServerConfig {
       SigningKeyConfig.config ++
       IntrospectionConfig.config ++
       DpopNonceConfig.config ++
+      LogLevelSetting.config ++
       environment.switch(
         Environment.Production -> proofStore(Environment.Production)
           .map(_ -> Environment.Production),
@@ -117,6 +119,7 @@ object ServerConfig {
               signingKeyConfig,
               introspection,
               dpopNonceConfig,
+              logLevel,
               (proofStoreConfig, environment)
             ) =>
           ServerConfig(
@@ -132,7 +135,8 @@ object ServerConfig {
             introspection,
             dpopNonceConfig,
             proofStoreConfig,
-            environment
+            environment,
+            logLevel
           )
       }
       .mapOrFail(serverConfig =>

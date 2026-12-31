@@ -1,5 +1,6 @@
 package resourceserver.testkit
 
+import java.time.Instant
 import java.util.concurrent.TimeUnit.SECONDS
 import java.util.UUID
 
@@ -98,13 +99,25 @@ final class TestResourceServer private (
     *
     * @param path
     *   may have a query, which is not part of the proof
+    * @param headers
+    *   extra headers sent alongside `Authorization` and `DPoP`
+    * @param authTime
+    *   optional `auth_time` claim for routes requiring recent login (RFC 9470)
+    * @param acr
+    *   optional `acr` claim for routes requiring a specific authentication context
+    * @param extraClaims
+    *   optional additional JWT claims (raw JSON values)
     */
   def call(
       method: String,
       path: String,
       scope: String,
       body: String = "",
-      user: String = "user-1"
+      user: String = "user-1",
+      headers: List[(String, String)] = Nil,
+      authTime: Option[Instant] = None,
+      acr: Option[String] = None,
+      extraClaims: Map[String, String] = Map.empty
   ): Task[Reply] = {
     def proof(token: String, nonce: Option[String]) = newProof(
       token,
@@ -117,12 +130,18 @@ final class TestResourceServer private (
     def send(token: String, proof: String) = TestHttpClient.send(
       port,
       path,
-      List("Authorization" -> s"DPoP $token", "DPoP" -> proof),
+      ("Authorization" -> s"DPoP $token") :: ("DPoP" -> proof) :: headers,
       method,
       body
     )
+    val loginClaims =
+      authTime.map(time => "auth_time" -> time.getEpochSecond.toString).toMap ++
+        acr.map(value => "acr" -> s"\"$value\"").toMap
     for {
-      token      <- newToken(_ ++ Map("scope" -> s"\"$scope\"", "sub" -> s"\"$user\""))
+      token <-
+        newToken(
+          _ ++ Map("scope" -> s"\"$scope\"", "sub" -> s"\"$user\"") ++ loginClaims ++ extraClaims
+        )
       firstReply <- proof(token, None).flatMap(send(token, _))
       reply      <-
         firstReply.headers
@@ -155,14 +174,21 @@ object TestResourceServer {
       requestLimit: ConcurrentRequestLimit = ConcurrentRequestLimit(50),
       cacheTime: PositiveDuration = PositiveDuration(0, SECONDS),
       api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
-        ZIO.succeed(ProfileRoutes.api)
+        ZIO.succeed(ProfileRoutes.api),
+      inMemoryProofStore: Boolean = false
   ): RIO[Scope, TestResourceServer] =
     for {
       authorization <- TestAuthorizationServer.start(
                          JWKSet(java.util.List.of(serverKey, serverRSAKey)),
                          apiKey
                        )
-      database    <- testDatabase.fold(TestDatabase.scoped())(ZIO.succeed(_))
+      (proofStore, environment) <-
+        if (inMemoryProofStore)
+          ZIO.succeed((ProofStoreConfig.Memory, Environment.Development))
+        else
+          testDatabase
+            .fold(TestDatabase.scoped())(ZIO.succeed(_))
+            .map(db => (ProofStoreConfig.Postgres(db.config), Environment.Production))
       serverConfig = ServerConfig(
                        HostName("127.0.0.1"),
                        // The system chooses one. One chosen here could be taken before the server has it
@@ -184,8 +210,8 @@ object TestResourceServer {
                          cacheTime = cacheTime
                        ),
                        nonceConfig,
-                       ProofStoreConfig.Postgres(database.config),
-                       Environment.Production
+                       proofStore,
+                       environment
                      )
       apiPortReady     <- Promise.make[Nothing, Port]
       metricsPortReady <- Promise.make[Nothing, Port]
