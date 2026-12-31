@@ -3,9 +3,9 @@ package resourceserver.model.error
 /**
   * Why the server does not start.
   *
-  * @param part
+  * @param component
   *   what could not be started, for the logs
   * @param reason
   *   for the logs
   */
-final case class StartupFailure(part: String, reason: Any)
+final case class StartupFailure(component: String, reason: Any)

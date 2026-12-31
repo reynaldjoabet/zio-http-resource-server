@@ -15,8 +15,8 @@ import resourceserver.model.dpop.{
   DpopNonce,
   DpopProof,
   DpopProofClaims,
+  DpopReplayKey,
   HttpTargetUri,
-  ProofId,
   ReceivedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
@@ -45,24 +45,24 @@ trait DpopProofVerifier {
     *
     * @param proofHeaders
     *   the value of every `DPoP` header
-    * @param boundTo
+    * @param expectedThumbprint
     *   the key that the access token is bound to
     */
   def verify(
       proofHeaders: List[String],
       receivedRequest: ReceivedRequest,
       accessToken: AccessToken,
-      boundTo: JwkThumbprint
+      expectedThumbprint: JwkThumbprint
   ): IO[AuthError, Option[DpopNonce]]
 
 }
 
 object DpopProofVerifier {
 
-  private val RememberedHeaders      = 10_000L
-  private val RememberTime: Duration = 5.minutes
+  private val HeaderCacheMaxUnits      = 10_000L
+  private val HeaderCacheTtl: Duration = 5.minutes
 
-  private val Ed25519Prefix: Array[Byte] =
+  private val Ed25519SpkiPrefix: Array[Byte] =
     Array(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00).map(_.toByte)
 
   private val Ps256Spec = PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1)
@@ -132,8 +132,8 @@ object DpopProofVerifier {
   }
 
   private def newHeaderCache() =
-    BoundedCache.weighted[String, VerifiedHeader](RememberedHeaders, RememberTime)((header, _) =>
-      header.length
+    BoundedCache.weighted[String, VerifiedHeader](HeaderCacheMaxUnits, HeaderCacheTtl)(
+      (header, _) => header.length
     )
 
   def make(
@@ -167,12 +167,14 @@ object DpopProofVerifier {
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
         accessToken: AccessToken,
-        boundTo: JwkThumbprint
+        expectedThumbprint: JwkThumbprint
     ): IO[AuthError, Option[DpopNonce]] =
       for {
         now             <- Clock.instant
         dpopProofClaims <-
-          ZIO.fromEither(checkProof(proofHeaders, receivedRequest, accessToken, boundTo, now))
+          ZIO.fromEither(
+            checkProof(proofHeaders, receivedRequest, accessToken, expectedThumbprint, now)
+          )
         nextNonce <- nonceService.check(dpopProofClaims.nonce).flatMap {
                        case DpopNonceService.CheckResult.Accepted(nextNonce) =>
                          ZIO.succeed(nextNonce)
@@ -180,23 +182,23 @@ object DpopProofVerifier {
                          ZIO.fail(AuthError.UseDpopNonce(freshNonce))
                      }
         // Last, so that a proof that is refused does not use up its `jti`
-        isFirstUse <- usedProofs.markUsed(
-                        ProofId(boundTo, dpopProofClaims.jti),
-                        until = acceptedUntil(dpopProofClaims)
+        isFirstUse <- usedProofs.recordIfUnused(
+                        DpopReplayKey(expectedThumbprint, dpopProofClaims.jti),
+                        expiresAt = proofExpiresAt(dpopProofClaims)
                       )
-        _ <- ZIO.fail(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)).unless(isFirstUse)
+        _ <- ZIO.fail(AuthError.InvalidDpopProof(DpopProofError.Replayed)).unless(isFirstUse)
       } yield nextNonce
 
     private def checkProof(
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
         accessToken: AccessToken,
-        boundTo: JwkThumbprint,
+        expectedThumbprint: JwkThumbprint,
         now: Instant
     ): Either[AuthError, DpopProofClaims] =
       for {
         dpopProof       <- singleProof(proofHeaders)
-        dpopProofClaims <- verifySignatureAndDecodeClaims(dpopProof, boundTo)
+        dpopProofClaims <- verifySignatureAndDecodeClaims(dpopProof, expectedThumbprint)
         _               <- checkCondition(
                dpopProofClaims.ath.exists(ath =>
                  MessageDigest.isEqual(
@@ -204,7 +206,7 @@ object DpopProofVerifier {
                    (accessToken.digest: String).getBytes(US_ASCII)
                  )
                ),
-               DpopProofError.OtherToken
+               DpopProofError.InvalidOrMissingAccessTokenHash
              )
         _ <-
           checkCondition(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
@@ -212,24 +214,24 @@ object DpopProofVerifier {
                isSameUri(dpopProofClaims.htu, receivedRequest.uri),
                DpopProofError.OtherUri
              )
-        _ <- checkCondition(!now.isAfter(acceptedUntil(dpopProofClaims)), DpopProofError.TooOld)
+        _ <- checkCondition(!now.isAfter(proofExpiresAt(dpopProofClaims)), DpopProofError.Expired)
         _ <- checkCondition(
                !dpopProofClaims.iat.isAfter(now.plusNanos(config.clockSkew.toNanos)),
-               DpopProofError.InTheFuture
+               DpopProofError.NotYetValid
              )
         _ <- checkCondition(
                dpopProofClaims.exp.forall(now.minusNanos(config.clockSkew.toNanos).isBefore(_)),
-               DpopProofError.TooOld
+               DpopProofError.Expired
              )
         _ <- checkCondition(
                dpopProofClaims.nbf.forall(!_.isAfter(now.plusNanos(config.clockSkew.toNanos))),
-               DpopProofError.InTheFuture
+               DpopProofError.NotYetValid
              )
       } yield dpopProofClaims
 
     private def verifySignatureAndDecodeClaims(
         dpopProof: DpopProof,
-        boundTo: JwkThumbprint
+        expectedThumbprint: JwkThumbprint
     ): Either[AuthError, DpopProofClaims] = {
       val compact   = dpopProof.value
       val dot1      = compact.indexOf('.')
@@ -241,9 +243,9 @@ object DpopProofVerifier {
           for {
             // Before the signature, so that the server only calculates with a key that the token names
             _ <- Either.cond(
-                   cachedHeader.thumbprint == boundTo,
+                   cachedHeader.thumbprint == expectedThumbprint,
                    (),
-                   AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
+                   AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch)
                  )
             _ <- checkCondition(
                    cachedHeader.verifySignature(compact, dot2),
@@ -258,18 +260,20 @@ object DpopProofVerifier {
 
         case None =>
           for {
-            message <- SignedJwt.read(compact).toRight(invalid(DpopProofError.Malformed))
-            _       <- checkCondition(message.hasType(JwtType.DpopProof), DpopProofError.WrongType)
-            alg     <- message.algorithm.toRight(invalid(DpopProofError.AlgorithmNotAllowed))
-            key     <-
-              message.embeddedKey.filter(!_.isPrivate).toRight(invalid(DpopProofError.NoPublicKey))
-            _ <- checkCondition(message.canBeSignedBy(key), DpopProofError.BadSignature)
+            signedJwt <- SignedJwt.read(compact).toRight(invalid(DpopProofError.Malformed))
+            _         <- checkCondition(signedJwt.hasType(JwtType.DpopProof), DpopProofError.WrongType)
+            alg       <- signedJwt.allowedAlgorithm.toRight(invalid(DpopProofError.AlgorithmNotAllowed))
+            key       <-
+              signedJwt.embeddedKey
+                .filter(!_.isPrivate)
+                .toRight(invalid(DpopProofError.InvalidOrMissingJwk))
+            _ <- checkCondition(signedJwt.canBeVerifiedBy(key), DpopProofError.BadSignature)
             // Before the signature, so that the server only calculates with a key that the token names
             keyThumbprint = thumbprint(key)
             _            <- Either.cond(
-                   keyThumbprint == boundTo,
+                   keyThumbprint == expectedThumbprint,
                    (),
-                   AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
+                   AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch)
                  )
             verifiedHeader <- buildVerifiedHeader(alg, keyThumbprint, key)
             _              <- checkCondition(
@@ -279,7 +283,7 @@ object DpopProofVerifier {
             // Cache only after the signature succeeded, so unverified headers cannot fill the cache
             _                = headerCache.put(headerB64, verifiedHeader)
             dpopProofClaims <-
-              message
+              signedJwt
                 .claims[DpopProofClaims]
                 .left
                 .map(text => invalid(DpopProofError.InvalidClaims(text)))
@@ -305,7 +309,7 @@ object DpopProofVerifier {
             Option.when(point.length == 32)(
               KeyFactory
                 .getInstance("Ed25519")
-                .generatePublic(X509EncodedKeySpec(Ed25519Prefix ++ point))
+                .generatePublic(X509EncodedKeySpec(Ed25519SpkiPrefix ++ point))
             )
           case _ => None
         }
@@ -322,13 +326,13 @@ object DpopProofVerifier {
         case Nil           => Left(invalid(DpopProofError.Missing))
         case header :: Nil =>
           DpopProof.either(header).left.map(_ => invalid(DpopProofError.Malformed))
-        case _ => Left(invalid(DpopProofError.Several))
+        case _ => Left(invalid(DpopProofError.MultipleProofs))
       }
 
     /**
       * The last moment at which the proof is accepted.
       */
-    private def acceptedUntil(dpopProofClaims: DpopProofClaims): Instant =
+    private def proofExpiresAt(dpopProofClaims: DpopProofClaims): Instant =
       dpopProofClaims.iat.plusNanos(config.maxAge.toNanos)
 
     private def checkCondition(condition: Boolean, error: DpopProofError): Either[AuthError, Unit] =
@@ -363,7 +367,7 @@ object DpopProofVerifier {
     */
   private def normalize(uri: HttpTargetUri): Option[String] =
     try {
-      val normalizedUri = URI(decodeUnreserved(uri)).normalize
+      val normalizedUri = URI(normalizePercentEncoding(uri)).normalize
       for {
         scheme <- Option(normalizedUri.getScheme).map(_.toLowerCase(Locale.ROOT))
         host   <- Option(normalizedUri.getHost).map(_.toLowerCase(Locale.ROOT))
@@ -378,7 +382,7 @@ object DpopProofVerifier {
       }
     } catch { case _: URISyntaxException => None }
 
-  private def decodeUnreserved(uri: String): String =
+  private def normalizePercentEncoding(uri: String): String =
     Encoded.replaceAllIn(
       uri,
       percentEscape => {

@@ -14,8 +14,8 @@ import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, KeyOperation, KeyUse, OctetKeyP
 import resourceserver.model.{JsonReader, RawClaims}
 
 /**
-  * A signed JWT that was read. Nothing in it can be trusted before [[isSignedBy]] is true for a key
-  * that is trusted.
+  * A signed JWT that was read. Nothing in it can be trusted before [[isVerifiedBy]] is true for a
+  * key that is trusted.
   */
 final class SignedJwt private (jws: JWSObject) {
 
@@ -24,7 +24,7 @@ final class SignedJwt private (jws: JWSObject) {
   /**
     * None for an algorithm that the FAPI 2.0 Security Profile does not allow.
     */
-  val algorithm: Option[JwsAlgorithm] =
+  val allowedAlgorithm: Option[JwsAlgorithm] =
     JwsAlgorithm.option(header.getAlgorithm.getName).filter(_.isAllowedByFapi2)
 
   /**
@@ -55,8 +55,8 @@ final class SignedJwt private (jws: JWSObject) {
     * 2048 bits (FAPI 2.0 section 5.4.1). The upper limits are our own: the sender of a DPoP proof
     * chooses its key, and one with a long exponent takes 100 times as long to check.
     */
-  def canBeSignedBy(key: JWK): Boolean = {
-    val keyMatchesAlgorithm = (algorithm, key) match {
+  def canBeVerifiedBy(key: JWK): Boolean = {
+    val keyMatchesAlgorithm = (allowedAlgorithm, key) match {
       case (Some(JwsAlgorithm.PS256), rsa: RSAKey)                               => SignedJwt.hasAcceptedSize(rsa)
       case (Some(JwsAlgorithm.ES256), ec: ECKey)                                 => ec.getCurve.equals(Curve.P_256)
       case (Some(JwsAlgorithm.Ed25519 | JwsAlgorithm.EdDSA), pair: OctetKeyPair) =>
@@ -69,8 +69,8 @@ final class SignedJwt private (jws: JWSObject) {
     Option(key.getAlgorithm).forall(_.getName == header.getAlgorithm.getName)
   }
 
-  def isSignedBy(key: JWK): Boolean =
-    canBeSignedBy(key) && {
+  def isVerifiedBy(key: JWK): Boolean =
+    canBeVerifiedBy(key) && {
       try
         key match {
           case rsa: RSAKey        => check(RSASSAVerifier(rsa.toRSAPublicKey))
@@ -96,7 +96,7 @@ final class SignedJwt private (jws: JWSObject) {
       signature.initVerify(
         KeyFactory
           .getInstance("Ed25519")
-          .generatePublic(X509EncodedKeySpec(SignedJwt.Ed25519Prefix ++ point))
+          .generatePublic(X509EncodedKeySpec(SignedJwt.Ed25519SpkiPrefix ++ point))
       )
       signature.update(jws.getSigningInput)
       signature.verify(jws.getSignature.decode)
@@ -119,7 +119,7 @@ object SignedJwt {
     * What comes before the 32 bytes of an Ed25519 public key in its X.509 form (RFC 8410 section
     * 4).
     */
-  private val Ed25519Prefix: Array[Byte] =
+  private val Ed25519SpkiPrefix: Array[Byte] =
     Array(0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00).map(_.toByte)
 
   /**

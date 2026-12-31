@@ -20,7 +20,7 @@ object ResourceServerAppSpec extends ZIOSpecDefault {
             super.write(bytes, offset, size)
           }
         }
-        val writer = ResourceServerApp.AsyncJsonOut(sink, 16)
+        val writer = ResourceServerApp.AsyncJsonLogWriter(sink, 16)
         val entry  = ResourceServerApp.LogEntry(0L, "INFO", "test", "event", None, Map.empty)
         try {
           writer.enqueue(entry)
@@ -43,7 +43,8 @@ object ResourceServerAppSpec extends ZIOSpecDefault {
                         override def write(value: Int): Unit =
                           throw new java.io.IOException(s"write failed: $value")
                       }
-                      val logger = ResourceServerApp.AsyncJsonOut(new java.io.PrintStream(sink), 2)
+                      val logger =
+                        ResourceServerApp.AsyncJsonLogWriter(new java.io.PrintStream(sink), 2)
                       logger.enqueue(
                         ResourceServerApp.LogEntry(0L, "ERROR", "test", "event", None, Map.empty)
                       )
@@ -58,7 +59,7 @@ object ResourceServerAppSpec extends ZIOSpecDefault {
     test("shutdown drains a bounded JSON queue and escapes embedded newlines") {
       ZIO.succeedBlocking {
         val sink   = ByteArrayOutputStream()
-        val writer = ResourceServerApp.AsyncJsonOut(sink, 1100)
+        val writer = ResourceServerApp.AsyncJsonLogWriter(sink, 1100)
         try
           (1 to 1000).foreach(i =>
             writer.enqueue(ResourceServerApp.LogEntry(0L, "INFO", "test", s"$i\n", None, Map.empty))

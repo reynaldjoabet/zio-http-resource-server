@@ -8,14 +8,14 @@ import scala.jdk.CollectionConverters.*
 import zio.{IO, ZIO}
 
 import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, JWKSet, KeyOperation, KeyUse, OctetKeyPair, RSAKey}
-import resourceserver.infra.{CommonCallTimer, CommonHttpClient}
+import resourceserver.infra.{DependencyCallMetrics, HttpClient}
 import resourceserver.model.jose.SignedJwt
 import resourceserver.model.HttpsUrl
 
 /**
   * Loads the keys of the authorization server from its `jwks_uri`.
   */
-final class SigningKeyClient(httpClient: CommonHttpClient, uri: HttpsUrl) {
+final class SigningKeyClient(httpClient: HttpClient, uri: HttpsUrl) {
 
   import SigningKeyClient.*
 
@@ -23,7 +23,7 @@ final class SigningKeyClient(httpClient: CommonHttpClient, uri: HttpsUrl) {
     * The public keys that can sign a token here, at least one.
     */
   val load: IO[Failure, List[JWK]] =
-    CommonCallTimer.timed(CommonCallTimer.Dependency.SigningKeys)(
+    DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.SigningKeys)(
       httpClient.get(uri).mapError(Failure.Unreachable(_)).flatMap { httpResponse =>
         httpResponse.status match {
           case 200    => ZIO.fromEither(read(String(httpResponse.body.toArray, UTF_8)))
@@ -38,7 +38,7 @@ object SigningKeyClient {
 
   enum Failure derives CanEqual {
 
-    case Unreachable(cause: CommonHttpClient.Failure)
+    case Unreachable(cause: HttpClient.Failure)
     case Refused(status: Int)
 
     /**

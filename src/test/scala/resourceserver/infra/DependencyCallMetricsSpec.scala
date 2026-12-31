@@ -4,16 +4,16 @@ import zio.*
 import zio.metrics.MetricState
 import zio.test.*
 
-object CommonCallTimerSpec extends ZIOSpecDefault {
+object DependencyCallMetricsSpec extends ZIOSpecDefault {
 
-  def spec = suite("CommonCallTimer")(
+  def spec = suite("DependencyCallMetrics")(
     test("records one duration for each dependency and outcome with the caller's tags") {
       ZIO.tagged("test", "dependency outcomes") {
         for {
-          _ <- ZIO.foreachDiscard(CommonCallTimer.Dependency.values.toList) { dependency =>
-                 CommonCallTimer.timed(dependency)(ZIO.unit) *>
-                   CommonCallTimer.timed(dependency)(ZIO.fail("failed")).either *>
-                   CommonCallTimer.timed(dependency)(ZIO.interrupt).fork.flatMap(_.await)
+          _ <- ZIO.foreachDiscard(DependencyCallMetrics.Dependency.values.toList) { dependency =>
+                 DependencyCallMetrics.timed(dependency)(ZIO.unit) *>
+                   DependencyCallMetrics.timed(dependency)(ZIO.fail("failed")).either *>
+                   DependencyCallMetrics.timed(dependency)(ZIO.interrupt).fork.flatMap(_.await)
                }
           snapshot <- ZIO.metrics
           counts    = snapshot.metrics.toList.flatMap { metric =>

@@ -6,9 +6,10 @@ import zio.test.*
 import resourceserver.client.keys.SigningKeyClient
 import resourceserver.client.keys.SigningKeyClient.Failure
 import resourceserver.config.keys.SigningKeyConfig
+import resourceserver.model.{HttpsUrl, PositiveDuration}
+import resourceserver.model.error.AuthDependency
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.{JWK, JWKSet}
-import resourceserver.model.{HttpsUrl, PositiveDuration}
 
 object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
 
@@ -103,7 +104,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     },
     test("a scheduled load clears a failed lookup without restarting the reload pause") {
       val frequent =
-        config.copy(refreshEvery = PositiveDuration(5, java.util.concurrent.TimeUnit.SECONDS))
+        config.copy(refreshInterval = PositiveDuration(5, java.util.concurrent.TimeUnit.SECONDS))
       for {
         calls <- Ref.make(0)
         load   = calls.updateAndGet(_ + 1).flatMap {
@@ -227,7 +228,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
                  case _ =>
                    started.succeed(()) *> finish.await.as(List[JWK](serverKey, serverRSAKey))
                }
-        repository <- RemoteSigningKeyRepository.scoped(load, config.copy(maxWaiting = 2))
+        repository <- RemoteSigningKeyRepository.scoped(load, config.copy(maxConcurrentWaiters = 2))
         first      <- repository.find(Some("rsa")).fork
         _          <- started.await
         second     <- repository.find(Some("rsa")).fork
@@ -237,7 +238,9 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         r1         <- first.join
         r2         <- second.join
       } yield assertTrue(
-        third == Left(resourceserver.model.error.AuthError.Unavailable("signing keys")),
+        third == Left(
+          resourceserver.model.error.AuthError.DependencyUnavailable(AuthDependency.SigningKeys)
+        ),
         r1.size == 1,
         r2.size == 1
       )

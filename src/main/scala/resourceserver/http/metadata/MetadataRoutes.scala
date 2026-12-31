@@ -22,7 +22,7 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
 
   val metadataUrl: HttpsUrl = MetadataRoutes.metadataUrl(publicUrl)
 
-  private val document: String = ProtectedResourceMetadata(
+  private val metadataJson: String = ProtectedResourceMetadata(
     // The rule of PublicUrl is stricter
     resource = ResourceIdentifier.assume(publicUrl),
     authorizationServers = List(issuer),
@@ -38,7 +38,7 @@ final class MetadataRoutes(publicUrl: PublicUrl, issuer: Issuer, scopes: List[Sc
   val routes: ApiRoutes = ApiRoutes.public(
     Routes(
       RoutePattern(Method.GET, Path.decode(metadataPath)) -> handler(
-        Response(body = Body.fromString(document))
+        Response(body = Body.fromString(metadataJson))
           .addHeader(Header.ContentType(MediaType.application.json))
       )
     )

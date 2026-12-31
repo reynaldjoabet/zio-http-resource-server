@@ -25,7 +25,7 @@ object DpopNonce extends RefinedSubtype[String, UnquotedAscii] {
   * What is remembered about a token is found by it too, so that the token itself is not kept.
   */
 type AccessTokenHash = AccessTokenHash.T
-object AccessTokenHash extends RefinedSubtype[String, SHA256Text] {
+object AccessTokenHash extends RefinedSubtype[String, Base64UrlSha256] {
 
   given CanEqual[T, T] = CanEqual.derived
 

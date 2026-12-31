@@ -5,7 +5,7 @@ import zio.http.Client
 import zio.test.*
 
 import com.nimbusds.jose.jwk.JWKSet
-import resourceserver.infra.CommonHttpClient
+import resourceserver.infra.HttpClient
 import resourceserver.model.{ByteLimit, PositiveDuration}
 
 object TestAuthorizationServerSpec extends ZIOSpecDefault {
@@ -18,8 +18,8 @@ object TestAuthorizationServerSpec extends ZIOSpecDefault {
         first  <- start
         second <- start
         _      <- ZIO.succeed(first.setDown(true))
-        env    <- CommonHttpClient.verifying(second.trust).build
-        client  = CommonHttpClient(
+        env    <- HttpClient.verifying(second.trust).build
+        client  = HttpClient(
                    env.get[Client],
                    PositiveDuration(5, java.util.concurrent.TimeUnit.SECONDS),
                    ByteLimit(4096)

@@ -8,9 +8,9 @@ import zio.{Clock, Ref, UIO, ZIO}
   *
   * The first line that is written after others were left out says how many, as `skipped`.
   */
-final class CommonLogLimiter private (state: Ref[CommonLogLimiter.State], linesPerSecond: Int) {
+final class LogRateLimiter private (state: Ref[LogRateLimiter.State], linesPerSecond: Int) {
 
-  import CommonLogLimiter.*
+  import LogRateLimiter.*
 
   def limit(line: UIO[Unit]): UIO[Unit] =
     Clock.nanoTime
@@ -32,7 +32,7 @@ final class CommonLogLimiter private (state: Ref[CommonLogLimiter.State], linesP
 
 }
 
-object CommonLogLimiter {
+object LogRateLimiter {
 
   private final case class State(second: Long, written: Int, skipped: Long)
 
@@ -45,7 +45,7 @@ object CommonLogLimiter {
 
   private val NanosPerSecond = 1_000_000_000L
 
-  def make(linesPerSecond: Int): UIO[CommonLogLimiter] =
-    Ref.make(State(Long.MinValue, 0, 0)).map(CommonLogLimiter(_, linesPerSecond))
+  def make(linesPerSecond: Int): UIO[LogRateLimiter] =
+    Ref.make(State(Long.MinValue, 0, 0)).map(LogRateLimiter(_, linesPerSecond))
 
 }

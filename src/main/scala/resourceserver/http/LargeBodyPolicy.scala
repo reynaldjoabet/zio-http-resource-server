@@ -11,7 +11,7 @@ import resourceserver.model.ByteLimit
   *
   * @param limit
   *   for each of them
-  * @param isTakenBy
+  * @param matches
   *   whether the request is for such a route, by its method and path. Its token was not checked yet
   */
-final case class LargeBodies(limit: ByteLimit, isTakenBy: Request => Boolean)
+final case class LargeBodyPolicy(limit: ByteLimit, matches: Request => Boolean)

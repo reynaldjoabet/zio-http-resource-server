@@ -35,8 +35,8 @@ object ResourceServerLoadTest extends ZIOAppDefault {
   def run: ZIO[Any, Any, Any] = ZIO.scoped {
     for {
       testResourceServer <- TestResourceServer.start(
-                              requestLimit = ConcurrentRequestLimit(200),
-                              cacheTime = PositiveDuration(10, SECONDS)
+                              maxConcurrentRequests = ConcurrentRequestLimit(200),
+                              cacheTtl = PositiveDuration(10, SECONDS)
                             )
       _ <- round(testResourceServer, 64).debug("warm-up")
       _ <- ZIO.foreachDiscard(Connections ++ Connections)(connections =>

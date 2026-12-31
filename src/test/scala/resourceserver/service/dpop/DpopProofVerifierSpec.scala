@@ -9,6 +9,7 @@ import zio.test.*
 import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.jose.{JwkThumbprint, SignedJwt}
 import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
 import resourceserver.testkit.TestCredentials.*
@@ -104,7 +105,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       (check("Ed25519", key, sign) *> check("PS256", rsa, withPS256(rsa))).as(assertCompletes)
     },
     refuses("a request without a proof", DpopProofError.Missing)(Nil),
-    refuses("two proofs", DpopProofError.Several)(List(proof(valid), proof(valid))),
+    refuses("two proofs", DpopProofError.MultipleProofs)(List(proof(valid), proof(valid))),
     refuses("a text that is not a JWT", DpopProofError.Malformed)(List("abc")),
     refuses("two proofs in one header", DpopProofError.Malformed)(
       List(s"${proof(valid)}, ${proof(valid)}")
@@ -115,7 +116,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     refuses("an algorithm with a shared secret", DpopProofError.AlgorithmNotAllowed)(
       List(proof(valid, _.updated("alg", "\"HS256\""), sign = withHS256(new Array[Byte](32))))
     ),
-    refuses("a proof without a key", DpopProofError.NoPublicKey)(List(proof(valid, _ - "jwk"))),
+    refuses("a proof without a key", DpopProofError.InvalidOrMissingJwk)(
+      List(proof(valid, _ - "jwk"))
+    ),
     test("refuses a proof that contains the private key") {
       verify(List(proof(valid, _.updated("jwk", clientKey.toJSONString)))).either.map(
         verificationResult => assertTrue(verificationResult.isLeft)
@@ -136,7 +139,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       ).either
         .map(verificationResult =>
           assertTrue(
-            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey))
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch))
           )
         )
     },
@@ -153,7 +156,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
       ).either
         .map(verificationResult =>
           assertTrue(
-            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey))
+            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch))
           )
         )
     },
@@ -202,13 +205,15 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
                     sign = _ => new Array[Byte](256)
                   )
                 )
-                .exists(_.canBeSignedBy(jwk))
+                .exists(_.canBeVerifiedBy(jwk))
             )
           )
         )
     },
-    refuses("a proof for another token", DpopProofError.OtherToken)(List(proof("another-token"))),
-    refuses("a proof without ath", DpopProofError.OtherToken)(
+    refuses("a proof for another token", DpopProofError.InvalidOrMissingAccessTokenHash)(
+      List(proof("another-token"))
+    ),
+    refuses("a proof without ath", DpopProofError.InvalidOrMissingAccessTokenHash)(
       List(proof(valid, claims = _ - "ath"))
     ),
     refuses("a proof for another method", DpopProofError.OtherMethod)(
@@ -274,16 +279,16 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         futureNbf <- verify(List(proof(valid, claims = _.updated("nbf", seconds(11))))).either
         validNbf  <- verify(List(proof(valid, claims = _.updated("nbf", seconds(10))))).either
       } yield assertTrue(
-        expired == Left(AuthError.InvalidDpopProof(DpopProofError.TooOld)),
+        expired == Left(AuthError.InvalidDpopProof(DpopProofError.Expired)),
         validExp.isRight,
-        futureNbf == Left(AuthError.InvalidDpopProof(DpopProofError.InTheFuture)),
+        futureNbf == Left(AuthError.InvalidDpopProof(DpopProofError.NotYetValid)),
         validNbf.isRight
       )
     },
-    refuses("a proof that is too old", DpopProofError.TooOld)(
+    refuses("a proof that is too old", DpopProofError.Expired)(
       List(proof(valid, claims = _.updated("iat", seconds(-61))))
     ),
-    refuses("a proof from the future", DpopProofError.InTheFuture)(
+    refuses("a proof from the future", DpopProofError.NotYetValid)(
       List(proof(valid, claims = _.updated("iat", seconds(11))))
     ),
     test("accepts a proof at both ends of its time") {
@@ -315,9 +320,9 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         _                 <- TestClock.setTime(now.plusSeconds(61))
         after             <- once.either
       } yield assertTrue(
-        again == Left(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)),
-        atTheEnd == Left(AuthError.InvalidDpopProof(DpopProofError.AlreadyUsed)),
-        after == Left(AuthError.InvalidDpopProof(DpopProofError.TooOld))
+        again == Left(AuthError.InvalidDpopProof(DpopProofError.Replayed)),
+        atTheEnd == Left(AuthError.InvalidDpopProof(DpopProofError.Replayed)),
+        after == Left(AuthError.InvalidDpopProof(DpopProofError.Expired))
       )
     },
     test("asks for a nonce when there is none, or one of another server, and gives a fresh one") {
@@ -370,13 +375,15 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     },
     test("says when the used proofs cannot be read") {
       val unavailableUsedProofRepository: UsedProofRepository =
-        (_, _) => ZIO.fail(AuthError.Unavailable("used proofs"))
+        (_, _) => ZIO.fail(AuthError.DependencyUnavailable(AuthDependency.ProofStore))
       TestClock.setTime(now) *>
         DpopProofVerifier(DpopProofConfig(), nonceService, unavailableUsedProofRepository)
           .verify(List(proof(valid)), request, accessToken(valid), bound)
           .either
           .map(verificationResult =>
-            assertTrue(verificationResult == Left(AuthError.Unavailable("used proofs")))
+            assertTrue(
+              verificationResult == Left(AuthError.DependencyUnavailable(AuthDependency.ProofStore))
+            )
           )
     }
   )

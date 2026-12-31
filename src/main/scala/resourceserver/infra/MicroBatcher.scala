@@ -12,8 +12,8 @@ import zio.*
   * once. Only what arrives while a batch is on its way is put together in the next one, and so the
   * batches grow just when that helps.
   */
-final class CommonBatcher[A, B] private (
-    queue: Queue[CommonBatcher.Waiting[A, B]],
+final class MicroBatcher[A, B] private (
+    queue: Queue[MicroBatcher.Waiting[A, B]],
     closed: Ref[Boolean]
 ) {
 
@@ -28,10 +28,10 @@ final class CommonBatcher[A, B] private (
   /**
     * The answer for this item. Fails when its batch fails, the queue is full or the batcher closes.
     */
-  def attemptCall(item: A): Task[B] =
+  def submit(item: A): Task[B] =
     for {
       answer   <- Promise.make[Throwable, B]
-      enqueued <- queue.offer(CommonBatcher.Waiting(item, answer))
+      enqueued <- queue.offer(MicroBatcher.Waiting(item, answer))
       _        <- ZIO.fail(RejectedExecutionException("Too many calls wait")).unless(enqueued)
       // An offer can race with the final drain. Check after offering so neither misses it.
       _      <- rejectIfClosed
@@ -40,7 +40,7 @@ final class CommonBatcher[A, B] private (
 
 }
 
-object CommonBatcher {
+object MicroBatcher {
 
   private final case class Waiting[A, B](item: A, answer: Promise[Throwable, B])
 
@@ -58,7 +58,7 @@ object CommonBatcher {
     */
   def scoped[A, B](maxBatch: Int, capacity: Int)(
       callAll: Chunk[A] => Task[Chunk[B]]
-  ): URIO[Scope, CommonBatcher[A, B]] = {
+  ): URIO[Scope, MicroBatcher[A, B]] = {
 
     def answerAll(batch: Chunk[Waiting[A, B]], exit: Exit[Throwable, Chunk[B]]): UIO[Unit] =
       exit match {
@@ -80,7 +80,7 @@ object CommonBatcher {
     for {
       queue  <- Queue.dropping[Waiting[A, B]](capacity)
       closed <- Ref.make(false)
-      batcher = CommonBatcher(queue, closed)
+      batcher = MicroBatcher(queue, closed)
       // Finalizers run in reverse order. Stop the worker before rejecting the remaining calls.
       _ <- ZIO.addFinalizer(closed.set(true) *> batcher.rejectPending)
       // What was taken is always answered, also when the call dies or the scope closes

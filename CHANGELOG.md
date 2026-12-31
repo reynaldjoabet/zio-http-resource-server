@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Breaking Scala API changes
+
+Recompile clients and update imports, named arguments and pattern matches. In particular,
+
+- Replace `CommonDatabase` with `PostgresDatabase`. The old `attemptConnect` and
+  `attemptTransact` are now `connect` and `transact`, returning `Task`. Use `connectOrDie`
+  and `transactOrDie` to preserve the old `UIO` behavior.
+- Use `HttpClient`, `MicroBatcher`, `ConcurrencyLimiter`, `KeyedConcurrencyLimiter`,
+  `LogRateLimiter`, `CacheMetrics`, `DependencyCallMetrics` and `RetrySchedules` from `infra`.
+- Update middleware imports to `LargeResponseMiddleware`, `ConcurrencyLimitMiddleware`
+  and `ServerLimitsMiddleware`. Use `LargeBodyPolicy` for route-specific body limits.
+- Implement `UsedProofRepository.recordIfUnused(replayKey: DpopReplayKey, expiresAt: Instant)`.
+  Construct the key with `DpopReplayKey(jkt, jti)`. Only the first use returns `true`.
+  The PostgreSQL schema and stored replay hashes are unchanged.
+- Update named arguments in `ServerConfig` to `maxConcurrentRequests`,
+  `maxConcurrentRequestsPerClient`, `maxUnsentResponseBytes`, `shutdownDrainDuration`
+  and `maxProofCleanupBatches`. Deployment environment variables are unchanged by these renames.
+- Use `cacheTtl` and `cacheMaxUnits` for introspection, `refreshInterval` and `reloadCooldown`
+  for signing keys, and `maxConcurrentWaiters` for both. Each cache unit represents 2 KiB.
+- Use `ShutdownConfig.InFlightRequestTimeout` for the shutdown request budget and
+  `LogLevelConfig` for bootstrap logging.
+- Replace `AccessRequirement.login` and `freshRevocationCheck` with `authentication`
+  and `requireFreshIntrospection`. Use `RefusedRequest.claims` for verified token claims.
+- Replace `AuthError.Unavailable(String)` with `DependencyUnavailable(AuthDependency)`.
+  Update log filters for renamed errors. In particular, the old `Revoked` log value is now
+  `Inactive` or `IntrospectionClaimMismatch`. Existing Prometheus labels remain stable.
+- Use `ApiError.RouteNotFound` for unmatched routes and `ApiError.NotFound(problem)`
+  for missing resources. HTTP status codes and response formats are unchanged.
+
 ### Deployment changes
 
 - Metrics bind to `127.0.0.1` by default. For cross-pod scraping, configure `METRICS_HOST`
@@ -15,7 +44,7 @@
 
 - Sensitive routes can use `protectWithFreshCheck` to request a new introspection answer.
   Older calls cannot overwrite that result in the local cache. Implementations of
-  `IntrospectionService.check` must accept the new `fresh` argument.
+  `IntrospectionService.introspect` must accept the new `bypassCache` argument.
 - DPoP validation checks optional `exp` and `nbf` claims and ignores query and fragment
   components when comparing the target URI.
 - Requests beyond the waiting limits for introspection or signing key refresh receive 503.

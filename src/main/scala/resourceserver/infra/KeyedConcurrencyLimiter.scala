@@ -9,7 +9,7 @@ import zio.*
   * cannot occupy every slot of `MAX_CONCURRENT_REQUESTS`. Uses per-bucket atomic `compute` updates
   * and removes idle keys so memory stays bounded by active clients.
   */
-final class CommonKeyedLimiter[K <: AnyRef] private (
+final class KeyedConcurrencyLimiter[K <: AnyRef] private (
     counts: ConcurrentHashMap[K, Integer],
     maxPerKey: Int
 ) {
@@ -46,9 +46,9 @@ final class CommonKeyedLimiter[K <: AnyRef] private (
 
 }
 
-object CommonKeyedLimiter {
+object KeyedConcurrencyLimiter {
 
-  def make[K <: AnyRef](maxPerKey: Int): UIO[CommonKeyedLimiter[K]] =
-    ZIO.succeed(new CommonKeyedLimiter[K](ConcurrentHashMap(), maxPerKey))
+  def make[K <: AnyRef](maxPerKey: Int): UIO[KeyedConcurrencyLimiter[K]] =
+    ZIO.succeed(new KeyedConcurrencyLimiter[K](ConcurrentHashMap(), maxPerKey))
 
 }

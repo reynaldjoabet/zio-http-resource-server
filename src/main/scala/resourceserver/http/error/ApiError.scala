@@ -11,13 +11,13 @@ import resourceserver.model.error.{AuthError, ErrorCode, ErrorDescription, Error
   */
 enum ApiError derives CanEqual {
 
-  case Refused(error: AuthError)
+  case AuthFailed(error: AuthError)
 
   /**
     * A server capacity limit was reached.
     */
-  case Busy(reason: ApiError.BusyReason)
-  case TookTooLong
+  case Overloaded(reason: ApiError.OverloadReason)
+  case TimedOut
 
   /**
     * The headers together are longer than any token and proof need.
@@ -28,18 +28,18 @@ enum ApiError derives CanEqual {
     * Longer than this route takes.
     */
   case BodyTooLarge
-  case NotFound
+  case RouteNotFound
 
   // What the routes of an application refuse. The problem is for the developer of the client, and says nothing about data of others
 
-  case Invalid(problem: String)
+  case BadRequest(problem: String)
   case Forbidden(problem: String)
 
   /**
     * Something that the request names is not there, or belongs to somebody else: the answer is the
     * same, so that nobody finds out what others have.
     */
-  case Missing(problem: String)
+  case NotFound(problem: String)
 
   /**
     * The request is right, but not for how things are now.
@@ -56,13 +56,14 @@ enum ApiError derives CanEqual {
 object ApiError {
 
   /**
-    * Which limit caused a 503 Busy refusal. Kept out of client responses and used only in metrics.
+    * Which limit caused a 503 Overloaded refusal. Kept out of client responses and used only in
+    * metrics.
     */
-  enum BusyReason(val label: String) derives CanEqual {
+  enum OverloadReason(val label: String) derives CanEqual {
 
-    case Concurrency       extends BusyReason("concurrency")
-    case ClientConcurrency extends BusyReason("client_concurrency")
-    case UnsentBytes       extends BusyReason("unsent_bytes")
+    case Concurrency       extends OverloadReason("concurrency")
+    case ClientConcurrency extends OverloadReason("client_concurrency")
+    case UnsentBytes       extends OverloadReason("unsent_bytes")
 
   }
 
@@ -72,24 +73,24 @@ object ApiError {
       * For a refusal, as in RFC 6750 section 3.1 and RFC 9449 section 7.1.
       */
     def status: Status = apiError match {
-      case Refused(AuthError.NoCredentials)                     => Status.Unauthorized
-      case Refused(AuthError.InvalidRequest)                    => Status.BadRequest
-      case Refused(AuthError.InvalidToken(_))                   => Status.Unauthorized
-      case Refused(AuthError.InvalidDpopProof(_))               => Status.Unauthorized
-      case Refused(AuthError.UseDpopNonce(_))                   => Status.Unauthorized
-      case Refused(AuthError.InsufficientScope(_))              => Status.Forbidden
-      case Refused(AuthError.InsufficientUserAuthentication(_)) => Status.Unauthorized
-      case Refused(AuthError.Unavailable(_))                    => Status.ServiceUnavailable
-      case Busy(_)                                              => Status.ServiceUnavailable
-      case TookTooLong                                          => Status.ServiceUnavailable
-      case HeadersTooLarge                                      => Status.RequestHeaderFieldsTooLarge
-      case BodyTooLarge                                         => Status.RequestEntityTooLarge
-      case NotFound                                             => Status.NotFound
-      case Invalid(_)                                           => Status.BadRequest
-      case Forbidden(_)                                         => Status.Forbidden
-      case Missing(_)                                           => Status.NotFound
-      case Conflict(_)                                          => Status.Conflict
-      case Internal                                             => Status.InternalServerError
+      case AuthFailed(AuthError.MissingOrUnsupportedCredentials)   => Status.Unauthorized
+      case AuthFailed(AuthError.InvalidRequest)                    => Status.BadRequest
+      case AuthFailed(AuthError.InvalidToken(_))                   => Status.Unauthorized
+      case AuthFailed(AuthError.InvalidDpopProof(_))               => Status.Unauthorized
+      case AuthFailed(AuthError.UseDpopNonce(_))                   => Status.Unauthorized
+      case AuthFailed(AuthError.InsufficientScope(_))              => Status.Forbidden
+      case AuthFailed(AuthError.InsufficientUserAuthentication(_)) => Status.Unauthorized
+      case AuthFailed(AuthError.DependencyUnavailable(_))          => Status.ServiceUnavailable
+      case Overloaded(_)                                           => Status.ServiceUnavailable
+      case TimedOut                                                => Status.ServiceUnavailable
+      case HeadersTooLarge                                         => Status.RequestHeaderFieldsTooLarge
+      case BodyTooLarge                                            => Status.RequestEntityTooLarge
+      case RouteNotFound                                           => Status.NotFound
+      case BadRequest(_)                                           => Status.BadRequest
+      case Forbidden(_)                                            => Status.Forbidden
+      case NotFound(_)                                             => Status.NotFound
+      case Conflict(_)                                             => Status.Conflict
+      case Internal                                                => Status.InternalServerError
     }
 
     /**
@@ -106,19 +107,19 @@ object ApiError {
     }
 
     private def document: ErrorResponse = apiError match {
-      case Refused(refused)      => refusal(refused)
-      case Busy(_) | TookTooLong => unavailable
-      case HeadersTooLarge       =>
+      case AuthFailed(refused)      => refusal(refused)
+      case Overloaded(_) | TimedOut => unavailable
+      case HeadersTooLarge          =>
         ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The headers are too large")))
       case BodyTooLarge =>
         ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The body is too large")))
-      case NotFound =>
+      case RouteNotFound =>
         ErrorResponse(ErrorCode("not_found"), Some(ErrorDescription("There is nothing here")))
-      case Invalid(problem)   => ErrorResponse(ErrorCode.InvalidRequest, describe(problem))
-      case Forbidden(problem) => ErrorResponse(ErrorCode("forbidden"), describe(problem))
-      case Missing(problem)   => ErrorResponse(ErrorCode("not_found"), describe(problem))
-      case Conflict(problem)  => ErrorResponse(ErrorCode("conflict"), describe(problem))
-      case Internal           =>
+      case BadRequest(problem) => ErrorResponse(ErrorCode.InvalidRequest, describe(problem))
+      case Forbidden(problem)  => ErrorResponse(ErrorCode("forbidden"), describe(problem))
+      case NotFound(problem)   => ErrorResponse(ErrorCode("not_found"), describe(problem))
+      case Conflict(problem)   => ErrorResponse(ErrorCode("conflict"), describe(problem))
+      case Internal            =>
         ErrorResponse(ErrorCode("internal_error"), Some(ErrorDescription("The request failed")))
     }
 
@@ -129,10 +130,10 @@ object ApiError {
     */
   def challenge(authError: AuthError): Option[DpopChallenge] = authError match {
     // Without credentials there should be no error code (RFC 6750 section 3.1)
-    case AuthError.NoCredentials       => Some(DpopChallenge())
-    case AuthError.InvalidRequest      => Some(DpopChallenge(error = Some(ErrorCode.InvalidRequest)))
-    case AuthError.InvalidToken(_)     => Some(DpopChallenge(error = Some(ErrorCode.InvalidToken)))
-    case AuthError.InvalidDpopProof(_) =>
+    case AuthError.MissingOrUnsupportedCredentials => Some(DpopChallenge())
+    case AuthError.InvalidRequest                  => Some(DpopChallenge(error = Some(ErrorCode.InvalidRequest)))
+    case AuthError.InvalidToken(_)                 => Some(DpopChallenge(error = Some(ErrorCode.InvalidToken)))
+    case AuthError.InvalidDpopProof(_)             =>
       Some(DpopChallenge(error = Some(ErrorCode.InvalidDpopProof)))
     case AuthError.UseDpopNonce(_)                  => Some(DpopChallenge(error = Some(ErrorCode.UseDpopNonce)))
     case AuthError.InsufficientScope(requiredScope) =>
@@ -144,11 +145,11 @@ object ApiError {
           login = Some(authenticationRequirements)
         )
       )
-    case AuthError.Unavailable(_) => None
+    case AuthError.DependencyUnavailable(_) => None
   }
 
   private def refusal(authError: AuthError): ErrorResponse = authError match {
-    case AuthError.NoCredentials =>
+    case AuthError.MissingOrUnsupportedCredentials =>
       ErrorResponse(ErrorCode("unauthorized"), Some(ErrorDescription("An access token is needed")))
     case AuthError.InvalidRequest =>
       ErrorResponse(
@@ -180,7 +181,7 @@ object ApiError {
         ErrorCode.InsufficientUserAuthentication,
         Some(ErrorDescription("The user has to log in again for this"))
       )
-    case AuthError.Unavailable(_) => unavailable
+    case AuthError.DependencyUnavailable(_) => unavailable
   }
 
   // Enough for a list of what is wrong in a file, and not for a whole file

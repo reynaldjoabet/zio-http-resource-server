@@ -13,7 +13,7 @@ enum AuthError derives CanEqual {
   /**
     * The request has no access token, or credentials of a scheme that this API does not know.
     */
-  case NoCredentials
+  case MissingOrUnsupportedCredentials
 
   /**
     * Several `Authorization` headers, or one that is malformed.
@@ -45,6 +45,6 @@ enum AuthError derives CanEqual {
     * The authorization server or the used proofs cannot be asked, so nothing can be decided. The
     * request is refused, but the client did nothing wrong.
     */
-  case Unavailable(dependency: String)
+  case DependencyUnavailable(dependency: AuthDependency)
 
 }

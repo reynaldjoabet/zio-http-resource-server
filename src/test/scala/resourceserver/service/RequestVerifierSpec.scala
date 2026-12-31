@@ -19,6 +19,7 @@ import resourceserver.model.{
   VerifiedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.introspection.{IntrospectionConfirmation, IntrospectionResponse}
 import resourceserver.model.jose.NumericDate
 import resourceserver.model.token.{Acr, AuthenticationRequirements, TokenClaimsPolicy}
@@ -36,17 +37,17 @@ object RequestVerifierSpec extends ZIOSpecDefault {
   private def verify(
       authorization: List[String],
       proofs: List[String],
-      required: AccessRequirement = AccessRequirement(read),
+      requirement: AccessRequirement = AccessRequirement(read),
       ask: IO[IntrospectionClient.Failure, IntrospectionResponse] =
         ZIO.succeed(IntrospectionResponse(active = true)),
       policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): IO[AuthError, VerifiedRequest] =
-    decide(authorization, proofs, required, ask, policy).mapError(_.error)
+    decide(authorization, proofs, requirement, ask, policy).mapError(_.error)
 
   private def decide(
       authorization: List[String],
       proofs: List[String],
-      required: AccessRequirement = AccessRequirement(read),
+      requirement: AccessRequirement = AccessRequirement(read),
       ask: IO[IntrospectionClient.Failure, IntrospectionResponse] =
         ZIO.succeed(IntrospectionResponse(active = true)),
       policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
@@ -63,7 +64,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
           revocation,
           policy
         )
-      verified <- requestVerifier.verify(authorization, proofs, request, required)
+      verified <- requestVerifier.verify(authorization, proofs, request, requirement)
     } yield verified)
 
   private def refuses(
@@ -85,7 +86,9 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       verify(List(s"DPoP $changed"), List(proof(changed))).either
         .map(verificationResult =>
           assertTrue(
-            verificationResult == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey))
+            verificationResult == Left(
+              AuthError.InvalidToken(AccessTokenError.UnsupportedSenderConstraint)
+            )
           )
         )
     }
@@ -121,11 +124,11 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         )
         .as(assertCompletes)
     },
-    refuses("a request without credentials", AuthError.NoCredentials)(Nil),
-    refuses("another scheme", AuthError.NoCredentials)(List("Basic YTpi")),
+    refuses("a request without credentials", AuthError.MissingOrUnsupportedCredentials)(Nil),
+    refuses("another scheme", AuthError.MissingOrUnsupportedCredentials)(List("Basic YTpi")),
     refuses(
       "a bound token that is sent as Bearer",
-      AuthError.InvalidToken(AccessTokenError.SentAsBearer)
+      AuthError.InvalidToken(AccessTokenError.BearerSchemeNotAllowed)
     )(
       List(s"Bearer ${token()}")
     ),
@@ -150,7 +153,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         List(proof(valid)),
         ask = ZIO.succeed(IntrospectionResponse(active = false))
       ).either.map(verificationResult =>
-        assertTrue(verificationResult == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
+        assertTrue(verificationResult == Left(AuthError.InvalidToken(AccessTokenError.Inactive)))
       )
     },
     test("refuses every token when the authorization server cannot be asked") {
@@ -160,7 +163,9 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         List(proof(valid)),
         ask = ZIO.fail(IntrospectionClient.Failure.Refused(500))
       ).either.map(verificationResult =>
-        assertTrue(verificationResult == Left(AuthError.Unavailable("introspection")))
+        assertTrue(
+          verificationResult == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection))
+        )
       )
     },
     test("does not ask about a token whose sender has not proved to have the key") {
@@ -245,7 +250,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       val forged                                      = token(sign = withES256(otherKey))
       val old                                         = token(claims = _.updated("exp", (now.getEpochSecond - 60).toString))
       def sender(token: String, proofs: List[String]) =
-        decide(List(s"DPoP $token"), proofs).flip.map(_.token.map(_.sub: String))
+        decide(List(s"DPoP $token"), proofs).flip.map(_.claims.map(_.sub: String))
       for {
         stolen <- sender(valid, Nil)
         fake   <- sender(forged, List(proof(forged)))
@@ -366,13 +371,15 @@ object RequestVerifierSpec extends ZIOSpecDefault {
           ask(consistent.copy(scope = Some("other:read")))
       } yield assertTrue(
         ok.isRight,
-        bearerDowngrade == Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)),
-        wrongKey == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)),
-        certBinding == Left(AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)),
+        bearerDowngrade == Left(
+          AuthError.InvalidToken(AccessTokenError.UnsupportedSenderConstraint)
+        ),
+        wrongKey == Left(AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch)),
+        certBinding == Left(AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch)),
         wrongIssuer == Left(AuthError.InvalidToken(AccessTokenError.WrongIssuer)),
-        wrongSubject == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
-        wrongClient == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
-        wrongJti == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
+        wrongSubject == Left(AuthError.InvalidToken(AccessTokenError.IntrospectionClaimMismatch)),
+        wrongClient == Left(AuthError.InvalidToken(AccessTokenError.IntrospectionClaimMismatch)),
+        wrongJti == Left(AuthError.InvalidToken(AccessTokenError.IntrospectionClaimMismatch)),
         expired == Left(AuthError.InvalidToken(AccessTokenError.Expired)),
         downgradedScope == Left(AuthError.InsufficientScope(read))
       )

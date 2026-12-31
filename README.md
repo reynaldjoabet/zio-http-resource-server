@@ -58,7 +58,7 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
 
   def api(
       serverConfig: ServerConfig,
-      database: Option[CommonDatabase]
+      database: Option[PostgresDatabase]
   ): ZIO[Scope, Throwable, ApiDefinition] =
     ZIO.succeed(ApiDefinition(auth => AccountRoutes(auth).routes))
 
@@ -73,7 +73,7 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   only when routes enforce those claims. Raw JWT and introspection payloads larger than 8 KiB
   remain available to the current request but bypass their respective caches.
 - **Large bodies:** a body can have at most 64 KB. For a route that takes files, give `ApiDefinition` a
-  `LargeBodies(limit, isTakenBy)` as its third argument. Everything else keeps the usual limit. A file is in memory as
+  `LargeBodyPolicy(limit, matches)` as its third argument. Everything else keeps the usual limit. A file is in memory as
   a whole, so limit how many can come at once.
 - **Database:** `database` is the pool that the used proofs share, with a limit of 2 seconds for each call.
   The used proofs need one connection of it at a time. It is `None` with `PROOF_STORE=memory`. `requireTables` stops the start when a migration is missing.
@@ -81,10 +81,10 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
 - **Background work:** start it with `forkScoped`. It stops after the last request and before the database closes.
 - **Settings of its own:** give a class with both, and `(ServerConfig.config ++ MyConfig.config).map(...)`. All
   mistakes are then reported at once.
-- **Errors:** `ApiError.Invalid`, `Forbidden`, `Missing` and `Conflict` have the same JSON as the errors of the
+- **Errors:** `ApiError.BadRequest`, `Forbidden`, `NotFound` and `Conflict` have the same JSON as the errors of the
   server.
-- **Calls to other systems:** `CommonHttpClient` has `get`, `post`, `postForm`, `put` and `delete`, with a limit for the
-  time and for the size of the answer. Build its client with `CommonHttpClient.verifying`, which checks certificates.
+- **Calls to other systems:** `HttpClient` has `get`, `post`, `postForm`, `put` and `delete`, with a limit for the
+  time and for the size of the answer. Build its client with `HttpClient.verifying`, which checks certificates.
   It calls any address that it is given, also inside your network, so check one that a user can choose. `post` is
   never sent twice; use `put` and `delete` only where doing it twice has the same result.
 - **Logging:** The JSON writer reserves 4,096 of its 65,536 slots for warnings, errors and fatal events.
@@ -110,7 +110,7 @@ The server only takes `ApiRoutes`, so a route without `protect` does not compile
 token, write `ApiRoutes.public(Routes(...))` and say why.
 
 For routes that read and change data, `protect(read, write)` takes two scopes: `GET` and `HEAD` need the first one and
-every other method the second. `protect(read, write, writeLogin)` additionally requires recent or step-up user
+every other method the second. `protect(read, write, writeAuthentication)` additionally requires recent or step-up user
 authentication for mutating routes. For sensitive routes (such as payments or deletions), `protectWithFreshCheck`
 asks the authorization server on each request. A fresh check supersedes older pending cache writes
 on that instance. Requests already waiting for an earlier answer can still finish with it.
@@ -240,7 +240,7 @@ It looks like this. Which fields it has, such as `accounts`, is up to you and yo
 
 This server refuses such a token, because it would let the app see all accounts otherwise. To use it, read it in
 `AccessTokenClaims` or `IntrospectionResponse`, where it is an `UnreadMember` now, no longer refuse it in
-`UnsupportedClaims`, and check both in the route: Anna may use the account, and the app may see it. Keycloak
+`TokenClaimsPolicyValidator`, and check both in the route: Anna may use the account, and the app may see it. Keycloak
 26.8.2 refuses it, so there it has to be your own database.
 
 If only your own apps use the API, and may see all that their user can see, you need none of this.
@@ -364,7 +364,7 @@ This project is not deployed itself: an application that uses it is. This is wha
 | What | How long | Where it is set |
 |---|---|---|
 | Reuse of an active introspection result | 10 seconds by default from the start of the lookup. Fresh routes skip reuse | `INTROSPECTION_CACHE_SECONDS` |
-| A withdrawn signing key still works | About 5 minutes, or up to 1 hour if the JWKS endpoint is unreachable | `refreshEvery` and `maxAge` in `SigningKeyConfig` |
+| A withdrawn signing key still works | About 5 minutes, or up to 1 hour if the JWKS endpoint is unreachable | `refreshInterval` and `maxAge` in `SigningKeyConfig` |
 | A DPoP nonce is accepted | 5 minutes from issuance | `lifetime` in `DpopNonceConfig` |
 | A DPoP proof is accepted | 60 seconds, single use | `maxAge` in `DpopProofConfig` |
 
@@ -378,7 +378,7 @@ Tested with Keycloak 26.8.2. This server refuses the tokens that it makes by def
 | Each app | Attribute `access.token.header.type.rfc9068` = `true` | `typ` is `JWT` and not `at+jwt`: `WrongType` |
 | Each app | A mapper "Hardcoded claim": `client_id` with the id of this app, in the access token | The claim is missing from the tokens of users: `InvalidClaims` |
 | Each app | A mapper "Audience" with your `AUDIENCE` as custom audience | `WrongAudience` |
-| Each app | A mapper "Audience" with the client of this API (`CLIENT_ID`) as client audience | The introspection answers `active: false`: `Revoked` |
+| Each app | A mapper "Audience" with the client of this API (`CLIENT_ID`) as client audience | The introspection answers `active: false`: `Inactive` |
 | The client of this API | Login with a signed JWT, and the public key of `CLIENT_PRIVATE_KEY` | The introspection is refused: 503 |
 | Each app | The client scope `basic`, which every new app has, for `auth_time` | Routes with `AuthenticationRequirements` answer 401 |
 | Realm | A client scope for each scope of the routes, such as `profile:read` | 403 |
@@ -449,6 +449,10 @@ Each line is a JSON object. These two say who used the API and how:
 Prometheus reads them from `http://<server>:9464/metrics`. That port has no login, so let only
 Prometheus reach it: do not publish it, and in Kubernetes use a `NetworkPolicy`. The metrics hold no
 tokens, and nothing that a client sent. They can still be read while the server drains.
+
+The `requests_refused_total` labels retain their historical names for dashboard compatibility.
+For example, `Replayed` in logs maps to `AlreadyUsed` in metrics. Both `Inactive` and
+`IntrospectionClaimMismatch` map to `Revoked`. Use the logs to distinguish those causes.
 
 | Metric | Labels | What it says |
 |---|---|---|

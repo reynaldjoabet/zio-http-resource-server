@@ -13,8 +13,8 @@ import resourceserver.model.token.{
   AccessToken,
   AccessTokenClaims,
   AuthenticationRequirements,
+  HttpAuthToken68,
   SenderConstraint,
-  Token68,
   TokenClaimsPolicy
 }
 import resourceserver.service.dpop.DpopProofVerifier
@@ -37,14 +37,14 @@ trait RequestVerifier {
     *   the value of every `Authorization` header, as it was sent
     * @param proofHeaders
     *   the value of every `DPoP` header, as it was sent
-    * @param required
+    * @param requirement
     *   what the token needs
     */
   def verify(
       authorizationHeaders: List[String],
       proofHeaders: List[String],
       receivedRequest: ReceivedRequest,
-      required: AccessRequirement
+      requirement: AccessRequirement
   ): IO[RefusedRequest, VerifiedRequest]
 
 }
@@ -75,14 +75,14 @@ object RequestVerifier {
         authorizationHeaders: List[String],
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
-        required: AccessRequirement
+        requirement: AccessRequirement
     ): IO[RefusedRequest, VerifiedRequest] =
       ZIO
-        .fromEither(readAccessToken(authorizationHeaders))
+        .fromEither(extractDpopAccessToken(authorizationHeaders))
         .mapError(RefusedRequest(_, None))
         .flatMap { token =>
           tokenVerifier.verify(token).mapError(RefusedRequest(_, None)).flatMap { claims =>
-            checkAccess(token, claims, proofHeaders, receivedRequest, required)
+            checkAccess(token, claims, proofHeaders, receivedRequest, requirement)
               .mapError(RefusedRequest(_, Some(claims)))
           }
         }
@@ -96,13 +96,13 @@ object RequestVerifier {
         accessTokenClaims: AccessTokenClaims,
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
-        required: AccessRequirement
+        requirement: AccessRequirement
     ): IO[AuthError, VerifiedRequest] =
       for {
-        key <- ZIO.fromEither(boundKey(accessTokenClaims))
+        key <- ZIO.fromEither(extractDpopKeyThumbprint(accessTokenClaims))
         _   <- ZIO
                .fromEither(
-                 UnsupportedClaims.requireAbsent(
+                 TokenClaimsPolicyValidator.validate(
                    accessTokenClaims.authorizationDetails,
                    accessTokenClaims.act,
                    policy
@@ -112,7 +112,10 @@ object RequestVerifier {
         nextNonce <- proofVerifier.verify(proofHeaders, receivedRequest, accessToken, key)
         // After the proof, so that only the holder of the key makes us ask the authorization server
         introspectionResponse <-
-          introspectionService.check(accessToken, fresh = required.freshRevocationCheck)
+          introspectionService.introspect(
+            accessToken,
+            bypassCache = requirement.requireFreshIntrospection
+          )
         _ <- ZIO.fromEither(
                checkIntrospectionConsistency(accessTokenClaims, key, introspectionResponse)
              )
@@ -126,19 +129,21 @@ object RequestVerifier {
                  )
              }
         _ <- ZIO
-               .fail(AuthError.InsufficientScope(required.scope))
+               .fail(AuthError.InsufficientScope(requirement.scope))
                .unless(
-                 accessTokenClaims.scope.exists(_.includes(required.scope)) &&
+                 accessTokenClaims.scope.exists(_.includes(requirement.scope)) &&
                    introspectionResponse.scope
-                     .forall(raw => Scope.either(raw).exists(_.includes(required.scope)))
+                     .forall(raw => Scope.either(raw).exists(_.includes(requirement.scope)))
                )
-        _ <- required.login match {
-               case None        => ZIO.unit
-               case Some(login) =>
+        _ <- requirement.authentication match {
+               case None                 => ZIO.unit
+               case Some(authentication) =>
                  Clock.instant.flatMap(now =>
                    ZIO
-                     .fail(AuthError.InsufficientUserAuthentication(login))
-                     .unless(meetsLoginRequirements(accessTokenClaims, login, now))
+                     .fail(AuthError.InsufficientUserAuthentication(authentication))
+                     .unless(
+                       meetsAuthenticationRequirements(accessTokenClaims, authentication, now)
+                     )
                  )
              }
       } yield VerifiedRequest(
@@ -152,19 +157,21 @@ object RequestVerifier {
       */
     private def checkIntrospectionConsistency(
         claims: AccessTokenClaims,
-        boundKey: JwkThumbprint,
+        extractDpopKeyThumbprint: JwkThumbprint,
         introspection: IntrospectionResponse
     ): Either[AuthError, Unit] =
       for {
         _ <- Either.cond(
                introspection.tokenType.forall(_.equalsIgnoreCase(AuthScheme.DPoP)),
                (),
-               AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey)
+               AuthError.InvalidToken(AccessTokenError.UnsupportedSenderConstraint)
              )
         _ <- Either.cond(
-               introspection.cnf.forall(c => c.x5tS256.isEmpty && c.jkt.contains(boundKey: String)),
+               introspection.cnf.forall(c =>
+                 c.x5tS256.isEmpty && c.jkt.contains(extractDpopKeyThumbprint: String)
+               ),
                (),
-               AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
+               AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch)
              )
         _ <- Either.cond(
                introspection.iss.forall(_ == (claims.iss: String)),
@@ -176,28 +183,28 @@ object RequestVerifier {
                  introspection.clientId.forall(_ == (claims.clientId: String)) &&
                  introspection.jti.forall(_ == (claims.jti: String)),
                (),
-               AuthError.InvalidToken(AccessTokenError.Revoked)
+               AuthError.InvalidToken(AccessTokenError.IntrospectionClaimMismatch)
              )
       } yield ()
 
-    private def meetsLoginRequirements(
+    private def meetsAuthenticationRequirements(
         accessTokenClaims: AccessTokenClaims,
-        login: AuthenticationRequirements,
+        authentication: AuthenticationRequirements,
         now: Instant
     ): Boolean =
       accessTokenClaims.authTime.exists(authenticatedAt =>
-        !now.isAfter(authenticatedAt.plusNanos(login.maxAge.toNanos))
+        !now.isAfter(authenticatedAt.plusNanos(authentication.maxAge.toNanos))
       ) &&
-        (login.acrValues.isEmpty ||
+        (authentication.acrValues.isEmpty ||
           accessTokenClaims.acr.exists(tokenAcr =>
-            login.acrValues.exists(allowedAcr => (allowedAcr: String) == tokenAcr)
+            authentication.acrValues.exists(allowedAcr => (allowedAcr: String) == tokenAcr)
           ))
 
-    private def readAccessToken(
+    private def extractDpopAccessToken(
         authorizationHeaders: List[String]
     ): Either[AuthError, AccessToken] =
       authorizationHeaders match {
-        case Nil           => Left(AuthError.NoCredentials)
+        case Nil           => Left(AuthError.MissingOrUnsupportedCredentials)
         case header :: Nil =>
           val space = header.indexOf(' ')
           val name  = if (space < 0) header else header.substring(0, space)
@@ -208,23 +215,25 @@ object RequestVerifier {
               while (start < header.length && header.charAt(start) == ' ') start += 1
               header
                 .substring(start)
-                .refineEither[Token68]
+                .refineEither[HttpAuthToken68]
                 .flatMap(AccessToken.either)
                 .left
                 .map(_ => AuthError.InvalidRequest)
             case Right(scheme) if scheme.sameAs(AuthScheme.Bearer) =>
-              Left(AuthError.InvalidToken(AccessTokenError.SentAsBearer))
-            case Right(_) => Left(AuthError.NoCredentials)
+              Left(AuthError.InvalidToken(AccessTokenError.BearerSchemeNotAllowed))
+            case Right(_) => Left(AuthError.MissingOrUnsupportedCredentials)
           }
         case _ => Left(AuthError.InvalidRequest)
       }
 
-    private def boundKey(accessTokenClaims: AccessTokenClaims): Either[AuthError, JwkThumbprint] =
+    private def extractDpopKeyThumbprint(
+        accessTokenClaims: AccessTokenClaims
+    ): Either[AuthError, JwkThumbprint] =
       accessTokenClaims.cnf.map(_.senderConstraint) match {
         case Some(SenderConstraint.Dpop(key)) => Right(key)
         case None | Some(SenderConstraint.Certificate(_)) |
             Some(SenderConstraint.DpopAndCertificate(_, _)) | Some(SenderConstraint.Other) =>
-          Left(AuthError.InvalidToken(AccessTokenError.NotBoundToDpopKey))
+          Left(AuthError.InvalidToken(AccessTokenError.UnsupportedSenderConstraint))
       }
 
   }

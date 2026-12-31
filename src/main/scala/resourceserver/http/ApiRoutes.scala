@@ -42,7 +42,7 @@ object ApiRoutes {
   /**
     * Only for [[resourceserver.http.middleware.AuthMiddleware]], after it has added its check.
     */
-  private[http] def behindAuthentication(
+  private[http] def authenticated(
       routes: Routes[Any, Response],
       scopes: Set[ScopeToken]
   ): ApiRoutes = ApiRoutes(routes, scopes)

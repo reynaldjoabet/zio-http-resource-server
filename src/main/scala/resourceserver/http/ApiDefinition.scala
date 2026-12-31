@@ -20,7 +20,7 @@ import resourceserver.model.ScopeToken
 final case class ApiDefinition(
     scopes: List[ScopeToken],
     routes: AuthMiddleware => ApiRoutes,
-    largeBodies: Option[LargeBodies] = None,
+    largeBodies: Option[LargeBodyPolicy] = None,
     tokenClaimsPolicy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
 ) {
 
@@ -46,7 +46,7 @@ object ApiDefinition {
     */
   def of(
       routes: AuthMiddleware => ApiRoutes,
-      largeBodies: Option[LargeBodies] = None,
+      largeBodies: Option[LargeBodyPolicy] = None,
       tokenClaimsPolicy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): ApiDefinition =
     ApiDefinition(Nil, routes, largeBodies, tokenClaimsPolicy)

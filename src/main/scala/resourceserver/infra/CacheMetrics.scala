@@ -9,13 +9,13 @@ import zio.metrics.*
   * @param label
   *   the name of the cache in the metrics. Dashboards and alerts use it
   */
-final class CommonCacheCounter private (label: String) {
+final class CacheMetrics private (label: String) {
 
   private[resourceserver] val hits: Metric.Counter[Long]   = counter("hit")
   private[resourceserver] val misses: Metric.Counter[Long] = counter("miss")
 
-  val countHit: UIO[Unit]  = hits.increment
-  val countMiss: UIO[Unit] = misses.increment
+  val recordHit: UIO[Unit]  = hits.increment
+  val recordMiss: UIO[Unit] = misses.increment
 
   private def counter(result: String): Metric.Counter[Long] =
     Metric
@@ -25,16 +25,16 @@ final class CommonCacheCounter private (label: String) {
 
 }
 
-object CommonCacheCounter {
+object CacheMetrics {
 
   /**
     * Only the lookups of valid tokens: anybody can send others, and they are never remembered.
     */
-  val AccessTokens: CommonCacheCounter = CommonCacheCounter("access_tokens")
+  val AccessTokens: CacheMetrics = CacheMetrics("access_tokens")
 
   /**
     * A request that waits for the call of another one is a hit, so each miss is one call.
     */
-  val Introspection: CommonCacheCounter = CommonCacheCounter("introspection")
+  val Introspection: CacheMetrics = CacheMetrics("introspection")
 
 }

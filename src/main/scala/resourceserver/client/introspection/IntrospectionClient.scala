@@ -2,7 +2,7 @@ package resourceserver.client.introspection
 
 import zio.{Duration, IO, UIO, ZIO}
 
-import resourceserver.infra.{CommonCallTimer, CommonHttpClient}
+import resourceserver.infra.{DependencyCallMetrics, HttpClient}
 import resourceserver.model.{HttpsUrl, JsonReader, RawClaims}
 import resourceserver.model.introspection.{
   ClientAuthentication,
@@ -19,7 +19,7 @@ import resourceserver.model.token.AccessToken
   *   makes what proves who this API is, a new one for each request
   */
 final class IntrospectionClient(
-    httpClient: CommonHttpClient,
+    httpClient: HttpClient,
     uri: HttpsUrl,
     authenticate: UIO[ClientAuthentication]
 ) {
@@ -31,7 +31,7 @@ final class IntrospectionClient(
     * repeat its own request.
     */
   def introspect(accessToken: AccessToken): IO[Failure, IntrospectionResponse] =
-    CommonCallTimer.timed(CommonCallTimer.Dependency.Introspection)(for {
+    DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.Introspection)(for {
       clientAuthentication <- authenticate
       parameters            = IntrospectionRequest(accessToken, TokenTypeHint.AccessToken).parameters ++
                      clientAuthentication.parameters
@@ -58,7 +58,7 @@ object IntrospectionClient {
 
   enum Failure derives CanEqual {
 
-    case Unreachable(cause: CommonHttpClient.Failure)
+    case Unreachable(cause: HttpClient.Failure)
     case TooManyRequests(retryAfter: Option[Duration] = None)
 
     /**

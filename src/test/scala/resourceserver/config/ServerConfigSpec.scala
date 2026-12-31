@@ -60,12 +60,12 @@ object ServerConfigSpec extends ZIOSpecDefault {
           serverConfig.port == 8080,
           serverConfig.metrics.host == "127.0.0.1",
           serverConfig.metrics.port == 9464,
-          serverConfig.perClientRequestLimit.isEmpty,
-          serverConfig.drainTime.toSeconds == 5L,
+          serverConfig.maxConcurrentRequestsPerClient.isEmpty,
+          serverConfig.shutdownDrainDuration.toSeconds == 5L,
           serverConfig.environment == Environment.Production,
           serverConfig.logLevel == LogLevel.Info,
           serverConfig.accessToken.issuer == "https://as.example",
-          serverConfig.introspection.cacheTime.toSeconds == 10L,
+          serverConfig.introspection.cacheTtl.toSeconds == 10L,
           serverConfig.introspection.assertionAudience.isEmpty,
           serverConfig.proofStore match {
             case ProofStoreConfig.Postgres(databaseConfig) =>
@@ -99,17 +99,17 @@ object ServerConfigSpec extends ZIOSpecDefault {
           serverConfig.port == 9000,
           serverConfig.metrics.host == "0.0.0.0",
           serverConfig.metrics.port == 9001,
-          serverConfig.drainTime.toSeconds == 0L,
-          serverConfig.introspection.cacheTime.toSeconds == 0L,
+          serverConfig.shutdownDrainDuration.toSeconds == 0L,
+          serverConfig.introspection.cacheTtl.toSeconds == 0L,
           serverConfig.introspection.assertionAudience.contains(
             AudienceMember("https://as.example/introspect")
           ),
-          serverConfig.requestLimit == 5,
-          serverConfig.perClientRequestLimit.exists(_ == 3),
-          serverConfig.unsentLimit == 6,
+          serverConfig.maxConcurrentRequests == 5,
+          serverConfig.maxConcurrentRequestsPerClient.exists(_ == 3),
+          serverConfig.maxUnsentResponseBytes == 6,
           serverConfig.dpopNonce.previousKey.isDefined,
           serverConfig.nettyThreads.contains(2),
-          serverConfig.proofCleanupBatches == 12,
+          serverConfig.maxProofCleanupBatches == 12,
           serverConfig.logLevel == LogLevel.Debug
         )
       )
@@ -209,18 +209,18 @@ object ServerConfigSpec extends ZIOSpecDefault {
     },
     test("the whole shutdown is limited to less than what Kubernetes waits") {
       assertTrue(
-        ShutdownLimit.from(Map.empty).toSeconds == 28L,
-        ShutdownLimit.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "0")).toSeconds == 23L,
-        ShutdownLimit.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "x")).toSeconds == 28L
+        ShutdownConfig.from(Map.empty).toSeconds == 28L,
+        ShutdownConfig.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "0")).toSeconds == 23L,
+        ShutdownConfig.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "x")).toSeconds == 28L
       )
     },
     test("reads LOG_LEVEL for bootstrap before configuration is loaded") {
       assertTrue(
-        LogLevelSetting.from(Map.empty) == LogLevel.Info,
-        LogLevelSetting.from(Map("LOG_LEVEL" -> "DEBUG")) == LogLevel.Debug,
-        LogLevelSetting.from(Map("LOG_LEVEL" -> "warn")) == LogLevel.Warning,
-        LogLevelSetting.from(Map("LOG_LEVEL" -> "error")) == LogLevel.Error,
-        LogLevelSetting.from(Map("LOG_LEVEL" -> "unknown")) == LogLevel.Info
+        LogLevelConfig.from(Map.empty) == LogLevel.Info,
+        LogLevelConfig.from(Map("LOG_LEVEL" -> "DEBUG")) == LogLevel.Debug,
+        LogLevelConfig.from(Map("LOG_LEVEL" -> "warn")) == LogLevel.Warning,
+        LogLevelConfig.from(Map("LOG_LEVEL" -> "error")) == LogLevel.Error,
+        LogLevelConfig.from(Map("LOG_LEVEL" -> "unknown")) == LogLevel.Info
       )
     }
   )

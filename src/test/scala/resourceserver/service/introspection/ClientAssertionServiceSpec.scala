@@ -42,7 +42,7 @@ object ClientAssertionServiceSpec extends ZIOSpecDefault {
             message               = SignedJwt.read(text)
             clientAssertionClaims = message.flatMap(_.claims[ClientAssertionClaims].toOption)
           } yield assertTrue(
-            message.exists(_.isSignedBy(key.toPublicJWK)),
+            message.exists(_.isVerifiedBy(key.toPublicJWK)),
             message.exists(_.hasType(JwtType.ClientAuthentication)),
             message.flatMap(_.keyId).contains(key.getKeyID.nn),
             clientAssertionClaims.exists(foundClientAssertionClaims =>

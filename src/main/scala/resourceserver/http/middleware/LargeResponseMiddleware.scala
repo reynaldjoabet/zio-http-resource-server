@@ -5,7 +5,7 @@ import zio.http.{Body, Handler, Request, Response}
 import zio.metrics.Metric
 import zio.stream.ZStream
 
-import resourceserver.http.error.{ApiError, RefusalCounter}
+import resourceserver.http.error.{ApiError, ApiErrorMetrics}
 import resourceserver.http.ApiRoutes
 import resourceserver.model.ByteLimit
 
@@ -23,16 +23,16 @@ import resourceserver.model.ByteLimit
   * @param unsentBytes
   *   bytes of large answers that are not sent yet
   */
-final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLimit) {
+final class LargeResponseMiddleware private (unsentBytes: Ref[Long], limit: ByteLimit) {
 
-  import LargeAnswerMiddleware.*
+  import LargeResponseMiddleware.*
 
-  def limitUnsent(routes: ApiRoutes): ApiRoutes =
+  def withResponseBufferLimit(routes: ApiRoutes): ApiRoutes =
     routes.transform(
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            handler(request).foldZIO(sendInPieces, sendInPieces)
+            handler(request).foldZIO(streamInChunks, streamInChunks)
           )
         )
       )
@@ -42,8 +42,8 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
     * The scope of a request ends when its answer is sent, or cannot be sent any more. An answer
     * without a place is refused, and its body is let go.
     */
-  private def sendInPieces(response: Response): URIO[Scope, Response] =
-    if (!isLarge(response)) ZIO.succeed(response)
+  private def streamInChunks(response: Response): URIO[Scope, Response] =
+    if (!isLargeBufferedResponse(response)) ZIO.succeed(response)
     else
       response.body.asChunk.orDie.flatMap { bytes =>
         ZIO
@@ -53,10 +53,10 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
               .when(reserved)
           )
           .flatMap { reserved =>
-            if (reserved) ZIO.succeed(response.copy(body = pieces(response.body, bytes)))
+            if (reserved) ZIO.succeed(response.copy(body = toChunkedBody(response.body, bytes)))
             else {
-              val busy = ApiError.Busy(ApiError.BusyReason.UnsentBytes)
-              RefusalCounter.count(busy).as(busy.response)
+              val busy = ApiError.Overloaded(ApiError.OverloadReason.UnsentBytes)
+              ApiErrorMetrics.count(busy).as(busy.response)
             }
           }
       }
@@ -71,10 +71,10 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
 
 }
 
-object LargeAnswerMiddleware {
+object LargeResponseMiddleware {
 
   // What waits outside the heap for each client. A smaller answer is sent at once and not counted
-  private val PieceBytes = 64 * 1024
+  private val ChunkSizeBytes = 64 * 1024
 
   private val unsentBytesGauge = Metric.gauge(
     "http_unsent_response_bytes",
@@ -90,17 +90,17 @@ object LargeAnswerMiddleware {
     * Whether an answer is sent in pieces, so that sending it can take a while. An application can
     * keep the place of a user until then, with a finalizer in the scope of the request.
     */
-  def isLarge(response: Response): Boolean =
-    response.body.isComplete && response.body.knownContentLength.exists(_ > PieceBytes)
+  def isLargeBufferedResponse(response: Response): Boolean =
+    response.body.isComplete && response.body.knownContentLength.exists(_ > ChunkSizeBytes)
 
-  def make(byteLimit: ByteLimit): UIO[LargeAnswerMiddleware] =
+  def make(byteLimit: ByteLimit): UIO[LargeResponseMiddleware] =
     maxUnsentBytesGauge.set(byteLimit.toDouble) *>
-      Ref.make(0L).map(LargeAnswerMiddleware(_, byteLimit))
+      Ref.make(0L).map(LargeResponseMiddleware(_, byteLimit))
 
-  private def pieces(body: Body, bytes: Chunk[Byte]): Body = {
+  private def toChunkedBody(body: Body, bytes: Chunk[Byte]): Body = {
     val stream = ZStream.unfoldChunk(0)(offset =>
       Option.when(offset < bytes.size)(
-        (bytes.slice(offset, offset + PieceBytes), offset + PieceBytes)
+        (bytes.slice(offset, offset + ChunkSizeBytes), offset + ChunkSizeBytes)
       )
     )
     val streamedBody = Body.fromStream(stream, bytes.size.toLong)

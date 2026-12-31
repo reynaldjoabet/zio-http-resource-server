@@ -3,7 +3,7 @@ package resourceserver.infra
 import zio.*
 import zio.test.*
 
-object CommonLogLimiterSpec extends ZIOSpecDefault {
+object LogRateLimiterSpec extends ZIOSpecDefault {
 
   /**
     * The `skipped` of each line that was written since then.
@@ -11,11 +11,11 @@ object CommonLogLimiterSpec extends ZIOSpecDefault {
   private def linesAfter(logOffset: Int) =
     ZTestLogger.logOutput.map(_.drop(logOffset).toList.map(_.annotations.get("skipped")))
 
-  def spec = suite("CommonLogLimiter")(
+  def spec = suite("LogRateLimiter")(
     test("writes so many lines in a second, and says later how many it left out") {
       for {
         logOffset        <- ZTestLogger.logOutput.map(_.size)
-        logLimiter       <- CommonLogLimiter.make(3)
+        logLimiter       <- LogRateLimiter.make(3)
         line              = logLimiter.limit(ZIO.logInfo("Refused"))
         _                <- line.repeatN(9)
         firstWindowSkips <- linesAfter(logOffset)
@@ -29,7 +29,7 @@ object CommonLogLimiterSpec extends ZIOSpecDefault {
     },
     test("an older clock reading cannot reopen an earlier logging window") {
       for {
-        limiter <- CommonLogLimiter.make(1)
+        limiter <- LogRateLimiter.make(1)
         written <- Ref.make(0)
         line     = limiter.limit(written.update(_ + 1))
         _       <- TestClock.adjust(1.second)
@@ -43,7 +43,7 @@ object CommonLogLimiterSpec extends ZIOSpecDefault {
     },
     test("does not write more when many fibers log at once") {
       for {
-        logLimiter <- CommonLogLimiter.make(10)
+        logLimiter <- LogRateLimiter.make(10)
         written    <- Ref.make(0)
         _          <- ZIO.foreachParDiscard(1 to 1000)(_ => logLimiter.limit(written.update(_ + 1)))
         count      <- written.get

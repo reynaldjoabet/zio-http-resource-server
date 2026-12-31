@@ -9,7 +9,7 @@ enum AccessTokenError derives CanEqual {
     * It was sent as `Bearer`. A token that is bound to a key must not be accepted that way (RFC
     * 9449 section 7.2).
     */
-  case SentAsBearer
+  case BearerSchemeNotAllowed
 
   /**
     * Not a signed JWT that can be read.
@@ -38,9 +38,10 @@ enum AccessTokenError derives CanEqual {
   case NotYetValid
 
   /**
-    * The authorization server says that it is not active any more.
+    * The authorization server says that the token is inactive.
     */
-  case Revoked
+  case Inactive
+  case IntrospectionClaimMismatch
 
   /**
     * It has a claim that allows less than its scope, or names somebody who acts for the user, and
@@ -51,11 +52,11 @@ enum AccessTokenError derives CanEqual {
   /**
     * No DPoP key, or a client certificate as well, which this API cannot check.
     */
-  case NotBoundToDpopKey
+  case UnsupportedSenderConstraint
 
   /**
     * The proof is signed with another key than the one the token is bound to.
     */
-  case BoundToOtherKey
+  case KeyBindingMismatch
 
 }

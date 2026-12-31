@@ -5,9 +5,10 @@ import zio.test.*
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
-import resourceserver.infra.CommonCacheCounter
+import resourceserver.infra.CacheMetrics
 import resourceserver.model.{ClientId, HttpsUrl}
 import resourceserver.model.error.{AccessTokenError, AuthError}
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.introspection.{ClientSigningKey, IntrospectionResponse}
 import resourceserver.testkit.TestCredentials.{accessToken, clientKey, valueOf}
 
@@ -17,7 +18,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
     HttpsUrl("https://as.example/introspect"),
     ClientId("api"),
     valueOf(ClientSigningKey.either(clientKey.toJSONString)),
-    maxWaiting = 200
+    maxConcurrentWaiters = 200
   )
 
   private val token  = accessToken("a")
@@ -28,13 +29,15 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
       for {
         answer           <- Ref.make(active)
         service          <- IntrospectionService.scoped(_ => answer.get, config)
-        _                <- service.check(token)
+        _                <- service.introspect(token)
         _                <- answer.set(IntrospectionResponse(active = false))
         _                <- TestClock.adjust(9.seconds)
-        _                <- service.check(token)
+        _                <- service.introspect(token)
         _                <- TestClock.adjust(2.seconds)
-        revocationResult <- service.check(token).either
-      } yield assertTrue(revocationResult == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
+        revocationResult <- service.introspect(token).either
+      } yield assertTrue(
+        revocationResult == Left(AuthError.InvalidToken(AccessTokenError.Inactive))
+      )
     },
     test("an outstanding call survives cache expiry without extending revocation freshness") {
       for {
@@ -45,15 +48,15 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      _ => calls.update(_ + 1) *> started.succeed(()) *> release.await.as(active),
                      config
                    )
-        first  <- service.check(token).fork
+        first  <- service.introspect(token).fork
         _      <- started.await
         _      <- TestClock.adjust(11.seconds)
-        second <- service.check(token).fork
+        second <- service.introspect(token).fork
         _      <- TestClock.adjust(Duration.Zero)
         _      <- release.succeed(())
         _      <- first.join *> second.join
         shared <- calls.get
-        _      <- service.check(token)
+        _      <- service.introspect(token)
         next   <- calls.get
       } yield assertTrue(shared == 1, next == 2)
     },
@@ -64,11 +67,11 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
           IntrospectionService.scoped(
             _ => calls.update(_ + 1).as(active),
             config
-              .copy(cacheTime =
+              .copy(cacheTtl =
                 resourceserver.model.PositiveDuration(0, java.util.concurrent.TimeUnit.SECONDS)
               )
           )
-        _     <- ZIO.foreachParDiscard(1 to 5)(_ => service.check(token))
+        _     <- ZIO.foreachParDiscard(1 to 5)(_ => service.introspect(token))
         count <- calls.get
       } yield assertTrue(count == 5)
     },
@@ -78,8 +81,8 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      sent => ZIO.succeed(IntrospectionResponse(active = sent.value == "a")),
                      config
                    )
-        _     <- service.check(token)
-        other <- service.check(accessToken("b")).either
+        _     <- service.introspect(token)
+        other <- service.introspect(accessToken("b")).either
       } yield assertTrue(other.isLeft)
     },
     test("many requests at the same moment ask once") {
@@ -89,7 +92,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      _ => calls.update(_ + 1) *> ZIO.yieldNow.as(active),
                      config
                    )
-        _     <- ZIO.foreachParDiscard(1 to 200)(_ => service.check(token))
+        _     <- ZIO.foreachParDiscard(1 to 200)(_ => service.introspect(token))
         count <- calls.get
       } yield assertTrue(count == 1)
     },
@@ -98,11 +101,11 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
       ZIO.tagged("test", "introspection lookups") {
         for {
           service <- IntrospectionService.scoped(_ => ZIO.yieldNow.as(active), config)
-          _       <- ZIO.foreachParDiscard(1 to 200)(_ => service.check(token))
+          _       <- ZIO.foreachParDiscard(1 to 200)(_ => service.introspect(token))
           _       <- TestClock.adjust(11.seconds)
-          _       <- service.check(token)
-          hits    <- CommonCacheCounter.Introspection.hits.value
-          misses  <- CommonCacheCounter.Introspection.misses.value
+          _       <- service.introspect(token)
+          hits    <- CacheMetrics.Introspection.hits.value
+          misses  <- CacheMetrics.Introspection.misses.value
         } yield assertTrue(hits.count == 199.0, misses.count == 2.0)
       }
     },
@@ -113,10 +116,12 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
             Left(IntrospectionClient.Failure.TooManyRequests())
           )
         service <- IntrospectionService.scoped(_ => answer.get.absolve, config)
-        failed  <- service.check(token).either
+        failed  <- service.introspect(token).either
         _       <- answer.set(Right(active))
-        _       <- service.check(token)
-      } yield assertTrue(failed == Left(AuthError.Unavailable("introspection")))
+        _       <- service.introspect(token)
+      } yield assertTrue(
+        failed == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection))
+      )
     },
     test("a late success cannot cancel another request's Retry-After") {
       for {
@@ -132,14 +137,14 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                        },
                      config
                    )
-        first   <- service.check(token).fork
+        first   <- service.introspect(token).fork
         _       <- begun.await
-        _       <- service.check(accessToken("b")).either
+        _       <- service.introspect(accessToken("b")).either
         _       <- finish.succeed(())
         _       <- first.join
-        blocked <- service.check(accessToken("c")).either
+        blocked <- service.introspect(accessToken("c")).either
         _       <- TestClock.adjust(5.seconds)
-        resumed <- service.check(accessToken("c")).either
+        resumed <- service.introspect(accessToken("c")).either
       } yield assertTrue(blocked.isLeft, resumed.isRight)
     },
     test("only retains raw answers up to 8 KiB") {
@@ -147,7 +152,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         calls   <- Ref.make(0)
         answer   = active.withRawClaims(resourceserver.model.RawClaims.of(new Array[Byte](size)))
         service <- IntrospectionService.scoped(_ => calls.update(_ + 1).as(answer), config)
-        _       <- service.check(token).repeatN(1)
+        _       <- service.introspect(token).repeatN(1)
         n       <- calls.get
       } yield n
       for {
@@ -165,28 +170,28 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      _ => calls.update(_ + 1) *> answer.get.absolve,
                      config
                    )
-        first   <- service.check(token).either
-        during  <- service.check(accessToken("b")).either
+        first   <- service.introspect(token).either
+        during  <- service.introspect(accessToken("b")).either
         inPause <- calls.get
         _       <- answer.set(Right(active))
         _       <- TestClock.adjust(5.seconds)
-        after   <- service.check(accessToken("b")).either
+        after   <- service.introspect(accessToken("b")).either
         resumed <- calls.get
         // Excessive Retry-After (e.g. 1 hour) is capped at 30 seconds
         _      <- answer.set(Left(IntrospectionClient.Failure.TooManyRequests(Some(1.hour))))
-        _      <- service.check(accessToken("c")).either
+        _      <- service.introspect(accessToken("c")).either
         _      <- answer.set(Right(active))
         _      <- TestClock.adjust(29.seconds)
-        capped <- service.check(accessToken("d")).either
+        capped <- service.introspect(accessToken("d")).either
         _      <- TestClock.adjust(2.seconds)
-        done   <- service.check(accessToken("d")).either
+        done   <- service.introspect(accessToken("d")).either
       } yield assertTrue(
-        first == Left(AuthError.Unavailable("introspection")),
-        during == Left(AuthError.Unavailable("introspection")),
+        first == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection)),
+        during == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection)),
         inPause == 1,
         after.isRight,
         resumed == 2,
-        capped == Left(AuthError.Unavailable("introspection")),
+        capped == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection)),
         done.isRight
       )
     },
@@ -199,9 +204,9 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                      _ => calls.update(_ + 1) *> begun.succeed(()) *> finish.await.as(active),
                      config
                    )
-        first      <- service.check(token).fork
+        first      <- service.introspect(token).fork
         _          <- begun.await
-        second     <- service.check(token).fork
+        second     <- service.introspect(token).fork
         _          <- first.interrupt
         _          <- finish.succeed(())
         secondExit <- second.await
@@ -218,16 +223,16 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                          ZIO.fail(IntrospectionClient.Failure.TooManyRequests()),
                      config
                    )
-        waiting <- ZIO.foreach(1 to 50)(_ => service.check(token).either.fork)
+        waiting <- ZIO.foreach(1 to 50)(_ => service.introspect(token).either.fork)
         // Wait for every caller to suspend on the shared promise before failing the call.
         _          <- TestClock.adjust(Duration.Zero)
         _          <- finish.succeed(())
         answers    <- ZIO.foreach(waiting)(_.join)
         shared     <- calls.get
-        _          <- service.check(token).either
+        _          <- service.introspect(token).either
         afterwards <- calls.get
       } yield assertTrue(
-        answers.forall(_ == Left(AuthError.Unavailable("introspection"))),
+        answers.forall(_ == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection))),
         shared == 1,
         afterwards == 2
       )
@@ -239,7 +244,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         service <- scope.extend(
                      IntrospectionService.scoped(_ => begun.succeed(()) *> ZIO.never, config)
                    )
-        waiting     <- service.check(token).fork
+        waiting     <- service.introspect(token).fork
         _           <- begun.await
         _           <- scope.close(Exit.unit)
         waitingExit <- waiting.await
@@ -251,16 +256,18 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         finish  <- Promise.make[Nothing, Unit]
         service <- IntrospectionService.scoped(
                      _ => started.succeed(()) *> finish.await.as(active),
-                     config.copy(maxWaiting = 2)
+                     config.copy(maxConcurrentWaiters = 2)
                    )
-        first  <- service.check(accessToken("w-1")).fork
+        first  <- service.introspect(accessToken("w-1")).fork
         _      <- started.await
-        second <- service.check(accessToken("w-2")).fork
+        second <- service.introspect(accessToken("w-2")).fork
         _      <- TestClock.adjust(Duration.Zero)
-        third  <- service.check(accessToken("w-3")).either
+        third  <- service.introspect(accessToken("w-3")).either
         _      <- finish.succeed(())
         _      <- first.join *> second.join
-      } yield assertTrue(third == Left(AuthError.Unavailable("introspection")))
+      } yield assertTrue(
+        third == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection))
+      )
     },
     test("a late active answer cannot replace a newer revocation") {
       for {
@@ -276,14 +283,14 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                          ),
                      config
                    )
-        early <- service.check(token).fork
+        early <- service.introspect(token).fork
         _     <- started.await
-        fresh <- service.check(token, fresh = true).either
+        fresh <- service.introspect(token, bypassCache = true).either
         _     <- finish.succeed(())
         _     <- early.join
-        later <- service.check(token).either
+        later <- service.introspect(token).either
       } yield assertTrue(
-        fresh == Left(AuthError.InvalidToken(AccessTokenError.Revoked)),
+        fresh == Left(AuthError.InvalidToken(AccessTokenError.Inactive)),
         later == fresh
       )
     },
@@ -291,13 +298,13 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
       for {
         answer  <- Ref.make(active)
         service <- IntrospectionService.scoped(_ => answer.get, config)
-        _       <- service.check(token)
+        _       <- service.introspect(token)
         _       <- answer.set(IntrospectionResponse(active = false))
-        cached  <- service.check(token).either
-        fresh   <- service.check(token, fresh = true).either
+        cached  <- service.introspect(token).either
+        fresh   <- service.introspect(token, bypassCache = true).either
       } yield assertTrue(
         cached.isRight,
-        fresh == Left(AuthError.InvalidToken(AccessTokenError.Revoked))
+        fresh == Left(AuthError.InvalidToken(AccessTokenError.Inactive))
       )
     }
   ) @@ TestAspect.silentLogging @@ TestAspect.timeout(30.seconds)

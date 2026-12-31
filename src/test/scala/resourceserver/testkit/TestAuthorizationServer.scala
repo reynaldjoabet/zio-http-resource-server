@@ -66,7 +66,7 @@ object TestAuthorizationServer {
           assertion     <- formFields.get("client_assertion")
           if assertionType == (ClientAssertionType.JwtBearer: String)
           signedAssertion <- SignedJwt.read(assertion)
-          if signedAssertion.isSignedBy(clientKey.toPublicJWK)
+          if signedAssertion.isVerifiedBy(clientKey.toPublicJWK)
           clientAssertionClaims <- signedAssertion.claims[ClientAssertionClaims].toOption
           if clientAssertionClaims.iss == "api" && clientAssertionClaims.exp.isAfter(
             java.time.Instant.now

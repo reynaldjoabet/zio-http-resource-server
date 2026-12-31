@@ -6,7 +6,7 @@ import zio.*
   * Caps how many requests can wait on a dependency at the same moment so a hanging dependency
   * cannot consume every concurrency slot of the server. Excess callers fail immediately.
   */
-final class CommonWaitLimiter private (waiting: Ref[Int], maxWaiting: Int) {
+final class ConcurrencyLimiter private (waiting: Ref[Int], maxConcurrentWaiters: Int) {
 
   def limit[E, A](refused: => E)(work: IO[E, A]): IO[E, A] =
     ZIO.acquireReleaseWith(tryEnter)(entered => waiting.update(_ - 1).when(entered))(entered =>
@@ -14,13 +14,13 @@ final class CommonWaitLimiter private (waiting: Ref[Int], maxWaiting: Int) {
     )
 
   private val tryEnter: UIO[Boolean] =
-    waiting.modify(count => if (count < maxWaiting) (true, count + 1) else (false, count))
+    waiting.modify(count => if (count < maxConcurrentWaiters) (true, count + 1) else (false, count))
 
 }
 
-object CommonWaitLimiter {
+object ConcurrencyLimiter {
 
-  def make(maxWaiting: Int): UIO[CommonWaitLimiter] =
-    Ref.make(0).map(CommonWaitLimiter(_, maxWaiting))
+  def make(maxConcurrentWaiters: Int): UIO[ConcurrencyLimiter] =
+    Ref.make(0).map(ConcurrencyLimiter(_, maxConcurrentWaiters))
 
 }

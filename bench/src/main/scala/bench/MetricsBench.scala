@@ -8,7 +8,7 @@ import zio.http.{handler, Method, Request, Response, Routes}
 import org.openjdk.jmh.annotations.*
 import resourceserver.http.middleware.*
 import resourceserver.http.ApiRoutes
-import resourceserver.infra.CommonCallTimer
+import resourceserver.infra.DependencyCallMetrics
 import resourceserver.model.{ByteLimit, ConcurrentRequestLimit}
 
 /**
@@ -30,14 +30,14 @@ class MetricsBench {
 
   // Keep setup outside the measured effect. Includes request IDs, limits, timing and headers.
   private val wrapped = {
-    val limits  = run(RequestLimitMiddleware.make(ConcurrentRequestLimit(200)))
-    val answers = run(LargeAnswerMiddleware.make(ByteLimit(64 * 1024 * 1024)))
+    val limits  = run(ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(200)))
+    val answers = run(LargeResponseMiddleware.make(ByteLimit(64 * 1024 * 1024)))
     val api     = ApiRoutes.public(Routes(Method.GET / "bench" -> handler(Response.ok)))
     SecurityHeadersMiddleware
       .withSecurityHeaders(
         RequestIdMiddleware.withRequestId(
           RequestMetricsMiddleware.withMetrics(
-            answers.limitUnsent(RouteLimitsMiddleware.withLimits(api, limits))
+            answers.withResponseBufferLimit(ServerLimitsMiddleware.withLimits(api, limits))
           )
         )
       )
@@ -56,6 +56,6 @@ class MetricsBench {
 
   @Benchmark
   def database(): Unit =
-    run(CommonCallTimer.timed(CommonCallTimer.Dependency.Database)(ZIO.unit))
+    run(DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.Database)(ZIO.unit))
 
 }

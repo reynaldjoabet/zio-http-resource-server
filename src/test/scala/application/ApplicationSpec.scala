@@ -15,7 +15,7 @@ import com.augustnagro.magnum.*
 import resourceserver.http.error.ApiError
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.ApiDefinition
-import resourceserver.infra.CommonDatabase
+import resourceserver.infra.PostgresDatabase
 import resourceserver.model.{PositiveDuration, Scope as OAuthScope, ScopeToken}
 import resourceserver.model.token.{AccessTokenClaims, Acr, AuthenticationRequirements}
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
@@ -32,7 +32,7 @@ object ApplicationSpec extends ZIOSpecDefault {
   /**
     * `GET /notes` counts the notes of the user in the database, and `POST /notes` refuses.
     */
-  private def notes(database: CommonDatabase) = ApiDefinition(
+  private def notes(database: PostgresDatabase) = ApiDefinition(
     List(Read, Write),
     (auth: AuthMiddleware) =>
       auth.protect(OAuthScope(Read), OAuthScope(Write))(
@@ -42,7 +42,7 @@ object ApplicationSpec extends ZIOSpecDefault {
               accessTokenClaims <- ZIO.service[AccessTokenClaims]
               user               = accessTokenClaims.sub: String
               count             <-
-                database.connect(
+                database.connectOrDie(
                   sql"SELECT count(*) FROM note WHERE owner = $user".query[Long].run().head
                 )
             } yield Response.text(s"$user has $count")
@@ -54,7 +54,7 @@ object ApplicationSpec extends ZIOSpecDefault {
       )
   )
 
-  private def api(database: Option[CommonDatabase]): Task[ApiDefinition] =
+  private def api(database: Option[PostgresDatabase]): Task[ApiDefinition] =
     ZIO
       .fromOption(database)
       .orElseFail(IllegalStateException("No database"))
@@ -125,7 +125,7 @@ object ApplicationSpec extends ZIOSpecDefault {
                       api = database =>
                         api(database) <* ZIO.addFinalizer(
                           ZIO.foreachDiscard(database)(
-                            _.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
+                            _.connectOrDie(sql"SELECT count(*) FROM note".query[Long].run().head)
                               .flatMap(noteCountOnClose.succeed(_))
                           )
                         )
@@ -142,18 +142,18 @@ object ApplicationSpec extends ZIOSpecDefault {
         testDatabase   <- TestDatabase.scoped()
         _              <- withNotes(testDatabase)
         _              <- testDatabase.transact(sql"GRANT DELETE ON note TO resource_server".update.run())
-        database       <- CommonDatabase.scoped(testDatabase.config)
+        database       <- PostgresDatabase.scoped(testDatabase.config)
         rollbackResult <- database.transactOrRollback {
                             val _ = sql"DELETE FROM note".update.run()
                             Left("no"): Either[String, Unit]
                           }.either
         rowCountExit <-
           database
-            .transact(
-              CommonDatabase.expectOneRow(sql"DELETE FROM note WHERE owner = 'anna'".update.run())
+            .transactOrDie(
+              PostgresDatabase.expectOneRow(sql"DELETE FROM note WHERE owner = 'anna'".update.run())
             )
             .exit
-        count <- database.connect(sql"SELECT count(*) FROM note".query[Long].run().head)
+        count <- database.connectOrDie(sql"SELECT count(*) FROM note".query[Long].run().head)
       } yield assertTrue(rollbackResult == Left("no"), rowCountExit.isFailure, count == 3L)
     },
     test("runs Docker-free with in-memory proof store, auto-derived scopes, step-up auth, and custom claims") {

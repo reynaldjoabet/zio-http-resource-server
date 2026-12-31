@@ -4,7 +4,7 @@ import zio.*
 import zio.http.{handler, Method, Request, Response, Routes, Status, URL}
 import zio.test.*
 
-import resourceserver.http.error.RefusalLog
+import resourceserver.http.error.AuthFailureLog
 import resourceserver.http.ApiRoutes
 import resourceserver.model.{
   AccessRequirement,
@@ -17,6 +17,7 @@ import resourceserver.model.{
   VerifiedRequest
 }
 import resourceserver.model.error.{AccessTokenError, AuthError}
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.token.AccessTokenClaims
 import resourceserver.service.RequestVerifier
 import resourceserver.testkit.TestCredentials
@@ -50,15 +51,15 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
   private def protect(
       requestVerifier: RequestVerifier,
       begun: Option[Promise[Nothing, Unit]] = None,
-      logAnswersAtInfo: Boolean = true
+      logResponsesAtInfo: Boolean = true
   ): UIO[ApiRoutes] =
-    RefusalLog.make.map(refusalLog =>
+    AuthFailureLog.make.map(refusalLog =>
       AuthMiddleware(
         requestVerifier,
         PublicUrl("https://api.example"),
         HttpsUrl("https://api.example/.well-known/oauth-protected-resource"),
         refusalLog,
-        logAnswersAtInfo
+        logResponsesAtInfo
       ).protect(OAuthScope(ScopeToken("accounts:read")))(
         Routes(
           Method.GET / "accounts" / zio.http.string("id") -> handler((id: String, _: Request) =>
@@ -96,7 +97,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
   def spec = suite("AuthMiddleware")(
     test("disabling info access logs keeps the sender on application logs") {
       for {
-        routes  <- protect(accepts, logAnswersAtInfo = false)
+        routes  <- protect(accepts, logResponsesAtInfo = false)
         offset  <- logSize
         _       <- get(routes, "found")
         entries <- lines(offset)
@@ -141,7 +142,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     test("names the sender of a refused request only when its token was checked") {
       for {
         revokedTokenRoutes <-
-          protect(refuses(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims)))
+          protect(refuses(AuthError.InvalidToken(AccessTokenError.Inactive), Some(claims)))
         badSignatureRoutes <-
           protect(refuses(AuthError.InvalidToken(AccessTokenError.BadSignature), None))
         logOffset     <- logSize
@@ -151,21 +152,21 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         requestDetails = Map("method" -> "GET", "route" -> "/accounts/{id}", "status" -> "401")
       } yield assertTrue(
         logEntries.map(_.details) == List(
-          sender ++ requestDetails + ("problem" -> "Revoked"),
+          sender ++ requestDetails + ("problem" -> "Inactive"),
           requestDetails + ("problem"           -> "BadSignature")
         )
       )
     },
     test("a flood without tokens is not all logged, and does not hide other problems") {
       for {
-        refusalLog <- RefusalLog.make
+        refusalLog <- AuthFailureLog.make
         logOffset  <- logSize
         write       = (authError: AuthError, accessTokenClaims: Option[AccessTokenClaims]) =>
                   refusalLog.write("GET", "/accounts", RefusedRequest(authError, accessTokenClaims))
-        _                   <- write(AuthError.NoCredentials, None).repeatN(999)
+        _                   <- write(AuthError.MissingOrUnsupportedCredentials, None).repeatN(999)
         missingTokenEntries <- lines(logOffset)
-        _                   <- write(AuthError.InvalidToken(AccessTokenError.Revoked), Some(claims))
-        _                   <- write(AuthError.Unavailable("introspection"), None)
+        _                   <- write(AuthError.InvalidToken(AccessTokenError.Inactive), Some(claims))
+        _                   <- write(AuthError.DependencyUnavailable(AuthDependency.Introspection), None)
         otherFailures       <- lines(logOffset).map(_.drop(missingTokenEntries.size))
       } yield assertTrue(
         missingTokenEntries.size == 100,
@@ -174,16 +175,17 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     },
     test("per-client concurrency limiter rejects excess requests from one client without blocking another") {
       for {
-        refusalLog <- RefusalLog.make
-        limiter    <- resourceserver.infra.CommonKeyedLimiter.make[resourceserver.model.ClientId](1)
-        started    <- Promise.make[Nothing, Unit]
-        finish     <- Promise.make[Nothing, Unit]
-        verifier    = new RequestVerifier {
+        refusalLog <- AuthFailureLog.make
+        limiter    <-
+          resourceserver.infra.KeyedConcurrencyLimiter.make[resourceserver.model.ClientId](1)
+        started <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        verifier = new RequestVerifier {
                      def verify(
                          authorizationHeaders: List[String],
                          proofHeaders: List[String],
                          receivedRequest: resourceserver.model.dpop.ReceivedRequest,
-                         required: AccessRequirement
+                         requirement: AccessRequirement
                      ): IO[RefusedRequest, VerifiedRequest] = {
                        val cid = authorizationHeaders.headOption.getOrElse("client-1")
                        ZIO.succeed(

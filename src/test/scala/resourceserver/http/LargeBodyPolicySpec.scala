@@ -10,7 +10,7 @@ import resourceserver.testkit.{TestHttpClient, TestResourceServer}
 /**
   * A server on which one route takes files.
   */
-object LargeBodiesSpec extends ZIOSpecDefault {
+object LargeBodyPolicySpec extends ZIOSpecDefault {
 
   private given CanEqual[Method, Method] = CanEqual.derived
 
@@ -33,7 +33,7 @@ object LargeBodiesSpec extends ZIOSpecDefault {
           List(write),
           _.protect(OAuthScope(write))(routes),
           Some(
-            LargeBodies(
+            LargeBodyPolicy(
               ByteLimit(1024 * 1024),
               request => request.method == Method.POST && request.path.encode == "/files"
             )
@@ -63,7 +63,7 @@ object LargeBodiesSpec extends ZIOSpecDefault {
       } finally socket.close()
     }
 
-  def spec = suite("LargeBodies")(
+  def spec = suite("LargeBodyPolicy")(
     test("only the named route takes a large body, up to its limit") {
       for {
         server  <- start

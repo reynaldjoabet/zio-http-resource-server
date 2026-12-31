@@ -7,19 +7,19 @@ import zio.*
 import zio.http.{Body, Client, ClientSSLConfig, Header, Headers}
 import zio.test.*
 
-import resourceserver.infra.CommonHttpClient.Failure
+import resourceserver.infra.HttpClient.Failure
 import resourceserver.model.{ByteLimit, HttpsUrl, PositiveDuration}
 import resourceserver.testkit.TestHttpsServer
 import resourceserver.testkit.TestHttpsServer.{Answer, Received}
 
-object CommonHttpClientSpec extends ZIOSpecDefault {
+object HttpClientSpec extends ZIOSpecDefault {
 
   private def client(trust: ClientSSLConfig) =
-    CommonHttpClient
+    HttpClient
       .verifying(trust)
       .build
       .map(clientEnvironment =>
-        CommonHttpClient(
+        HttpClient(
           clientEnvironment.get[Client],
           PositiveDuration(2, SECONDS),
           ByteLimit(1000)
@@ -40,7 +40,7 @@ object CommonHttpClientSpec extends ZIOSpecDefault {
     case _                         => false
   }
 
-  def spec = suite("CommonHttpClient")(
+  def spec = suite("HttpClient")(
     test("sends a form") {
       for {
         (httpClient, url) <-

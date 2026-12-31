@@ -3,9 +3,10 @@ package resourceserver.service.token
 import zio.*
 import zio.test.*
 
-import resourceserver.infra.CommonCacheCounter
+import resourceserver.infra.CacheMetrics
 import resourceserver.model.{Scope, ScopeToken}
 import resourceserver.model.error.{AccessTokenError, AuthError}
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.jose.Subject
 import resourceserver.model.token.AccessTokenClaims
 import resourceserver.repository.keys.SigningKeyRepository
@@ -209,9 +210,9 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
       )
     },
     test("refuses a token that it remembers once its key is withdrawn, replaced or not readable") {
-      val available: IO[AuthError.Unavailable, List[JWK]] =
+      val available: IO[AuthError.DependencyUnavailable, List[JWK]] =
         ZIO.succeed(List(serverKey.toPublicJWK))
-      val unavailable = new AuthError.Unavailable("keys")
+      val unavailable = new AuthError.DependencyUnavailable(AuthDependency.SigningKeys)
       for {
         keys                <- Ref.make(available)
         accessTokenVerifier <- AccessTokenVerifier.make(config, _ => keys.get.flatten)
@@ -251,8 +252,8 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
           repurposed <- verifier.verify(accessToken(remembered)).either
           _          <- keys.set(List(new ECKey.Builder(signer).build()))
           refreshed  <- verifier.verify(accessToken(remembered))
-          hits       <- CommonCacheCounter.AccessTokens.hits.value
-          misses     <- CommonCacheCounter.AccessTokens.misses.value
+          hits       <- CacheMetrics.AccessTokens.hits.value
+          misses     <- CacheMetrics.AccessTokens.misses.value
         } yield assertTrue(
           reordered == first,
           withdrawn == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)),
@@ -293,7 +294,7 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
           verifier <- AccessTokenVerifier.make(config, signingKeys)
           _        <- TestClock.setTime(now)
           result   <- verifier.verify(large).repeatN(1)
-          misses   <- CommonCacheCounter.AccessTokens.misses.value
+          misses   <- CacheMetrics.AccessTokens.misses.value
         } yield assertTrue(!result.rawTokenClaims.isEmpty, misses.count == 2.0)
       }
     },
@@ -306,8 +307,8 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
           _                   <- TestClock.setTime(now)
           _                   <- accessTokenVerifier.verify(accessToken(remembered)).repeatN(3)
           refused             <- accessTokenVerifier.verify(accessToken(forged)).either.repeatN(4)
-          hits                <- CommonCacheCounter.AccessTokens.hits.value
-          misses              <- CommonCacheCounter.AccessTokens.misses.value
+          hits                <- CacheMetrics.AccessTokens.hits.value
+          misses              <- CacheMetrics.AccessTokens.misses.value
         } yield assertTrue(
           refused == Left(AuthError.InvalidToken(AccessTokenError.BadSignature)),
           hits.count == 3.0,
@@ -330,9 +331,11 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
     },
     test("says when the keys cannot be read") {
       val unavailableSigningKeyRepository: SigningKeyRepository =
-        _ => ZIO.fail(AuthError.Unavailable("keys"))
+        _ => ZIO.fail(AuthError.DependencyUnavailable(AuthDependency.SigningKeys))
       verify(token(), unavailableSigningKeyRepository).either.map(verificationResult =>
-        assertTrue(verificationResult == Left(AuthError.Unavailable("keys")))
+        assertTrue(
+          verificationResult == Left(AuthError.DependencyUnavailable(AuthDependency.SigningKeys))
+        )
       )
     }
   )

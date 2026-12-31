@@ -14,11 +14,11 @@ import resourceserver.model.jose.{AudienceMember, Subject}
   *   the `introspection_endpoint` of the authorization server
   * @param clientId
   *   the name of this API there
-  * @param cacheTime
+  * @param cacheTtl
   *   how long an answer is used again, and so how late a revocation can take effect here. 0 asks
   *   for every request
-  * @param cacheSize
-  *   maximum answer count, with 2 KiB of payload budget per slot
+  * @param cacheMaxUnits
+  *   cache capacity in 2 KiB units. Each response consumes at least one unit
   * @param assertionAudience
   *   the `aud` of the `private_key_jwt` assertion. Defaults to `ISSUER` (FAPI 2.0), and can be set
   *   to the introspection endpoint URI for authorization servers that expect that
@@ -27,10 +27,10 @@ final case class IntrospectionConfig(
     uri: HttpsUrl,
     clientId: ClientId,
     key: ClientSigningKey,
-    cacheTime: PositiveDuration = PositiveDuration(10, SECONDS),
-    cacheSize: Int = 10_000,
+    cacheTtl: PositiveDuration = PositiveDuration(10, SECONDS),
+    cacheMaxUnits: Int = 10_000,
     assertionAudience: Option[AudienceMember] = None,
-    maxWaiting: Int = 100
+    maxConcurrentWaiters: Int = 100
 )
 
 object IntrospectionConfig {
@@ -45,8 +45,8 @@ object IntrospectionConfig {
       SettingReader
         .text("CLIENT_ASSERTION_AUDIENCE")(AudienceMember.either)
         .optional)
-      .map((uri, clientId, key, cacheTime, assertionAudience) =>
-        IntrospectionConfig(uri, clientId, key, cacheTime, assertionAudience = assertionAudience)
+      .map((uri, clientId, key, cacheTtl, assertionAudience) =>
+        IntrospectionConfig(uri, clientId, key, cacheTtl, assertionAudience = assertionAudience)
       )
 
   /**

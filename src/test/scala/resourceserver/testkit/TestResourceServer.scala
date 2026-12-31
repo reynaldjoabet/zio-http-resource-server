@@ -16,7 +16,7 @@ import resourceserver.config.token.*
 import resourceserver.config.ServerConfig
 import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
-import resourceserver.infra.CommonDatabase
+import resourceserver.infra.PostgresDatabase
 import resourceserver.model.{
   ByteLimit,
   ClientId,
@@ -171,9 +171,9 @@ object TestResourceServer {
   def start(
       nonceConfig: DpopNonceConfig = DpopNonceConfig(nonceKey()),
       testDatabase: Option[TestDatabase] = None,
-      requestLimit: ConcurrentRequestLimit = ConcurrentRequestLimit(50),
-      cacheTime: PositiveDuration = PositiveDuration(0, SECONDS),
-      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
+      maxConcurrentRequests: ConcurrentRequestLimit = ConcurrentRequestLimit(50),
+      cacheTtl: PositiveDuration = PositiveDuration(0, SECONDS),
+      api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
         ZIO.succeed(ProfileRoutes.api),
       inMemoryProofStore: Boolean = false
   ): RIO[Scope, TestResourceServer] =
@@ -194,7 +194,7 @@ object TestResourceServer {
                        // The system chooses one. One chosen here could be taken before the server has it
                        Port(0),
                        PublicUrl("https://api.example/v1"),
-                       requestLimit,
+                       maxConcurrentRequests,
                        ByteLimit(64 * 1024 * 1024),
                        PositiveDuration(0, SECONDS),
                        MetricsConfig(HostName("127.0.0.1"), Port(0)),
@@ -207,7 +207,7 @@ object TestResourceServer {
                          authorization.introspectionUri,
                          ClientId("api"),
                          valueOf(ClientSigningKey.either(apiKey.toJSONString)),
-                         cacheTime = cacheTime
+                         cacheTtl = cacheTtl
                        ),
                        nonceConfig,
                        proofStore,

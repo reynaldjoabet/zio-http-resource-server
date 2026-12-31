@@ -3,9 +3,9 @@ package resourceserver.http.middleware
 import zio.*
 import zio.http.{Handler, HandlerAspect, Header, Method, Request, Response, Routes}
 
-import resourceserver.http.error.{ApiError, RefusalCounter, RefusalLog}
+import resourceserver.http.error.{ApiError, ApiErrorMetrics, AuthFailureLog}
 import resourceserver.http.ApiRoutes
-import resourceserver.infra.{CommonKeyedLimiter, LogContext}
+import resourceserver.infra.{KeyedConcurrencyLimiter, LogContext}
 import resourceserver.model.{
   AccessRequirement,
   ClientId,
@@ -35,9 +35,9 @@ final class AuthMiddleware(
     requestVerifier: RequestVerifier,
     publicUrl: PublicUrl,
     metadataUrl: HttpsUrl,
-    refusalLog: RefusalLog,
-    logAnswersAtInfo: Boolean = true,
-    perClientLimiter: Option[CommonKeyedLimiter[ClientId]] = None
+    refusalLog: AuthFailureLog,
+    logResponsesAtInfo: Boolean = true,
+    perClientLimiter: Option[KeyedConcurrencyLimiter[ClientId]] = None
 ) {
 
   /**
@@ -85,14 +85,14 @@ final class AuthMiddleware(
     * Like [[protect(read, write)]], additionally requiring recent or step-up user authentication
     * (RFC 9470) for mutating routes while keeping `GET` and `HEAD` at the normal login level.
     */
-  def protect(read: OAuthScope, write: OAuthScope, writeLogin: AuthenticationRequirements)(
+  def protect(read: OAuthScope, write: OAuthScope, writeAuthentication: AuthenticationRequirements)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes = {
     import AuthMiddleware.given
     val (reading, writing) = routes.routes.partition(route =>
       route.routePattern.method == Method.GET || route.routePattern.method == Method.HEAD
     )
-    protect(read)(Routes(reading)) ++ protect(write, writeLogin)(Routes(writing))
+    protect(read)(Routes(reading)) ++ protect(write, writeAuthentication)(Routes(writing))
   }
 
   /**
@@ -102,7 +102,7 @@ final class AuthMiddleware(
   def protectWithFreshCheck(scope: OAuthScope)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes =
-    protectWith(AccessRequirement(scope, freshRevocationCheck = true))(routes)
+    protectWith(AccessRequirement(scope, requireFreshIntrospection = true))(routes)
 
   /**
     * Like [[protect(scope, login)]], additionally bypassing the introspection cache so token
@@ -111,20 +111,23 @@ final class AuthMiddleware(
   def protectWithFreshCheck(scope: OAuthScope, login: AuthenticationRequirements)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes =
-    protectWith(AccessRequirement(scope, Some(login), freshRevocationCheck = true))(routes)
+    protectWith(AccessRequirement(scope, Some(login), requireFreshIntrospection = true))(routes)
 
-  private def protectWith(required: AccessRequirement)(
+  private def protectWith(requirement: AccessRequirement)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes =
-    ApiRoutes.behindAuthentication(
+    ApiRoutes.authenticated(
       Routes.fromIterable(
         routes.routes.flatMap { route =>
           // Its pattern, such as `/accounts/{id}`: a path can hold something that is not for the logs
           val name = route.routePattern.pathCodec.render
-          (Routes(route.transform(logAnswers(name, _))) @@ authenticate(required, name)).routes
+          (Routes(route.transform(withClientLimitAndLogging(name, _))) @@ authenticate(
+            requirement,
+            name
+          )).routes
         }
       ),
-      if (routes.routes.isEmpty) Set.empty else required.scope.tokens
+      if (routes.routes.isEmpty) Set.empty else requirement.scope.tokens
     )
 
   /**
@@ -132,7 +135,7 @@ final class AuthMiddleware(
     * what came of it. So it can be found what was done with a token that was stolen. The lines that
     * the route logs itself say who as well.
     */
-  private def logAnswers(
+  private def withClientLimitAndLogging(
       route: String,
       handler: Handler[AccessTokenClaims, Response, Request, Response]
   ): Handler[AccessTokenClaims, Response, Request, Response] =
@@ -142,18 +145,18 @@ final class AuthMiddleware(
           val run = perClientLimiter match {
             case None          => handler(request)
             case Some(limiter) =>
-              val busy: ApiError = ApiError.Busy(ApiError.BusyReason.ClientConcurrency)
+              val busy: ApiError = ApiError.Overloaded(ApiError.OverloadReason.ClientConcurrency)
               limiter
                 .limit[AccessTokenClaims & Scope, Either[ApiError, Response], Response](
                   accessTokenClaims.clientId,
                   Left(busy)
                 )(handler(request).mapError(Right(_)))
                 .catchAll {
-                  case Left(error)     => RefusalCounter.count(error) *> ZIO.fail(error.response)
+                  case Left(error)     => ApiErrorMetrics.count(error) *> ZIO.fail(error.response)
                   case Right(response) => ZIO.fail(response)
                 }
           }
-          (if (!logAnswersAtInfo) run
+          (if (!logResponsesAtInfo) run
            else
              run.onExit(exit =>
                ZIO.logInfo("Request answered") @@ LogContext.details(
@@ -161,7 +164,7 @@ final class AuthMiddleware(
                  "route"  -> route,
                  "status" -> status(exit)
                )
-             )) @@ LogContext.details(RefusalLog.senderOf(accessTokenClaims)*)
+             )) @@ LogContext.details(AuthFailureLog.principalLogDetails(accessTokenClaims)*)
         }
       )
     )
@@ -178,12 +181,12 @@ final class AuthMiddleware(
   }
 
   private def authenticate(
-      required: AccessRequirement,
+      requirement: AccessRequirement,
       route: String
   ): HandlerAspect[Any, AccessTokenClaims] =
     HandlerAspect.interceptHandlerStateful(
       Handler.fromFunctionZIO[Request](request =>
-        verify(request, required).foldZIO(
+        verify(request, requirement).foldZIO(
           refused => refuse(request, route, refused),
           verified => ZIO.succeed((verified.nextNonce, (request, verified.claims)))
         )
@@ -201,7 +204,7 @@ final class AuthMiddleware(
 
   private def verify(
       request: Request,
-      required: AccessRequirement
+      requirement: AccessRequirement
   ): IO[RefusedRequest, VerifiedRequest] =
     for {
       receivedRequest <- ZIO
@@ -211,7 +214,7 @@ final class AuthMiddleware(
                            headerValues(request, "Authorization"),
                            headerValues(request, "DPoP"),
                            receivedRequest,
-                           required
+                           requirement
                          )
     } yield verifiedRequest
 
@@ -237,7 +240,7 @@ final class AuthMiddleware(
       case AuthError.UseDpopNonce(freshNonce) => Some(freshNonce)
       case _                                  => None
     }
-    val response = ApiError.Refused(authError).response
+    val response = ApiError.AuthFailed(authError).response
     val answer   = ApiError
       .challenge(authError)
       .fold(response)(challenge =>
@@ -246,8 +249,8 @@ final class AuthMiddleware(
           challenge.copy(resourceMetadata = Some(metadataUrl)).render
         )
       )
-    refusalLog.write(request.method.name, route, refusedRequest) *> RefusalCounter.count(
-      ApiError.Refused(authError)
+    refusalLog.write(request.method.name, route, refusedRequest) *> ApiErrorMetrics.count(
+      ApiError.AuthFailed(authError)
     ) *>
       ZIO.fail(withNonce(answer, nonce))
   }

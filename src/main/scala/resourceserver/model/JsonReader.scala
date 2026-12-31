@@ -43,7 +43,7 @@ object JsonReader {
     * The document is an object, a list or a text. A number alone is refused.
     */
   def read[A](json: String)(using decoder: JsonDecoder[A]): Either[String, A] =
-    if (hasHugeNumber(json))
+    if (hasExtremeExponent(json))
       Left("A number is too large or too small")
     else refuseTrailingText(decoder).decodeJson(json)
 
@@ -93,7 +93,7 @@ object JsonReader {
     * allocation-free pass. `1e1000000000` is short, but rounding it makes a number with a billion
     * digits, which keeps a CPU busy for minutes, and a time limit cannot stop that.
     */
-  private def hasHugeNumber(json: String): Boolean = {
+  private def hasExtremeExponent(json: String): Boolean = {
     val len          = json.length
     var insideString = false
     var prevNumChar  = false

@@ -5,13 +5,13 @@ import resourceserver.model.token.AuthenticationRequirements
 /**
   * What a route needs of the token of a request.
   *
-  * @param login
+  * @param authentication
   *   None when it does not matter when and how the user logged in
-  * @param freshRevocationCheck
+  * @param requireFreshIntrospection
   *   when true, bypasses the introspection cache and asks the authorization server directly
   */
 final case class AccessRequirement(
     scope: Scope,
-    login: Option[AuthenticationRequirements] = None,
-    freshRevocationCheck: Boolean = false
+    authentication: Option[AuthenticationRequirements] = None,
+    requireFreshIntrospection: Boolean = false
 ) derives CanEqual

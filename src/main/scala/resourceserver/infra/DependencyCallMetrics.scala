@@ -7,7 +7,7 @@ import zio.metrics.MetricKeyType.Histogram.Boundaries
 /**
   * Measures the calls to what this server depends on: how long they take, and how many fail.
   */
-object CommonCallTimer {
+object DependencyCallMetrics {
 
   /**
     * @param label
@@ -25,7 +25,7 @@ object CommonCallTimer {
     private lazy val failed    = calls.tagged("result", "failed")
     private lazy val cancelled = calls.tagged("result", "cancelled")
 
-    private[CommonCallTimer] def histogram(exit: Exit[Any, Any]): Metric.Histogram[Double] =
+    private[DependencyCallMetrics] def histogram(exit: Exit[Any, Any]): Metric.Histogram[Double] =
       exit match {
         case Exit.Success(_)                                => ok
         case Exit.Failure(cause) if cause.isInterruptedOnly => cancelled

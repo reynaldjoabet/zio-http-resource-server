@@ -6,7 +6,7 @@ import java.util.ArrayList
 
 import zio.*
 
-import resourceserver.model.dpop.ProofId
+import resourceserver.model.dpop.DpopReplayKey
 
 /**
   * Keeps the used proofs in memory. For one server only: another one does not see them, and would
@@ -16,30 +16,30 @@ import resourceserver.model.dpop.ProofId
   * that passed all other checks get here, so filling it takes a valid access token.
   */
 final class InMemoryUsedProofRepository private (
-    used: ConcurrentHashMap[ProofId, Instant]
+    used: ConcurrentHashMap[DpopReplayKey, Instant]
 ) extends UsedProofRepository {
 
   // Mutations for a second are serialized by compute/remove. Once detached a bucket is immutable.
-  private val buckets = ConcurrentHashMap[Long, ArrayList[ProofId]]()
+  private val buckets = ConcurrentHashMap[Long, ArrayList[DpopReplayKey]]()
 
-  def markUsed(proofId: ProofId, until: Instant): UIO[Boolean] =
+  def recordIfUnused(replayKey: DpopReplayKey, expiresAt: Instant): UIO[Boolean] =
     Clock.instant.flatMap { now =>
       ZIO.succeed {
         var accepted = false
         val _        = used.compute(
-          proofId,
+          replayKey,
           (_, existing) =>
             if (existing == null || existing.isBefore(now)) {
               accepted = true
-              until
+              expiresAt
             } else existing
         )
         if (accepted) {
           val _ = buckets.compute(
-            until.getEpochSecond,
+            expiresAt.getEpochSecond,
             (_, previous) => {
-              val bucket = if (previous == null) ArrayList[ProofId]() else previous
-              val _      = bucket.add(proofId)
+              val bucket = if (previous == null) ArrayList[DpopReplayKey]() else previous
+              val _      = bucket.add(replayKey)
               bucket
             }
           )

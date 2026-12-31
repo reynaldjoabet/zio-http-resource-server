@@ -20,21 +20,21 @@ import resourceserver.model.{
 import resourceserver.model.database.DatabaseTls
 
 /**
-  * @param requestLimit
+  * @param maxConcurrentRequests
   *   how many requests are worked on at the same moment. A starting value and not measured
-  * @param unsentLimit
+  * @param maxUnsentResponseBytes
   *   how much of large answers can wait in memory for slow clients, all together. A larger answer
   *   is never sent
-  * @param drainTime
+  * @param shutdownDrainDuration
   *   how long the server still answers after it says that it is not ready
   */
 final case class ServerConfig(
     host: HostName,
     port: Port,
     publicUrl: PublicUrl,
-    requestLimit: ConcurrentRequestLimit,
-    unsentLimit: ByteLimit,
-    drainTime: PositiveDuration,
+    maxConcurrentRequests: ConcurrentRequestLimit,
+    maxUnsentResponseBytes: ByteLimit,
+    shutdownDrainDuration: PositiveDuration,
     metrics: MetricsConfig,
     accessToken: AccessTokenConfig,
     signingKey: SigningKeyConfig,
@@ -43,9 +43,9 @@ final case class ServerConfig(
     proofStore: ProofStoreConfig,
     environment: Environment,
     logLevel: LogLevel = LogLevel.Info,
-    proofCleanupBatches: Int = 200,
+    maxProofCleanupBatches: Int = 200,
     nettyThreads: Option[Int] = None,
-    perClientRequestLimit: Option[ConcurrentRequestLimit] = None
+    maxConcurrentRequestsPerClient: Option[ConcurrentRequestLimit] = None
 )
 
 object ServerConfig {
@@ -108,13 +108,13 @@ object ServerConfig {
       SettingReader
         .number("MAX_UNSENT_BYTES")(ByteLimit.either)
         .withDefault(ByteLimit(64 * 1024 * 1024)) ++
-      ShutdownLimit.drain ++
+      ShutdownConfig.drain ++
       MetricsConfig.config ++
       AccessTokenConfig.config ++
       SigningKeyConfig.config ++
       IntrospectionConfig.config ++
       DpopNonceConfig.config ++
-      LogLevelSetting.config ++
+      LogLevelConfig.config ++
       SettingReader
         .number("PROOF_CLEANUP_BATCHES")(count =>
           Either.cond(count >= 1 && count <= 10000, count, "Should be between 1 and 10000")

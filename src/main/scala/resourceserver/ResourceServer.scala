@@ -12,20 +12,20 @@ import resourceserver.config.*
 import resourceserver.config.dpop.*
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
-import resourceserver.http.{ApiDefinition, ApiRoutes, LargeBodies}
-import resourceserver.http.error.RefusalLog
+import resourceserver.http.{ApiDefinition, ApiRoutes, LargeBodyPolicy}
+import resourceserver.http.error.AuthFailureLog
 import resourceserver.http.health.{HealthRoutes, ReadinessDrain}
 import resourceserver.http.metadata.MetadataRoutes
 import resourceserver.http.metrics.MetricsServer
 import resourceserver.http.middleware.{
   AuthMiddleware,
   BodyLimitMiddleware,
-  LargeAnswerMiddleware,
+  ConcurrencyLimitMiddleware,
+  LargeResponseMiddleware,
   RequestIdMiddleware,
-  RequestLimitMiddleware,
   RequestMetricsMiddleware,
-  RouteLimitsMiddleware,
-  SecurityHeadersMiddleware
+  SecurityHeadersMiddleware,
+  ServerLimitsMiddleware
 }
 import resourceserver.infra.*
 import resourceserver.model.{ByteLimit, ClientId, Environment, Port, PositiveDuration}
@@ -52,7 +52,7 @@ object ResourceServer {
 
   // For the keys and the introspection answers. Shorter than the request's own limit
   private val HttpCallTimeout: PositiveDuration = PositiveDuration(3, SECONDS)
-  private val MaxAnswerBytes: ByteLimit         = ByteLimit(256 * 1024)
+  private val MaxResponseBytes: ByteLimit       = ByteLimit(256 * 1024)
 
   /**
     * Serves until it is interrupted. Fails before it listens when the keys, the database or its
@@ -71,13 +71,13 @@ object ResourceServer {
     */
   def run(
       serverConfig: ServerConfig,
-      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
+      api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig = ClientSSLConfig.FromSystemTrustStore,
       onListening: Port => UIO[Unit] = _ => ZIO.unit,
       onMetricsListening: Port => UIO[Unit] = _ => ZIO.unit
   ): IO[StartupFailure, Nothing] =
     ZIO.scoped(
-      logWarnings(serverConfig) *> logSlowSignatures *>
+      logWarnings(serverConfig) *> warnIfNativeCryptoUnavailable *>
         MetricsServer
           .start(serverConfig.metrics)
           .mapError(StartupFailure("Metrics server", _))
@@ -85,27 +85,31 @@ object ResourceServer {
         serveApi(serverConfig, api, trustedCertificates, onListening)
     )
 
-  private def maxWaiting(serverConfig: ServerConfig): Int =
-    (serverConfig.requestLimit / 2).max(1)
+  private def maxConcurrentWaiters(serverConfig: ServerConfig): Int =
+    (serverConfig.maxConcurrentRequests / 2).max(1)
 
   private def serveApi(
       serverConfig: ServerConfig,
-      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
+      api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig,
       onListening: Port => UIO[Unit]
   ): IO[StartupFailure, Nothing] =
     serve(serverConfig, api, onListening).provide(
       ZLayer.succeed(serverConfig.accessToken),
-      ZLayer.succeed(serverConfig.signingKey.copy(maxWaiting = maxWaiting(serverConfig))),
-      ZLayer.succeed(serverConfig.introspection.copy(maxWaiting = maxWaiting(serverConfig))),
+      ZLayer.succeed(
+        serverConfig.signingKey.copy(maxConcurrentWaiters = maxConcurrentWaiters(serverConfig))
+      ),
+      ZLayer.succeed(
+        serverConfig.introspection.copy(maxConcurrentWaiters = maxConcurrentWaiters(serverConfig))
+      ),
       ZLayer.succeed(serverConfig.dpopNonce),
       ZLayer.succeed(DpopProofConfig()),
-      CommonHttpClient.verifying(trustedCertificates).mapError(StartupFailure("HTTP client", _)),
+      HttpClient.verifying(trustedCertificates).mapError(StartupFailure("HTTP client", _)),
       httpClient,
       signingKeyClient,
       introspectionClient,
       RemoteSigningKeyRepository.layer.mapError(StartupFailure("Signing keys", _)),
-      database(serverConfig.proofStore, serverConfig.proofCleanupBatches)
+      proofStoreLayer(serverConfig.proofStore, serverConfig.maxProofCleanupBatches)
         .mapError(StartupFailure("Database", _)),
       ClientAssertionService.layer,
       DpopNonceService.layer,
@@ -115,16 +119,16 @@ object ResourceServer {
 
   private def serve(
       serverConfig: ServerConfig,
-      api: Option[CommonDatabase] => ZIO[Scope, Throwable, ApiDefinition],
+      api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       onListening: Port => UIO[Unit]
   ): ZIO[
     AccessTokenVerifier & DpopProofVerifier & IntrospectionClient & IntrospectionConfig &
-      Option[CommonDatabase],
+      Option[PostgresDatabase],
     StartupFailure,
     Nothing
   ] = ZIO.scoped {
     for {
-      database   <- ZIO.service[Option[CommonDatabase]]
+      database   <- ZIO.service[Option[PostgresDatabase]]
       definition <- api(database).mapError(StartupFailure("API", _))
       never      <- serveDefinition(serverConfig, definition, onListening)
                  .provideSome[
@@ -145,12 +149,12 @@ object ResourceServer {
   ): ZIO[RequestVerifier, StartupFailure, Nothing] =
     for {
       requestVerifier        <- ZIO.service[RequestVerifier]
-      requestLimitMiddleware <- RequestLimitMiddleware.make(serverConfig.requestLimit)
-      perClientLimiter       <- ZIO.foreach(serverConfig.perClientRequestLimit)(limit =>
-                            CommonKeyedLimiter.make[ClientId](limit)
+      requestLimitMiddleware <- ConcurrencyLimitMiddleware.make(serverConfig.maxConcurrentRequests)
+      perClientLimiter       <- ZIO.foreach(serverConfig.maxConcurrentRequestsPerClient)(limit =>
+                            KeyedConcurrencyLimiter.make[ClientId](limit)
                           )
-      largeAnswerMiddleware <- LargeAnswerMiddleware.make(serverConfig.unsentLimit)
-      refusalLog            <- RefusalLog.make
+      largeAnswerMiddleware <- LargeResponseMiddleware.make(serverConfig.maxUnsentResponseBytes)
+      refusalLog            <- AuthFailureLog.make
       metadataUrl            = MetadataRoutes.metadataUrl(serverConfig.publicUrl)
       protectedRoutes        =
         definition.routes(
@@ -159,7 +163,7 @@ object ResourceServer {
             serverConfig.publicUrl,
             metadataUrl,
             refusalLog,
-            logAnswersAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal,
+            logResponsesAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal,
             perClientLimiter = perClientLimiter
           )
         )
@@ -172,27 +176,29 @@ object ResourceServer {
                         BodyLimitMiddleware.withBodyLimit
                       )
       never <- ReadinessDrain
-                 .serve(Duration.fromScala(serverConfig.drainTime), onListening)(draining =>
-                   withBodyLimit(HealthRoutes.routes(draining)) ++
-                     SecurityHeadersMiddleware.withSecurityHeaders(
-                       RequestIdMiddleware.withRequestId(
-                         withBodyLimit(
-                           // Around the limits, so that what they refuse is measured too
-                           RequestMetricsMiddleware.withMetrics(
-                             largeAnswerMiddleware.limitUnsent(
-                               RouteLimitsMiddleware.withLimits(
-                                 protectedRoutes,
-                                 requestLimitMiddleware,
-                                 cheapRoutes = metadataRoutes.routes
+                 .serve(Duration.fromScala(serverConfig.shutdownDrainDuration), onListening)(
+                   draining =>
+                     withBodyLimit(HealthRoutes.routes(draining)) ++
+                       SecurityHeadersMiddleware.withSecurityHeaders(
+                         RequestIdMiddleware.withRequestId(
+                           withBodyLimit(
+                             // Around the limits, so that what they refuse is measured too
+                             RequestMetricsMiddleware.withMetrics(
+                               largeAnswerMiddleware.withResponseBufferLimit(
+                                 ServerLimitsMiddleware.withLimits(
+                                   protectedRoutes,
+                                   requestLimitMiddleware,
+                                   concurrencyExemptRoutes = metadataRoutes.routes
+                                 )
                                )
                              )
                            )
                          )
                        )
-                     )
                  )
                  .provideLayer {
-                   val config = ZLayer.succeed(settings(serverConfig, definition.largeBodies))
+                   val config =
+                     ZLayer.succeed(httpServerConfig(serverConfig, definition.largeBodies))
                    serverConfig.nettyThreads match {
                      case None    => config >>> Server.live
                      case Some(n) =>
@@ -204,40 +210,40 @@ object ResourceServer {
                  .mapError(StartupFailure("Server", _))
     } yield never
 
-  private val httpClient: URLayer[Client, CommonHttpClient] =
-    ZLayer.fromFunction(CommonHttpClient(_: Client, HttpCallTimeout, MaxAnswerBytes))
+  private val httpClient: URLayer[Client, HttpClient] =
+    ZLayer.fromFunction(HttpClient(_: Client, HttpCallTimeout, MaxResponseBytes))
 
-  private val signingKeyClient: URLayer[CommonHttpClient & SigningKeyConfig, SigningKeyClient] =
+  private val signingKeyClient: URLayer[HttpClient & SigningKeyConfig, SigningKeyClient] =
     ZLayer {
       for {
-        httpClient       <- ZIO.service[CommonHttpClient]
+        httpClient       <- ZIO.service[HttpClient]
         signingKeyConfig <- ZIO.service[SigningKeyConfig]
       } yield SigningKeyClient(httpClient, signingKeyConfig.uri)
     }
 
   private val introspectionClient: URLayer[
-    CommonHttpClient & IntrospectionConfig & ClientAssertionService,
+    HttpClient & IntrospectionConfig & ClientAssertionService,
     IntrospectionClient
   ] =
     ZLayer {
       for {
-        httpClient          <- ZIO.service[CommonHttpClient]
+        httpClient          <- ZIO.service[HttpClient]
         introspectionConfig <- ZIO.service[IntrospectionConfig]
         assertionService    <- ZIO.service[ClientAssertionService]
       } yield IntrospectionClient(httpClient, introspectionConfig.uri, assertionService.create)
     }
 
-  private def database(
+  private def proofStoreLayer(
       proofStoreConfig: ProofStoreConfig,
       cleanupBatches: Int
-  ): TaskLayer[UsedProofRepository & Option[CommonDatabase]] =
+  ): TaskLayer[UsedProofRepository & Option[PostgresDatabase]] =
     proofStoreConfig match {
       case ProofStoreConfig.Postgres(databaseConfig) =>
-        ZLayer.scoped(CommonDatabase.scoped(databaseConfig)) >>>
+        ZLayer.scoped(PostgresDatabase.scoped(databaseConfig)) >>>
           (PostgresUsedProofRepository.withCleanupBudget(cleanupBatches) ++
-            ZLayer.fromFunction((shared: CommonDatabase) => Option(shared)))
+            ZLayer.fromFunction((shared: PostgresDatabase) => Option(shared)))
       case ProofStoreConfig.Memory =>
-        InMemoryUsedProofRepository.layer ++ ZLayer.succeed(Option.empty[CommonDatabase])
+        InMemoryUsedProofRepository.layer ++ ZLayer.succeed(Option.empty[PostgresDatabase])
     }
 
   /**
@@ -259,26 +265,26 @@ object ResourceServer {
             .unit
       })
 
-  private val logSlowSignatures: UIO[Unit] =
+  private val warnIfNativeCryptoUnavailable: UIO[Unit] =
     ZIO
       .logWarning("The native crypto library is not used, so signatures are checked slowly")
       .when(SignatureProvider.native.isEmpty)
       .unit
 
-  private def settings(
+  private def httpServerConfig(
       serverConfig: ServerConfig,
-      largeBodies: Option[LargeBodies]
+      largeBodies: Option[LargeBodyPolicy]
   ): Server.Config =
     Server.Config.default
       .binding(serverConfig.host, serverConfig.port)
       .requestStreaming(
         // zio-http refuses what is larger itself, unless some route takes it: then BodyLimitMiddleware does
-        largeBodies.fold(Server.RequestStreaming.Disabled(BodyLimitMiddleware.UsualLimit))(_ =>
-          Server.RequestStreaming.Hybrid(BodyLimitMiddleware.UsualLimit)
+        largeBodies.fold(Server.RequestStreaming.Disabled(BodyLimitMiddleware.DefaultLimit))(_ =>
+          Server.RequestStreaming.Hybrid(BodyLimitMiddleware.DefaultLimit)
         )
       )
       .maxHeaderSize(NettyMaxHeaderBytes)
       .idleTimeout(IdleTimeout)
-      .gracefulShutdownTimeout(ShutdownLimit.RequestsInFlight)
+      .gracefulShutdownTimeout(ShutdownConfig.InFlightRequestTimeout)
 
 }

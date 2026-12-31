@@ -8,7 +8,7 @@ import zio.{Config, LogLevel}
   * Reads `LOG_LEVEL` for both configuration validation at startup and logger bootstrap before
   * configuration is loaded.
   */
-object LogLevelSetting {
+object LogLevelConfig {
 
   private val Setting = "LOG_LEVEL"
 

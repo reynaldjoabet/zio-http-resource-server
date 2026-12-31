@@ -15,7 +15,7 @@ class SignedJwtSuite extends FunSuite {
     def signedBy(key: JWK, sign: Sign): Boolean =
       SignedJwt
         .read(token(header = _ + ("alg" -> s"\"$algorithm\""), sign = sign))
-        .exists(_.isSignedBy(key))
+        .exists(_.isVerifiedBy(key))
 
     def changed(change: Array[Byte] => Array[Byte]): Boolean = signedBy(key, sign.andThen(change))
 

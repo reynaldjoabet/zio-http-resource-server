@@ -6,7 +6,7 @@ import zio.*
 import zio.http.{handler, Method, Request, Response, Routes, URL}
 import zio.test.*
 
-import resourceserver.http.error.RefusalLog
+import resourceserver.http.error.AuthFailureLog
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.model.{
   AccessRequirement,
@@ -31,8 +31,9 @@ object ApiRoutesSpec extends ZIOSpecDefault {
         authorizationHeaders: List[String],
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
-        required: AccessRequirement
-    ): IO[RefusedRequest, VerifiedRequest] = ZIO.fail(RefusedRequest(AuthError.NoCredentials, None))
+        requirement: AccessRequirement
+    ): IO[RefusedRequest, VerifiedRequest] =
+      ZIO.fail(RefusedRequest(AuthError.MissingOrUnsupportedCredentials, None))
   }
 
   /**
@@ -43,12 +44,12 @@ object ApiRoutesSpec extends ZIOSpecDefault {
         authorizationHeaders: List[String],
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
-        required: AccessRequirement
+        requirement: AccessRequirement
     ): IO[RefusedRequest, VerifiedRequest] =
-      ZIO.fail(RefusedRequest(AuthError.InsufficientScope(required.scope), None))
+      ZIO.fail(RefusedRequest(AuthError.InsufficientScope(requirement.scope), None))
   }
 
-  private def authMiddleware(requestVerifier: RequestVerifier) = RefusalLog.make.map(
+  private def authMiddleware(requestVerifier: RequestVerifier) = AuthFailureLog.make.map(
     AuthMiddleware(
       requestVerifier,
       PublicUrl("https://api.example.com"),
@@ -142,13 +143,13 @@ object ApiRoutesSpec extends ZIOSpecDefault {
             authorizationHeaders: List[String],
             proofHeaders: List[String],
             receivedRequest: ReceivedRequest,
-            required: AccessRequirement
+            requirement: AccessRequirement
         ): IO[RefusedRequest, VerifiedRequest] =
-          required.login match {
+          requirement.authentication match {
             case Some(login) =>
               ZIO.fail(RefusedRequest(AuthError.InsufficientUserAuthentication(login), None))
             case None =>
-              ZIO.fail(RefusedRequest(AuthError.InsufficientScope(required.scope), None))
+              ZIO.fail(RefusedRequest(AuthError.InsufficientScope(requirement.scope), None))
           }
       }
       val readScope  = ScopeToken("accounts:read")

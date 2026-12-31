@@ -27,18 +27,17 @@ import io.netty.handler.codec.PrematureChannelClosureException
   * not follow redirects: one could lead away from the address in the configuration.
   *
   * @param client
-  *   from [[CommonHttpClient.verifying]]. Not zio-http's `Client.default`, which accepts any
-  *   certificate
+  *   from [[HttpClient.verifying]]. Not zio-http's `Client.default`, which accepts any certificate
   * @param timeout
   *   for the whole call, with its repetitions
   */
-final class CommonHttpClient(
+final class HttpClient(
     client: Client,
     timeout: PositiveDuration,
     maxResponseBytes: ByteLimit
 ) {
 
-  import CommonHttpClient.*
+  import HttpClient.*
 
   /**
     * Sent again at most twice when the server closed the connection before it answered. Servers
@@ -125,7 +124,7 @@ final class CommonHttpClient(
 
 }
 
-object CommonHttpClient {
+object HttpClient {
 
   /**
     * @param retryAfter

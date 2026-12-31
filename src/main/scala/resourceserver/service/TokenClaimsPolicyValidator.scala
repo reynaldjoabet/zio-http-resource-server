@@ -9,9 +9,9 @@ import resourceserver.model.UnreadMember
   * would give the sender more than was allowed: all accounts of a user and not only one, or the
   * rights of the user for somebody who only acts for them.
   */
-private[service] object UnsupportedClaims {
+private[service] object TokenClaimsPolicyValidator {
 
-  def requireAbsent(
+  def validate(
       authorizationDetails: Option[UnreadMember],
       act: Option[UnreadMember],
       policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict

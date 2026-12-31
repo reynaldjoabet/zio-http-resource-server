@@ -7,7 +7,8 @@ import zio.metrics.Metric
 
 import resourceserver.client.keys.SigningKeyClient
 import resourceserver.config.keys.SigningKeyConfig
-import resourceserver.infra.{CommonRetry, CommonWaitLimiter, LogContext}
+import resourceserver.infra.{ConcurrencyLimiter, LogContext, RetrySchedules}
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
 import com.nimbusds.jose.jwk.JWK
 
@@ -19,15 +20,15 @@ import com.nimbusds.jose.jwk.JWK
 final class RemoteSigningKeyRepository private (
     load: IO[SigningKeyClient.Failure, List[JWK]],
     config: SigningKeyConfig,
-    loadedKeys: Ref[RemoteSigningKeyRepository.LoadedKeys],
+    loadedKeys: Ref[RemoteSigningKeyRepository.JwksSnapshot],
     reloadState: Ref[RemoteSigningKeyRepository.ReloadState],
-    waitLimiter: CommonWaitLimiter,
+    waitLimiter: ConcurrencyLimiter,
     scope: Scope
 ) extends SigningKeyRepository {
 
   import RemoteSigningKeyRepository.*
 
-  def find(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
+  def find(keyId: Option[String]): IO[AuthError.DependencyUnavailable, List[JWK]] =
     findLoaded(keyId).flatMap {
       case Some(matchingKeys) if matchingKeys.nonEmpty => ZIO.succeed(matchingKeys)
       case _                                           => waitLimiter.limit(Unavailable)(reloadAndFind(keyId))
@@ -38,11 +39,11 @@ final class RemoteSigningKeyRepository private (
       now         <- Clock.instant
       keySnapshot <- loadedKeys.get
     } yield
-      if (now.isAfter(keySnapshot.at.plusNanos(config.maxAge.toNanos))) None
+      if (now.isAfter(keySnapshot.loadedAt.plusNanos(config.maxAge.toNanos))) None
       else
         Some(keySnapshot.matching(keyId))
 
-  private def reloadAndFind(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
+  private def reloadAndFind(keyId: Option[String]): IO[AuthError.DependencyUnavailable, List[JWK]] =
     ZIO.uninterruptibleMask { restore =>
       for {
         now        <- Clock.instant
@@ -53,8 +54,10 @@ final class RemoteSigningKeyRepository private (
                       case None           =>
                         state.lastAttempt match {
                           case Some(attempt)
-                              if now.isBefore(attempt.at.plusNanos(config.reloadPause.toNanos)) =>
-                            (ReloadAction.Paused(attempt.succeeded), state)
+                              if now.isBefore(
+                                attempt.attemptedAt.plusNanos(config.reloadCooldown.toNanos)
+                              ) =>
+                            (ReloadAction.Cooldown(attempt.succeeded), state)
                           case _ =>
                             (
                               ReloadAction.Run(newPromise),
@@ -65,7 +68,7 @@ final class RemoteSigningKeyRepository private (
                   }
         succeeded <- action match {
                        case ReloadAction.Wait(existing) => restore(existing.await)
-                       case ReloadAction.Paused(ok)     => ZIO.succeed(ok)
+                       case ReloadAction.Cooldown(ok)   => ZIO.succeed(ok)
                        case ReloadAction.Run(promise)   =>
                          // One fiber in the repository's scope, so a client that hangs up does
                          // not cancel the load for other waiting requests.
@@ -99,7 +102,7 @@ final class RemoteSigningKeyRepository private (
                   }
         _ <- action match {
                case ReloadAction.Wait(existing) => restore(existing.await).unit
-               case ReloadAction.Paused(_)      => ZIO.unit
+               case ReloadAction.Cooldown(_)    => ZIO.unit
                case ReloadAction.Run(promise)   =>
                  runReload(promise, scheduled = true, startedAt = now, restore(refresh))
              }
@@ -133,7 +136,7 @@ final class RemoteSigningKeyRepository private (
         Clock.instant.flatMap(now =>
           loadedKeys.update { current =>
             val preserved = keys.map(fresh => current.keys.find(_.equals(fresh)).getOrElse(fresh))
-            LoadedKeys(preserved, now)
+            JwksSnapshot(preserved, now)
           } *> recordLoad(now)
         )
       )
@@ -164,11 +167,13 @@ object RemoteSigningKeyRepository {
     "When the keys of the authorization server were last loaded, in seconds since 1970"
   )
 
-  private def recordLoad(at: Instant): UIO[Unit] = lastLoad.set(at.getEpochSecond.toDouble)
+  private def recordLoad(loadedAt: Instant): UIO[Unit] =
+    lastLoad.set(loadedAt.getEpochSecond.toDouble)
 
-  private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("signing keys")
+  private val Unavailable: AuthError.DependencyUnavailable =
+    new AuthError.DependencyUnavailable(AuthDependency.SigningKeys)
 
-  private final case class LoadedKeys(keys: List[JWK], at: Instant) {
+  private final case class JwksSnapshot(keys: List[JWK], loadedAt: Instant) {
 
     // Index each immutable snapshot once. Several signing keys may share the same identifier.
     private val byId = keys.groupBy(key => Option(key.getKeyID))
@@ -178,7 +183,7 @@ object RemoteSigningKeyRepository {
 
   }
 
-  private final case class ReloadAttempt(at: Instant, succeeded: Boolean)
+  private final case class ReloadAttempt(attemptedAt: Instant, succeeded: Boolean)
 
   private final case class ReloadState(
       inFlight: Option[Promise[Nothing, Boolean]],
@@ -188,7 +193,7 @@ object RemoteSigningKeyRepository {
   private enum ReloadAction {
 
     case Wait(promise: Promise[Nothing, Boolean])
-    case Paused(succeeded: Boolean)
+    case Cooldown(succeeded: Boolean)
     case Run(promise: Promise[Nothing, Boolean])
 
   }
@@ -202,12 +207,12 @@ object RemoteSigningKeyRepository {
   ): ZIO[Scope, SigningKeyClient.Failure, SigningKeyRepository] =
     for {
       scope                     <- ZIO.scope
-      keys                      <- load.retry(CommonRetry.untilUp.whileInput(_.isTemporary))
+      keys                      <- load.retry(RetrySchedules.startupBackoff.whileInput(_.isTemporary))
       now                       <- Clock.instant
       _                         <- recordLoad(now)
-      loadedKeys                <- Ref.make(LoadedKeys(keys, now))
+      loadedKeys                <- Ref.make(JwksSnapshot(keys, now))
       reloadState               <- Ref.make(ReloadState(None, None))
-      waitLimiter               <- CommonWaitLimiter.make(signingKeyConfig.maxWaiting)
+      waitLimiter               <- ConcurrencyLimiter.make(signingKeyConfig.maxConcurrentWaiters)
       remoteSigningKeyRepository =
         RemoteSigningKeyRepository(
           load,
@@ -217,9 +222,10 @@ object RemoteSigningKeyRepository {
           waitLimiter,
           scope
         )
-      _ <- remoteSigningKeyRepository.refreshScheduled
-             .schedule(Schedule.spaced(Duration.fromScala(signingKeyConfig.refreshEvery)).jittered)
-             .forkScoped
+      _ <-
+        remoteSigningKeyRepository.refreshScheduled
+          .schedule(Schedule.spaced(Duration.fromScala(signingKeyConfig.refreshInterval)).jittered)
+          .forkScoped
       _ <- ZIO.logInfo("Signing keys loaded") @@ LogContext.details("count" -> keys.size)
     } yield remoteSigningKeyRepository
 

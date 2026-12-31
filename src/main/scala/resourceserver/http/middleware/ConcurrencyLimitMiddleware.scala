@@ -4,7 +4,7 @@ import zio.*
 import zio.http.{Handler, Middleware, Response, Routes}
 import zio.metrics.Metric
 
-import resourceserver.http.error.{ApiError, RefusalCounter}
+import resourceserver.http.error.{ApiError, ApiErrorMetrics}
 import resourceserver.model.ConcurrentRequestLimit
 
 /**
@@ -13,7 +13,7 @@ import resourceserver.model.ConcurrentRequestLimit
   *
   * The server reads the whole body before a request gets here, so slow clients take no places.
   */
-final class RequestLimitMiddleware private (
+final class ConcurrencyLimitMiddleware private (
     activeRequests: Ref[Int],
     limit: ConcurrentRequestLimit
 ) {
@@ -33,8 +33,8 @@ final class RequestLimitMiddleware private (
       acquired =>
         if (acquired) work
         else {
-          val busy = ApiError.Busy(ApiError.BusyReason.Concurrency)
-          RefusalCounter.count(busy).as(busy.response)
+          val busy = ApiError.Overloaded(ApiError.OverloadReason.Concurrency)
+          ApiErrorMetrics.count(busy).as(busy.response)
         }
     }
 
@@ -43,15 +43,15 @@ final class RequestLimitMiddleware private (
 
 }
 
-object RequestLimitMiddleware {
+object ConcurrencyLimitMiddleware {
 
   private val maxConcurrentRequests = Metric.gauge(
     "http_concurrent_requests_max",
     "Maximum number of API requests worked on at the same moment"
   )
 
-  def make(concurrentRequestLimit: ConcurrentRequestLimit): UIO[RequestLimitMiddleware] =
+  def make(concurrentRequestLimit: ConcurrentRequestLimit): UIO[ConcurrencyLimitMiddleware] =
     maxConcurrentRequests.set(concurrentRequestLimit.toDouble) *>
-      Ref.make(0).map(RequestLimitMiddleware(_, concurrentRequestLimit))
+      Ref.make(0).map(ConcurrencyLimitMiddleware(_, concurrentRequestLimit))
 
 }

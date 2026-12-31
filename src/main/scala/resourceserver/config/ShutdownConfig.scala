@@ -10,7 +10,7 @@ import resourceserver.model.PositiveDuration
   * How long the whole shutdown may take. ZIO waits without a limit, so one step that hangs would
   * keep the process alive until it is killed.
   */
-object ShutdownLimit {
+object ShutdownConfig {
 
   private val DrainSetting = "SHUTDOWN_DRAIN_SECONDS"
   private val MaxDrain     = 300
@@ -22,7 +22,7 @@ object ShutdownLimit {
   /**
     * What requests that were started get to finish, after the drain.
     */
-  val RequestsInFlight: Duration = 20.seconds
+  val InFlightRequestTimeout: Duration = 20.seconds
 
   /**
     * For the database, the HTTP client and what else is closed after the server.
@@ -36,7 +36,7 @@ object ShutdownLimit {
   def from(environment: Map[String, String]): Duration = {
     val seconds =
       environment.get(DrainSetting).flatMap(_.toIntOption).filter(n => n >= 0 && n <= MaxDrain)
-    seconds.fold(Duration.fromScala(DefaultDrain))(_.seconds) + RequestsInFlight + CleanupTime
+    seconds.fold(Duration.fromScala(DefaultDrain))(_.seconds) + InFlightRequestTimeout + CleanupTime
   }
 
 }

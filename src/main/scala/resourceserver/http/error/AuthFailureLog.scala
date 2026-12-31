@@ -2,7 +2,7 @@ package resourceserver.http.error
 
 import zio.{UIO, ZIO}
 
-import resourceserver.infra.{CommonLogLimiter, LogContext}
+import resourceserver.infra.{LogContext, LogRateLimiter}
 import resourceserver.model.error.AuthError
 import resourceserver.model.token.AccessTokenClaims
 import resourceserver.model.RefusedRequest
@@ -12,59 +12,62 @@ import resourceserver.model.RefusedRequest
   * proof that was not checked.
   *
   * Anybody can send requests that are refused, so only some lines are written in each second.
-  * [[RefusalCounter]] counts all of them. The three kinds have a limit each, so that requests
+  * [[ApiErrorMetrics]] counts all of them. The three kinds have a limit each, so that requests
   * without a valid token cannot hide that a stolen token is tried, or that something is down.
   */
-final class RefusalLog private (
-    withoutToken: CommonLogLimiter,
-    withToken: CommonLogLimiter,
-    undecided: CommonLogLimiter
+final class AuthFailureLog private (
+    withoutToken: LogRateLimiter,
+    withToken: LogRateLimiter,
+    undecided: LogRateLimiter
 ) {
 
   def write(method: String, route: String, refusedRequest: RefusedRequest): UIO[Unit] = {
     val line = refusedRequest.error match {
       // Part of the normal start of a client
-      case AuthError.UseDpopNonce(_)                   => ZIO.logDebug("Nonce sent")
-      case AuthError.InvalidToken(error)               => refusal(refusedRequest, error.toString)
-      case AuthError.InvalidDpopProof(error)           => refusal(refusedRequest, error.toString)
-      case AuthError.NoCredentials                     => refusal(refusedRequest, "NoCredentials")
+      case AuthError.UseDpopNonce(_)                 => ZIO.logDebug("Nonce sent")
+      case AuthError.InvalidToken(error)             => refusal(refusedRequest, error.toString)
+      case AuthError.InvalidDpopProof(error)         => refusal(refusedRequest, error.toString)
+      case AuthError.MissingOrUnsupportedCredentials =>
+        refusal(refusedRequest, "MissingOrUnsupportedCredentials")
       case AuthError.InvalidRequest                    => refusal(refusedRequest, "InvalidRequest")
       case AuthError.InsufficientScope(_)              => refusal(refusedRequest, "InsufficientScope")
       case AuthError.InsufficientUserAuthentication(_) =>
         refusal(refusedRequest, "InsufficientUserAuthentication")
-      case AuthError.Unavailable(dependency) =>
+      case AuthError.DependencyUnavailable(dependency) =>
         undecided.limit(
-          ZIO.logError("Request not decided") @@ LogContext.details("dependency" -> dependency)
+          ZIO.logError("Request not decided") @@ LogContext.details(
+            "dependency" -> dependency.label
+          )
         )
     }
     line @@ LogContext.details(
       ("method"   -> method) :: ("route" -> route) ::
-        ("status" -> ApiError.Refused(refusedRequest.error).status.code) ::
-        refusedRequest.token.toList.flatMap(RefusalLog.senderOf)*
+        ("status" -> ApiError.AuthFailed(refusedRequest.error).status.code) ::
+        refusedRequest.claims.toList.flatMap(AuthFailureLog.principalLogDetails)*
     )
   }
 
   private def refusal(refusedRequest: RefusedRequest, problem: String): UIO[Unit] =
-    (if (refusedRequest.token.isDefined) withToken else withoutToken)
+    (if (refusedRequest.claims.isDefined) withToken else withoutToken)
       .limit(ZIO.logInfo("Request refused") @@ LogContext.details("problem" -> problem))
 
 }
 
-object RefusalLog {
+object AuthFailureLog {
 
   private val LinesPerSecond = 100
 
-  val make: UIO[RefusalLog] =
-    CommonLogLimiter
+  val make: UIO[AuthFailureLog] =
+    LogRateLimiter
       .make(LinesPerSecond)
-      .zip(CommonLogLimiter.make(LinesPerSecond))
-      .zip(CommonLogLimiter.make(LinesPerSecond))
-      .map(RefusalLog(_, _, _))
+      .zip(LogRateLimiter.make(LinesPerSecond))
+      .zip(LogRateLimiter.make(LinesPerSecond))
+      .map(AuthFailureLog(_, _, _))
 
   /**
     * Which user, app and token a line is about. The `jti` only names the token: nobody can use it.
     */
-  def senderOf(accessTokenClaims: AccessTokenClaims): List[(String, Any)] =
+  def principalLogDetails(accessTokenClaims: AccessTokenClaims): List[(String, Any)] =
     List(
       "subject"  -> accessTokenClaims.sub,
       "clientId" -> accessTokenClaims.clientId,

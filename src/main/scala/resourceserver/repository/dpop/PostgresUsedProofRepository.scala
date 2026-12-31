@@ -12,8 +12,9 @@ import zio.metrics.Metric
 import zio.metrics.MetricKeyType.Histogram.Boundaries
 
 import com.augustnagro.magnum.*
-import resourceserver.infra.{CommonBatcher, CommonDatabase, CommonLogLimiter, LogContext}
-import resourceserver.model.dpop.ProofId
+import resourceserver.infra.{LogContext, LogRateLimiter, MicroBatcher, PostgresDatabase}
+import resourceserver.model.dpop.DpopReplayKey
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
 
 /**
@@ -21,9 +22,9 @@ import resourceserver.model.error.AuthError
   * `db/migration/V1__used_proofs.sql`, which the deployment runs.
   */
 final class PostgresUsedProofRepository private (
-    database: CommonDatabase,
-    batcher: CommonBatcher[PostgresUsedProofRepository.UsedProof, Boolean],
-    rejectionLogLimiter: CommonLogLimiter
+    database: PostgresDatabase,
+    batcher: MicroBatcher[PostgresUsedProofRepository.PendingProof, Boolean],
+    rejectionLogLimiter: LogRateLimiter
 ) extends UsedProofRepository {
 
   import PostgresUsedProofRepository.*
@@ -32,13 +33,16 @@ final class PostgresUsedProofRepository private (
     * The database adds the remaining time to its own clock, so it does not matter how far that
     * clock is from ours.
     */
-  def markUsed(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean] =
+  def recordIfUnused(
+      replayKey: DpopReplayKey,
+      expiresAt: Instant
+  ): IO[AuthError.DependencyUnavailable, Boolean] =
     Clock.instant.flatMap { now =>
       val retentionSeconds =
-        JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
+        JavaDuration.between(now, expiresAt).toMillis.max(0L) / 1000.0 + MarginSeconds
       ZIO
         .acquireReleaseWith(waitingProofs.increment)(_ => waitingProofs.decrement)(_ =>
-          batcher.attemptCall(UsedProof(hash(proofId), retentionSeconds))
+          batcher.submit(PendingProof(hash(replayKey), retentionSeconds))
         )
         .tapError {
           case rejected: RejectedExecutionException =>
@@ -53,11 +57,11 @@ final class PostgresUsedProofRepository private (
   /**
     * Deletes the expired rows, in batches, and says how many.
     */
-  private[dpop] def deleteExpired: Task[Int] = cleanup(200)
+  private[dpop] def deleteExpired: Task[Int] = deleteExpiredBatches(200)
 
-  private[dpop] def cleanup(maxBatches: Int): Task[Int] = {
+  private[dpop] def deleteExpiredBatches(maxBatches: Int): Task[Int] = {
     require(maxBatches > 0)
-    val deleteBatch                        = database.attemptConnect(deleteExpiredBatch.run())
+    val deleteBatch                        = database.connect(deleteExpiredBatch.run())
     def loop(totalDeleted: Int): Task[Int] =
       deleteBatch.flatMap(deletedInBatch =>
         if (deletedInBatch < DeleteBatchSize) ZIO.succeed(totalDeleted + deletedInBatch)
@@ -83,11 +87,11 @@ final class PostgresUsedProofRepository private (
 
 object PostgresUsedProofRepository {
 
-  val layer: ZLayer[CommonDatabase, Throwable, UsedProofRepository] =
+  val layer: ZLayer[PostgresDatabase, Throwable, UsedProofRepository] =
     withCleanupBudget(200)
 
-  def withCleanupBudget(maxBatches: Int): ZLayer[CommonDatabase, Throwable, UsedProofRepository] =
-    ZLayer.scoped(ZIO.serviceWithZIO[CommonDatabase](db => open(db, maxBatches)))
+  def withCleanupBudget(maxBatches: Int): ZLayer[PostgresDatabase, Throwable, UsedProofRepository] =
+    ZLayer.scoped(ZIO.serviceWithZIO[PostgresDatabase](db => open(db, maxBatches)))
 
   /**
     * A proof is kept a minute longer than needed, for another server whose clock is behind ours and
@@ -103,7 +107,8 @@ object PostgresUsedProofRepository {
   // Far more than the requests that the server works on. An answer takes at most as long as three calls
   private val MaxWaitingProofs = 1000
 
-  private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("used proofs")
+  private val Unavailable: AuthError.DependencyUnavailable =
+    new AuthError.DependencyUnavailable(AuthDependency.ProofStore)
 
   private val CleanupInterval: Duration = 10.seconds
 
@@ -140,7 +145,7 @@ object PostgresUsedProofRepository {
     * @param retentionSeconds
     *   how long to keep it
     */
-  private final class UsedProof(val hash: Array[Byte], val retentionSeconds: Double) {
+  private final class PendingProof(val hash: Array[Byte], val retentionSeconds: Double) {
 
     val key: HashKey = HashKey(hash)
 
@@ -151,18 +156,18 @@ object PostgresUsedProofRepository {
     * the first of them can get `true`.
     */
   private def markAll(
-      database: CommonDatabase
-  )(usedProofs: Chunk[UsedProof]): Task[Chunk[Boolean]] =
-    batchSize.update(usedProofs.size.toDouble) *>
+      database: PostgresDatabase
+  )(pendingProofs: Chunk[PendingProof]): Task[Chunk[Boolean]] =
+    batchSize.update(pendingProofs.size.toDouble) *>
       database
-        .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
+        .connect(insertUnlessUsed(pendingProofs.distinctBy(_.key)).run())
         .timed
         .flatMap((duration, result) => batchDuration.update(duration.toNanos / 1e9).as(result))
         .map { insertedHashes =>
           val insertedKeys = scala.collection.mutable.HashSet.from(
             insertedHashes.iterator.map(HashKey(_))
           )
-          usedProofs.map(usedProof => insertedKeys.remove(usedProof.key))
+          pendingProofs.map(usedProof => insertedKeys.remove(usedProof.key))
         }
         .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
 
@@ -173,10 +178,10 @@ object PostgresUsedProofRepository {
     * that was not deleted yet is used again. Always in the same order, so that two servers with the
     * same proofs do not wait for each other for ever.
     */
-  private def insertUnlessUsed(usedProofs: Chunk[UsedProof]): Returning[Array[Byte]] = {
-    val hashes           = SqlArray("bytea", usedProofs.map(_.hash).toArray)
+  private def insertUnlessUsed(pendingProofs: Chunk[PendingProof]): Returning[Array[Byte]] = {
+    val hashes           = SqlArray("bytea", pendingProofs.map(_.hash).toArray)
     val retentionSeconds =
-      SqlArray("float8", usedProofs.map(proof => Double.box(proof.retentionSeconds)).toArray)
+      SqlArray("float8", pendingProofs.map(proof => Double.box(proof.retentionSeconds)).toArray)
     sql"""INSERT INTO used_proof (proof_hash, expires_at)
       |SELECT proof_hash, now() + make_interval(secs => seconds)
       |FROM unnest($hashes, $retentionSeconds) AS sent (proof_hash, seconds)
@@ -216,7 +221,7 @@ object PostgresUsedProofRepository {
   }
 
   // Several rights in one call would mean any of them, not all
-  private val hasRights: Query[Boolean] =
+  private val hasRequiredPrivilegesQuery: Query[Boolean] =
     sql"""SELECT has_table_privilege('used_proof', 'SELECT')
       |AND has_table_privilege('used_proof', 'INSERT')
       |AND has_table_privilege('used_proof', 'UPDATE')
@@ -235,22 +240,22 @@ object PostgresUsedProofRepository {
     * start and then refuse every request. Deletes expired rows regularly, as long as the scope is
     * open.
     */
-  def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
+  def scoped(database: PostgresDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
     open(database, 200)
 
   private def open(
-      database: CommonDatabase,
+      database: PostgresDatabase,
       maxBatches: Int
   ): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
     for {
       tableExists <-
-        database.attemptConnect(
+        database.connect(
           sql"SELECT to_regclass('used_proof') IS NOT NULL".query[Boolean].run().contains(true)
         )
       _ <- ZIO
              .fail(IllegalStateException("The table used_proof is missing: run the migrations"))
              .unless(tableExists)
-      hasRequiredPrivileges <- database.attemptConnect(hasRights.run().contains(true))
+      hasRequiredPrivileges <- database.connect(hasRequiredPrivilegesQuery.run().contains(true))
       _                     <- ZIO
              .fail(
                IllegalStateException(
@@ -258,11 +263,11 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(hasRequiredPrivileges)
-      batcher             <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
-      rejectionLogLimiter <- CommonLogLimiter.make(10)
+      batcher             <- MicroBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
+      rejectionLogLimiter <- LogRateLimiter.make(10)
       repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter)
       _                   <- repository
-             .cleanup(maxBatches)
+             .deleteExpiredBatches(maxBatches)
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)
@@ -273,8 +278,10 @@ object PostgresUsedProofRepository {
              .forkScoped
     } yield repository
 
-  private def hash(proofId: ProofId): Array[Byte] =
+  private def hash(replayKey: DpopReplayKey): Array[Byte] =
     // The thumbprint always has 43 characters, so two proofs never give the same text
-    MessageDigest.getInstance("SHA-256").digest(s"${proofId.key} ${proofId.jti}".getBytes(UTF_8))
+    MessageDigest
+      .getInstance("SHA-256")
+      .digest(s"${replayKey.jkt} ${replayKey.jti}".getBytes(UTF_8))
 
 }

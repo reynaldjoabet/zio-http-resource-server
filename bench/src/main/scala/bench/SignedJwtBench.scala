@@ -35,10 +35,10 @@ class SignedJwtBench {
   def parseProof(): Any = read(proof)
 
   @Benchmark
-  def tokenSignature(): Boolean = readToken.isSignedBy(key)
+  def tokenSignature(): Boolean = readToken.isVerifiedBy(key)
 
   @Benchmark
-  def proofSignature(): Boolean = readProof.isSignedBy(embeddedKey)
+  def proofSignature(): Boolean = readProof.isVerifiedBy(embeddedKey)
 
   @Benchmark
   def tokenClaims(): Any = readToken.claims[AccessTokenClaims]

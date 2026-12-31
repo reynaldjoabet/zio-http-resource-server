@@ -18,7 +18,7 @@ import resourceserver.model.Port
 object MetricsServer {
 
   // How old the numbers in an answer can be
-  private val PublishEvery: Duration = 1.second
+  private val PublishInterval: Duration = 1.second
 
   private val ContentType = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -42,7 +42,7 @@ object MetricsServer {
 
   private val publisherLayer: ULayer[PrometheusPublisher] =
     ZLayer.make[PrometheusPublisher & Unit](
-      ZLayer.succeed(PublisherConfig(PublishEvery)),
+      ZLayer.succeed(PublisherConfig(PublishInterval)),
       prometheus.publisherLayer,
       prometheus.prometheusLayer
     )

@@ -15,5 +15,5 @@ trait SigningKeyRepository {
     * with the same one (FAPI 2.0 section 5.4.3). Fails when the keys cannot be read, which is not
     * the same as having none.
     */
-  def find(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]]
+  def find(keyId: Option[String]): IO[AuthError.DependencyUnavailable, List[JWK]]
 }

@@ -23,7 +23,7 @@ import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
   * and PostgreSQL ends the statement at the same limit (`statement_timeout`), which gives the
   * connection back. Callers without a connection wait as fibers and not on blocked threads.
   */
-final class CommonDatabase private (
+final class PostgresDatabase private (
     transactor: TransactorZIO,
     permits: Semaphore,
     callTimeout: PositiveDuration
@@ -32,35 +32,35 @@ final class CommonDatabase private (
   /**
     * Each statement of the work is committed on its own.
     */
-  def attemptConnect[A](work: DbCon ?=> A): Task[A] = limited(transactor.connect(work))
+  def connect[A](work: DbCon ?=> A): Task[A] = limited(transactor.connect(work))
 
   /**
     * All statements of the work are committed together, or none.
     */
-  def attemptTransact[A](work: DbTx ?=> A): Task[A] = limited(transactor.transact(work))
+  def transact[A](work: DbTx ?=> A): Task[A] = limited(transactor.transact(work))
 
   // What an application uses. It cannot do anything about a database that fails, so that is a defect, logged once
   // where the request is answered
 
   /**
-    * [[attemptConnect]], for a caller that cannot do anything about a failure.
+    * [[connect]], for a caller that cannot do anything about a failure.
     */
-  def connect[A](work: DbCon ?=> A): UIO[A] = attemptConnect(work).orDie
+  def connectOrDie[A](work: DbCon ?=> A): UIO[A] = connect(work).orDie
 
   /**
-    * [[attemptTransact]], for a caller that cannot do anything about a failure.
+    * [[transact]], for a caller that cannot do anything about a failure.
     */
-  def transact[A](work: DbTx ?=> A): UIO[A] = attemptTransact(work).orDie
+  def transactOrDie[A](work: DbTx ?=> A): UIO[A] = transact(work).orDie
 
   /**
     * A transaction that is undone when the work answers an error, which is then the error of the
     * effect.
     */
   def transactOrRollback[E, A](work: DbTx ?=> Either[E, A]): IO[E, A] =
-    attemptTransact(work.fold(error => throw CommonDatabase.Rollback(error), identity)).catchAll {
+    transact(work.fold(error => throw PostgresDatabase.Rollback(error), identity)).catchAll {
       // Only thrown one line above, so it holds an E
-      case CommonDatabase.Rollback(error) => ZIO.fail(error.asInstanceOf[E])
-      case failure                        => ZIO.die(failure)
+      case PostgresDatabase.Rollback(error) => ZIO.fail(error.asInstanceOf[E])
+      case failure                          => ZIO.die(failure)
     }
 
   /**
@@ -68,7 +68,7 @@ final class CommonDatabase private (
     * that it needs. A newer database is fine.
     */
   def requireTables(names: List[String]): Task[Unit] =
-    attemptConnect(
+    connect(
       sql"""SELECT name FROM unnest(string_to_array(${names.mkString(",")}, ','))
             WITH ORDINALITY AS needed (name, position)
             WHERE to_regclass(name) IS NULL ORDER BY position""".query[String].run()
@@ -84,7 +84,7 @@ final class CommonDatabase private (
     )
 
   private def limited[A](work: Task[A]): Task[A] =
-    CommonCallTimer.timed(CommonCallTimer.Dependency.Database)(
+    DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.Database)(
       permits
         .withPermit(work)
         .disconnect
@@ -95,7 +95,7 @@ final class CommonDatabase private (
 
 }
 
-object CommonDatabase {
+object PostgresDatabase {
 
   /**
     * An `UPDATE` or `DELETE` by key changed some other number of rows than one: a mistake of ours.
@@ -126,7 +126,7 @@ object CommonDatabase {
     * Connects at once, so that a server does not start without its database. One that cannot be
     * reached yet is tried again for up to 2 minutes; a wrong password is not.
     */
-  def scoped(databaseConfig: DatabaseConfig): ZIO[Scope, Throwable, CommonDatabase] =
+  def scoped(databaseConfig: DatabaseConfig): ZIO[Scope, Throwable, PostgresDatabase] =
     for {
       dataSource <- acquirePool(ZIO.attemptBlocking(HikariDataSource(settings(databaseConfig))))
       _          <- measureConnections(dataSource)
@@ -135,13 +135,13 @@ object CommonDatabase {
       _          <- maxConnections.set(databaseConfig.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
       permits    <- Semaphore.make(databaseConfig.poolSize.toLong)
-    } yield CommonDatabase(transactor.get, permits, databaseConfig.callTimeout)
+    } yield PostgresDatabase(transactor.get, permits, databaseConfig.callTimeout)
 
   // Protect each acquisition and its finalizer, but allow shutdown during retry delays.
   private[infra] def acquirePool(open: Task[HikariDataSource]): RIO[Scope, HikariDataSource] =
     ZIO
       .acquireRelease(open)(pool => ZIO.succeedBlocking(pool.close()))
-      .retry(CommonRetry.untilUp.whileInput[Throwable](isUnreachable))
+      .retry(RetrySchedules.startupBackoff.whileInput[Throwable](isUnreachable))
 
   private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
     // null until the first connection

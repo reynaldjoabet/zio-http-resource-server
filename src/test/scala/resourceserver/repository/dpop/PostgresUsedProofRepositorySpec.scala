@@ -7,9 +7,10 @@ import zio.test.*
 
 import com.augustnagro.magnum.*
 import resourceserver.config.database.DatabaseConfig
-import resourceserver.infra.CommonDatabase
+import resourceserver.infra.PostgresDatabase
 import resourceserver.model.database.{DatabaseUser, PoolSize}
-import resourceserver.model.dpop.ProofId
+import resourceserver.model.dpop.DpopReplayKey
+import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
 import resourceserver.model.jose.{JwkThumbprint, JwtId}
 import resourceserver.model.PositiveDuration
@@ -18,13 +19,13 @@ import resourceserver.testkit.TestDatabase
 object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
 
   private val proof =
-    ProofId(JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"), JwtId("a"))
+    DpopReplayKey(JwkThumbprint("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"), JwtId("a"))
 
   private def connect(testDatabase: TestDatabase): RIO[Scope, PostgresUsedProofRepository] =
     connect(testDatabase.config)
 
   private def connect(databaseConfig: DatabaseConfig): RIO[Scope, PostgresUsedProofRepository] =
-    CommonDatabase.scoped(databaseConfig).flatMap(PostgresUsedProofRepository.scoped)
+    PostgresDatabase.scoped(databaseConfig).flatMap(PostgresUsedProofRepository.scoped)
 
   private val inAMinute = Clock.instant.map(_.plusSeconds(60))
 
@@ -59,25 +60,28 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       for {
         testDatabase <- TestDatabase.scoped()
         servers      <- ZIO.foreach(1 to 3)(_ => connect(testDatabase))
-        until        <- inAMinute
-        rounds       <- ZIO.foreach(1 to 20)(round =>
-                    ZIO.foreachPar(1 to 30)(n =>
-                      servers(n % 3).markUsed(proof.copy(jti = JwtId.assume(s"$round")), until)
-                    )
-                  )
+        expiresAt    <- inAMinute
+        rounds       <-
+          ZIO.foreach(1 to 20)(round =>
+            ZIO.foreachPar(1 to 30)(n =>
+              servers(n % 3).recordIfUnused(proof.copy(jti = JwtId.assume(s"$round")), expiresAt)
+            )
+          )
       } yield assertTrue(rounds.forall(_.count(identity) == 1))
     },
     test("of servers that get the same proofs together with others, one is the first for each") {
       for {
         testDatabase <- TestDatabase.scoped()
         servers      <- ZIO.foreach(1 to 3)(_ => connect(testDatabase))
-        until        <- inAMinute
+        expiresAt    <- inAMinute
         // Each in another order, and each proof twice on each server
         resultsByServer <-
           ZIO.foreachPar(servers.toVector.zipWithIndex)((server, seed) =>
             ZIO.foreachPar(
               scala.util.Random(seed).shuffle(Vector.range(0, 400) ++ Vector.range(0, 400))
-            )(n => server.markUsed(proof.copy(jti = JwtId.assume(s"$n")), until).map(n -> _))
+            )(n =>
+              server.recordIfUnused(proof.copy(jti = JwtId.assume(s"$n")), expiresAt).map(n -> _)
+            )
           )
         first = resultsByServer.flatten.collect { case (n, true) => n }
         rows <- testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
@@ -87,21 +91,21 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       for {
         testDatabase                <- TestDatabase.scoped()
         postgresUsedProofRepository <- connect(testDatabase)
-        until                       <- inAMinute
-        _                           <- postgresUsedProofRepository.markUsed(proof, until)
+        expiresAt                   <- inAMinute
+        _                           <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
         _                           <- testDatabase.transact(
                sql"UPDATE used_proof SET expires_at = now() - interval '1 second'".update.run()
              )
         firstUseFlags <-
-          ZIO.foreachPar(1 to 50)(_ => postgresUsedProofRepository.markUsed(proof, until))
+          ZIO.foreachPar(1 to 50)(_ => postgresUsedProofRepository.recordIfUnused(proof, expiresAt))
       } yield assertTrue(firstUseFlags.count(identity) == 1)
     },
     test("keeps a proof a minute longer than it is valid, by the clock of the database") {
       for {
         testDatabase                <- TestDatabase.scoped()
         postgresUsedProofRepository <- connect(testDatabase)
-        until                       <- inAMinute
-        _                           <- postgresUsedProofRepository.markUsed(proof, until)
+        expiresAt                   <- inAMinute
+        _                           <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
         seconds                     <-
           testDatabase.transact(
             sql"SELECT extract(epoch FROM expires_at - now())::bigint FROM used_proof"
@@ -115,18 +119,18 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       for {
         testDatabase                <- TestDatabase.scoped()
         postgresUsedProofRepository <- connect(testDatabase)
-        until                       <- inAMinute
+        expiresAt                   <- inAMinute
         _                           <-
           testDatabase.transact(
             sql"INSERT INTO used_proof SELECT sha256(n::text::bytea), now() - interval '1 second' FROM generate_series(1, 12000) n".update
               .run()
           )
-        _       <- postgresUsedProofRepository.markUsed(proof, until)
-        first   <- postgresUsedProofRepository.cleanup(1)
+        _       <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
+        first   <- postgresUsedProofRepository.deleteExpiredBatches(1)
         deleted <- postgresUsedProofRepository.deleteExpired
         left    <-
           testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
-        again <- postgresUsedProofRepository.markUsed(proof, until)
+        again <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
       } yield assertTrue(first == 5000, deleted == 7000, left == 1L, !again)
     },
     test("does not start without its table") {
@@ -155,10 +159,10 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       }
       for {
         testDatabase                <- TestDatabase.scoped()
-        until                       <- inAMinute
+        expiresAt                   <- inAMinute
         postgresUsedProofRepository <- startsWith(testDatabase, rights)
-        first                       <- postgresUsedProofRepository.markUsed(proof, until)
-        again                       <- postgresUsedProofRepository.markUsed(proof, until)
+        first                       <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
+        again                       <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
         deleted                     <- postgresUsedProofRepository.deleteExpired
         without                     <- startsWith(testDatabase, rights.init).either
       } yield assertTrue(
@@ -188,7 +192,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       ZIO.scoped {
         for {
           testDatabase       <- TestDatabase.scoped()
-          commonDatabase     <- CommonDatabase.scoped(testDatabase.config)
+          commonDatabase     <- PostgresDatabase.scoped(testDatabase.config)
           missingTablesError <-
             commonDatabase.requireTables(List("used_proof", "notes", "other.accounts")).flip
           allThere <- commonDatabase.requireTables(List("used_proof")).either
@@ -204,13 +208,13 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       for {
         testDatabase                 <- TestDatabase.scoped()
         wrongDatabaseConfig           = testDatabase.config.copy(password = Config.Secret("wrong"))
-        (duration, connectionResult) <- CommonDatabase.scoped(wrongDatabaseConfig).either.timed
+        (duration, connectionResult) <- PostgresDatabase.scoped(wrongDatabaseConfig).either.timed
       } yield assertTrue(connectionResult.isLeft, duration.toMillis < 10_000L)
     },
     test("refuses when the database does not answer in time, and works again afterwards") {
       for {
         testDatabase                <- TestDatabase.scoped()
-        postgresUsedProofRepository <- CommonDatabase
+        postgresUsedProofRepository <- PostgresDatabase
                                          .scoped(
                                            testDatabase.config.copy(
                                              poolSize = PoolSize(1),
@@ -218,9 +222,9 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
                                            )
                                          )
                                          .flatMap(PostgresUsedProofRepository.scoped)
-        until <- inAMinute
-        _     <- postgresUsedProofRepository.markUsed(proof, until)
-        lock  <- testDatabase.transact {
+        expiresAt <- inAMinute
+        _         <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
+        lock      <- testDatabase.transact {
                   val _ = sql"LOCK TABLE used_proof IN ACCESS EXCLUSIVE MODE".update.run()
                   sql"SELECT pg_sleep(4)::text".query[String].run()
                 }.fork
@@ -236,11 +240,12 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
                }
                .repeat(Schedule.recurUntil[Boolean](identity).addDelay(_ => 20.millis))
                .timeoutFail(new IllegalStateException("Table lock was not observed"))(5.seconds)
-        (time, markUsedResult) <- postgresUsedProofRepository.markUsed(proof, until).either.timed
-        _                      <- lock.join
-        again                  <- postgresUsedProofRepository.markUsed(proof, until)
+        (time, recordResult) <-
+          postgresUsedProofRepository.recordIfUnused(proof, expiresAt).either.timed
+        _     <- lock.join
+        again <- postgresUsedProofRepository.recordIfUnused(proof, expiresAt)
       } yield assertTrue(
-        markUsedResult == Left(AuthError.Unavailable("used proofs")),
+        recordResult == Left(AuthError.DependencyUnavailable(AuthDependency.ProofStore)),
         time.toMillis < 3500L,
         !again
       )

@@ -360,12 +360,14 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       )*
     ),
     suite("not bound to a DPoP key")(
-      refusesToken("a token without cnf", "NotBoundToDpopKey")(_.sendToken(_ - "cnf")),
-      refusesToken("an empty cnf", "NotBoundToDpopKey")(_.sendToken(_.updated("cnf", "{}"))),
-      refusesToken("a certificate", "NotBoundToDpopKey")(
+      refusesToken("a token without cnf", "UnsupportedSenderConstraint")(_.sendToken(_ - "cnf")),
+      refusesToken("an empty cnf", "UnsupportedSenderConstraint")(
+        _.sendToken(_.updated("cnf", "{}"))
+      ),
+      refusesToken("a certificate", "UnsupportedSenderConstraint")(
         _.sendToken(_.updated("cnf", s"""{"x5t#S256":"${"A" * 43}"}"""))
       ),
-      refusesToken("a certificate and a DPoP key", "NotBoundToDpopKey")(
+      refusesToken("a certificate and a DPoP key", "UnsupportedSenderConstraint")(
         _.sendToken(
           _.updated("cnf", s"""{"jkt":"${thumbprint(clientKey)}","x5t#S256":"${"A" * 43}"}""")
         )
@@ -403,8 +405,8 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         firstResult.reply.status == 200,
         otherValidSignature(proof) != proof,
         written.reply.status == 401
-      ) && refused(repeatedResult, 401, "invalid_dpop_proof", "AlreadyUsed") &&
-        refused(otherResult, 401, "invalid_dpop_proof", "AlreadyUsed")
+      ) && refused(repeatedResult, 401, "invalid_dpop_proof", "Replayed") &&
+        refused(otherResult, 401, "invalid_dpop_proof", "Replayed")
     },
     test("the changed signature is a valid one, or the test above says nothing") {
       for {
@@ -414,21 +416,22 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         result <- target.send(token, otherValidSignature(proof))
       } yield assertTrue(result.reply.status == 200)
     },
-    refusesToken("the token with a proof of another key", "BoundToOtherKey")(
+    refusesToken("the token with a proof of another key", "KeyBindingMismatch")(
       _.sendProof(header = _.updated("jwk", publicJwk(otherKey)), sign = withES256(otherKey))
     ),
     refusesProof("a proof that names the right key, but is signed with another", "BadSignature")(
       _.sendProof(sign = withES256(otherKey))
     ),
-    refusesProof("a proof for another token of the same client", "OtherToken")(target =>
-      for {
-        token  <- target.server.newToken()
-        other  <- target.server.newToken()
-        proof  <- target.proofFor(other)
-        result <- target.send(token, proof)
-      } yield result
+    refusesProof("a proof for another token of the same client", "InvalidOrMissingAccessTokenHash")(
+      target =>
+        for {
+          token  <- target.server.newToken()
+          other  <- target.server.newToken()
+          proof  <- target.proofFor(other)
+          result <- target.send(token, proof)
+        } yield result
     ),
-    refusesToken("the token as Bearer, with its proof", "SentAsBearer")(target =>
+    refusesToken("the token as Bearer, with its proof", "BearerSchemeNotAllowed")(target =>
       for {
         token  <- target.server.newToken()
         proof  <- target.proofFor(token)
@@ -440,10 +443,10 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         .newToken()
         .flatMap(token => target.send(List("Authorization" -> s"DPoP $token")))
     ),
-    refusesProof("a proof that is older than a minute", "TooOld")(target =>
+    refusesProof("a proof that is older than a minute", "Expired")(target =>
       numericDateAt(-62).flatMap(time => target.sendProof(_.updated("iat", time)))
     ),
-    refusesProof("a proof made for later", "InTheFuture")(target =>
+    refusesProof("a proof made for later", "NotYetValid")(target =>
       numericDateAt(60).flatMap(time => target.sendProof(_.updated("iat", time)))
     ),
     suite("a proof for another request")(
@@ -497,9 +500,9 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         dotted  <- target.send(headers, path = "/./me")
         doubled <- target.send(headers, path = "//me")
       } yield assertTrue(first.reply.status == 200) &&
-        refused(encoded, 401, "invalid_dpop_proof", "AlreadyUsed") &&
-        refused(dotted, 401, "invalid_dpop_proof", "AlreadyUsed") &&
-        refused(doubled, 401, "invalid_dpop_proof", "AlreadyUsed")
+        refused(encoded, 401, "invalid_dpop_proof", "Replayed") &&
+        refused(dotted, 401, "invalid_dpop_proof", "Replayed") &&
+        refused(doubled, 401, "invalid_dpop_proof", "Replayed")
     },
     test("A5: cached DPoP header still enforces key binding, signature, and payload integrity") {
       for {
@@ -520,7 +523,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         // Legitimate follow-up request still works
         after <- target.sendToken()
       } yield assertTrue(warmed.reply.status == 200, after.reply.status == 200) &&
-        refused(wrongKey, 401, "invalid_token", "BoundToOtherKey") &&
+        refused(wrongKey, 401, "invalid_token", "KeyBindingMismatch") &&
         refused(badSig, 401, "invalid_dpop_proof", "BadSignature") &&
         refused(badPayload, 401, "invalid_dpop_proof", "BadSignature")
     },
@@ -582,8 +585,8 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
   )
 
   private val forgedProofs = suite("A1: proofs that are not made as they should be")(
-    refusesProof("a proof without ath", "OtherToken")(_.sendProof(_ - "ath")),
-    refusesProof("a proof without a key", "NoPublicKey")(_.sendProof(header = _ - "jwk")),
+    refusesProof("a proof without ath", "InvalidOrMissingAccessTokenHash")(_.sendProof(_ - "ath")),
+    refusesProof("a proof without a key", "InvalidOrMissingJwk")(_.sendProof(header = _ - "jwk")),
     refusesProof("a proof with the private key", "Malformed")(
       _.sendProof(header = _.updated("jwk", clientKey.toJSONString))
     ),
@@ -639,7 +642,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     refusesProof("an extension in crit", "Malformed")(
       _.sendProof(header = _ ++ Map("crit" -> """["x"]""", "x" -> "1"))
     ),
-    refusesProof("two proofs", "Several")(target =>
+    refusesProof("two proofs", "MultipleProofs")(target =>
       for {
         token  <- target.server.newToken()
         first  <- target.proofFor(token)
@@ -709,7 +712,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
           )
       } yield assertTrue(
         foundResults.map(_.reply.status) == List(401, 401, 401, 401),
-        foundResults.map(_.problems) == List.fill(4)(List("NoCredentials")),
+        foundResults.map(_.problems) == List.fill(4)(List("MissingOrUnsupportedCredentials")),
         foundResults.forall(!_.challenge.contains("error="))
       )
     }

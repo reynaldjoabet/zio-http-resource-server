@@ -6,7 +6,7 @@ package resourceserver.model.error
 enum DpopProofError derives CanEqual {
 
   case Missing
-  case Several
+  case MultipleProofs
   case Malformed
   case WrongType
   case AlgorithmNotAllowed
@@ -14,7 +14,7 @@ enum DpopProofError derives CanEqual {
   /**
     * There is no `jwk` in the header, or it is not a public key.
     */
-  case NoPublicKey
+  case InvalidOrMissingJwk
   case BadSignature
 
   /**
@@ -23,13 +23,13 @@ enum DpopProofError derives CanEqual {
   case InvalidClaims(message: String)
   case OtherMethod
   case OtherUri
-  case TooOld
-  case InTheFuture
+  case Expired
+  case NotYetValid
 
   /**
     * There is no `ath`, or it is the hash of another token.
     */
-  case OtherToken
-  case AlreadyUsed
+  case InvalidOrMissingAccessTokenHash
+  case Replayed
 
 }

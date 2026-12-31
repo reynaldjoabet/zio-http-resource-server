@@ -4,7 +4,7 @@ import java.time.Instant
 
 import zio.IO
 
-import resourceserver.model.dpop.ProofId
+import resourceserver.model.dpop.DpopReplayKey
 import resourceserver.model.error.AuthError
 
 /**
@@ -17,5 +17,9 @@ trait UsedProofRepository {
     * use, `false` when it was used before (a replay). Both in one step: of several calls at the
     * same moment, exactly one gets `true`.
     */
-  def markUsed(proofId: ProofId, until: Instant): IO[AuthError.Unavailable, Boolean]
+  def recordIfUnused(
+      replayKey: DpopReplayKey,
+      expiresAt: Instant
+  ): IO[AuthError.DependencyUnavailable, Boolean]
+
 }

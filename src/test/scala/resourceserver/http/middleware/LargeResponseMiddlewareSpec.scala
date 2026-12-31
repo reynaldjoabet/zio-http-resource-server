@@ -15,7 +15,7 @@ import resourceserver.testkit.TestHttpClient
   * With a real server and real connections, because what counts is when the network has taken an
   * answer.
   */
-object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
+object LargeResponseMiddlewareSpec extends ZIOSpecDefault {
 
   // Far more than the buffers of the two sockets hold
   private val Large = 20_000_000
@@ -27,9 +27,9 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
     */
   private def server(idle: Duration): RIO[Scope, Port] =
     for {
-      middleware <- LargeAnswerMiddleware.make(ByteLimit(30_000_000))
+      middleware <- LargeResponseMiddleware.make(ByteLimit(30_000_000))
       routes      = middleware
-                 .limitUnsent(
+                 .withResponseBufferLimit(
                    ApiRoutes.public(
                      Routes(
                        Method.GET / "large"  -> handler(Response.text(text)),
@@ -80,7 +80,7 @@ object LargeAnswerMiddlewareSpec extends ZIOSpecDefault {
   private def withServer[A](idle: Duration)(run: Port => RIO[Scope, A]): Task[A] =
     ZIO.scoped(server(idle).flatMap(run))
 
-  def spec = suite("LargeAnswerMiddleware")(
+  def spec = suite("LargeResponseMiddleware")(
     test("sends a large answer whole, one after the other") {
       withServer(30.seconds) { port =>
         for {

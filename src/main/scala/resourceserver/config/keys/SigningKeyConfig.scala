@@ -11,20 +11,20 @@ import resourceserver.model.{HttpsUrl, PositiveDuration}
   * @param uri
   *   the `jwks_uri` of the authorization server. From our own configuration, and not from a
   *   document of another side, so any address is allowed
-  * @param refreshEvery
+  * @param refreshInterval
   *   how soon a key that was withdrawn stops being accepted
   * @param maxAge
   *   how long the keys are used when they cannot be loaded again. After that every token is
   *   refused, because one of the keys may have been withdrawn
-  * @param reloadPause
+  * @param reloadCooldown
   *   the shortest time between two loads because of an unknown `kid`, which anybody can send
   */
 final case class SigningKeyConfig(
     uri: HttpsUrl,
-    refreshEvery: PositiveDuration = PositiveDuration(5, MINUTES),
+    refreshInterval: PositiveDuration = PositiveDuration(5, MINUTES),
     maxAge: PositiveDuration = PositiveDuration(1, HOURS),
-    reloadPause: PositiveDuration = PositiveDuration(30, SECONDS),
-    maxWaiting: Int = 100
+    reloadCooldown: PositiveDuration = PositiveDuration(30, SECONDS),
+    maxConcurrentWaiters: Int = 100
 )
 
 object SigningKeyConfig {

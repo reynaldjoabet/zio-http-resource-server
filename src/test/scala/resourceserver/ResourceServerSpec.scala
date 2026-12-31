@@ -220,7 +220,7 @@ object ResourceServerSpec extends ZIOSpecDefault {
       for {
         testResourceServer <-
           start(
-            requestLimit = resourceserver.model.ConcurrentRequestLimit(6),
+            maxConcurrentRequests = resourceserver.model.ConcurrentRequestLimit(6),
             inMemoryProofStore = true
           )
         tokens <-
@@ -253,7 +253,7 @@ object ResourceServerSpec extends ZIOSpecDefault {
       )
       for {
         server <- start(
-                    cacheTime = PositiveDuration(30, java.util.concurrent.TimeUnit.SECONDS),
+                    cacheTtl = PositiveDuration(30, java.util.concurrent.TimeUnit.SECONDS),
                     api = _ => ZIO.succeed(api),
                     inMemoryProofStore = true
                   )

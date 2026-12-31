@@ -111,7 +111,7 @@ object JwtType extends RefinedSubtype[String, MinLength[1]] {
   * 6.1 and 10).
   */
 type JwkThumbprint = JwkThumbprint.T
-object JwkThumbprint extends RefinedSubtype[String, SHA256Text] {
+object JwkThumbprint extends RefinedSubtype[String, Base64UrlSha256] {
 
   given CanEqual[T, T] = CanEqual.derived
 
