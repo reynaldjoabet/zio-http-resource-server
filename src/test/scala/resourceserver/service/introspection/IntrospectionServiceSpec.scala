@@ -96,6 +96,43 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         _       <- service.check(token)
       } yield assertTrue(failed == Left(AuthError.Unavailable("introspection")))
     },
+    test("a late success cannot cancel another request's Retry-After") {
+      for {
+        begun   <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        service <- IntrospectionService.scoped(
+                     sent =>
+                       sent.value match {
+                         case "a" => begun.succeed(()) *> finish.await.as(active)
+                         case "b" =>
+                           ZIO.fail(IntrospectionClient.Failure.TooManyRequests(Some(5.seconds)))
+                         case _ => ZIO.succeed(active)
+                       },
+                     config
+                   )
+        first   <- service.check(token).fork
+        _       <- begun.await
+        _       <- service.check(accessToken("b")).either
+        _       <- finish.succeed(())
+        _       <- first.join
+        blocked <- service.check(accessToken("c")).either
+        _       <- TestClock.adjust(5.seconds)
+        resumed <- service.check(accessToken("c")).either
+      } yield assertTrue(blocked.isLeft, resumed.isRight)
+    },
+    test("only retains raw answers up to 8 KiB") {
+      def callsFor(size: Int) = for {
+        calls   <- Ref.make(0)
+        answer   = active.withRawClaims(resourceserver.model.RawClaims.of(new Array[Byte](size)))
+        service <- IntrospectionService.scoped(_ => calls.update(_ + 1).as(answer), config)
+        _       <- service.check(token).repeatN(1)
+        n       <- calls.get
+      } yield n
+      for {
+        small <- callsFor(8192)
+        large <- callsFor(8193)
+      } yield assertTrue(small == 1, large == 2)
+    },
     test("honors Retry-After on 429 and caps excessive backoff") {
       for {
         calls  <- Ref.make(0)

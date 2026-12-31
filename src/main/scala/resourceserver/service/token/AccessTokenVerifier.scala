@@ -100,7 +100,9 @@ object AccessTokenVerifier {
       } yield Verified(jwt.keyId, signer, claims.withRawTokenClaims(raw))
 
       ZIO.fromEither(result).mapError(AuthError.InvalidToken(_)).flatMap { verified =>
-        ZIO.succeed(claimsCache.put(digest, verified)) *>
+        ZIO
+          .succeed(claimsCache.put(digest, verified))
+          .when(verified.claims.rawTokenClaims.cacheable) *>
           CommonCacheCounter.AccessTokens.countMiss.as(verified.claims)
       }
     }

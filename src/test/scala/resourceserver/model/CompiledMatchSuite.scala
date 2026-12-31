@@ -10,6 +10,11 @@ class CompiledMatchSuite extends TypeSuite {
 
   rule("CompiledMatch", Code.either)("ab", "zz")("", "a", "abc", "AB", "ab\n", " ab")
 
+  test("Unicode classes keep the full regex semantics") {
+    assert(CompiledMatch.matches("aЖ", "[aЖ]+"))
+    assert(CompiledMatch.matches("😀", "[a😀]+"))
+  }
+
   test("the message is the expression, or the description around it") {
     assertEquals(
       "x".refineEither[CompiledMatch["[a-z]{2}"]].left.toOption,

@@ -16,6 +16,8 @@ private[resourceserver] final class RawClaims private (private val bytes: Option
       case None          => Left("No raw claims payload available")
     }
 
+  def cacheable: Boolean = bytes.forall(_.length <= 8192)
+
   def isEmpty: Boolean = bytes.isEmpty
 
   override def equals(other: Any): Boolean = other match {

@@ -282,6 +282,17 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         again == first
       )
     },
+    test("returns oversized claims without caching them") {
+      val large = accessToken(token(claims = _.updated("extra", "\"" + ("x" * 9000) + "\"")))
+      ZIO.tagged("test", "large claims") {
+        for {
+          verifier <- AccessTokenVerifier.make(config, signingKeys)
+          _        <- TestClock.setTime(now)
+          result   <- verifier.verify(large).repeatN(1)
+          misses   <- CommonCacheCounter.AccessTokens.misses.value
+        } yield assertTrue(!result.rawTokenClaims.isEmpty, misses.count == 2.0)
+      }
+    },
     test("counts the lookups of valid tokens, and not those of tokens that anybody can make up") {
       val forged = token(sign = withES256(otherKey))
       // A label of its own, because the counters are shared by all tests

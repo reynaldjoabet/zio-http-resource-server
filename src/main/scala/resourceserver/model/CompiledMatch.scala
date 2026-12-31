@@ -61,7 +61,7 @@ object CompiledMatch {
     else if (regex == HttpTargetRegex) matchesHttpTarget
     else
       compileAsciiClass(regex).getOrElse {
-        val pattern = Pattern.compile(listCharacters(regex))
+        val pattern = Pattern.compile(regex)
         (value: String) => pattern.matcher(value).matches
       }
 
@@ -71,10 +71,9 @@ object CompiledMatch {
     else {
       val classText = m.group(1)
       val quant     = m.group(2)
-      val predicate = Pattern.compile(classText).asMatchPredicate
-      // Verify no non-ASCII char matches so an ASCII-only lookup table is exact.
-      val asciiOnly = (128 to 255).forall(c => !predicate.test(c.toChar.toString)) &&
-        !predicate.test("\u0100") && !predicate.test("\u20ac")
+      // Escapes, nested classes and negation can match outside ASCII.
+      val asciiOnly = classText.forall(_ < 128) && !classText.startsWith("[^") &&
+        !classText.contains("\\") && !classText.drop(1).contains("[")
       if (!asciiOnly) None
       else {
         val table            = asciiTable(classText)

@@ -120,10 +120,13 @@ object IntrospectionService {
                   .interruptible
                   .exit
         _ <- updateRetryAfter(exit)
-        // A failure is not kept: the next request asks again
+        // Share large responses with current waiters only.
         _ <- ZIO
                .succeed(answerCache.removeIfEqual(accessTokenHash, responsePromise))
-               .when(exit.isFailure)
+               .when(exit match {
+                 case Exit.Success(response) => !response.rawClaims.cacheable
+                 case Exit.Failure(_)        => true
+               })
         _ <- responsePromise.done(exit)
       } yield ()
 
@@ -131,7 +134,7 @@ object IntrospectionService {
         exit: Exit[IntrospectionClient.Failure, IntrospectionResponse]
     ): UIO[Unit] =
       exit match {
-        case Exit.Success(_)     => retryAfterUntil.set(None)
+        case Exit.Success(_)     => ZIO.unit // Another request may have installed a newer deadline.
         case Exit.Failure(cause) =>
           cause.failureOption match {
             case Some(IntrospectionClient.Failure.TooManyRequests(Some(delay))) if !delay.isZero =>
