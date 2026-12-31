@@ -35,6 +35,27 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
         revocationResult <- service.check(token).either
       } yield assertTrue(revocationResult == Left(AuthError.InvalidToken(AccessTokenError.Revoked)))
     },
+    test("an outstanding call survives cache expiry without extending revocation freshness") {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        release <- Promise.make[Nothing, Unit]
+        calls   <- Ref.make(0)
+        service <- IntrospectionService.scoped(
+                     _ => calls.update(_ + 1) *> started.succeed(()) *> release.await.as(active),
+                     config
+                   )
+        first  <- service.check(token).fork
+        _      <- started.await
+        _      <- TestClock.adjust(11.seconds)
+        second <- service.check(token).fork
+        _      <- TestClock.adjust(Duration.Zero)
+        _      <- release.succeed(())
+        _      <- first.join *> second.join
+        shared <- calls.get
+        _      <- service.check(token)
+        next   <- calls.get
+      } yield assertTrue(shared == 1, next == 2)
+    },
     test("asks for every request when nothing is to be kept") {
       for {
         calls   <- Ref.make(0)
@@ -46,7 +67,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
                 resourceserver.model.PositiveDuration(0, java.util.concurrent.TimeUnit.SECONDS)
               )
           )
-        _     <- service.check(token).repeatN(4)
+        _     <- ZIO.foreachParDiscard(1 to 5)(_ => service.check(token))
         count <- calls.get
       } yield assertTrue(count == 5)
     },

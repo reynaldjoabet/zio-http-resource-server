@@ -4,13 +4,15 @@ import java.io.BufferedOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Instant
 import java.util.concurrent.{ArrayBlockingQueue, TimeUnit}
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 
 import scala.annotation.unused
+import scala.util.control.NonFatal
 
 import zio.*
 import zio.logging.slf4j.bridge.Slf4jBridge
 import zio.logging.LogFilter
+import zio.metrics.Metric
 
 import resourceserver.config.{LogLevelSetting, ServerConfig, SettingReader, ShutdownLimit}
 import resourceserver.http.ApiDefinition
@@ -56,7 +58,7 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
 
   /**
     * One JSON object for each line, also for the libraries. Formatting and stdout writes run on a
-    * dedicated thread. A full queue backpressures producers until space is available.
+    * dedicated thread. Reserve queue capacity for warnings and errors without blocking callers.
     */
   override val bootstrap: ZLayer[ZIOAppArgs, Any, Any] = {
     val level      = LogLevelSetting.from(sys.env)
@@ -91,7 +93,7 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
                 )
               }
           }
-          ZIO.withLoggerScoped(logger)
+          writer.report.repeat(Schedule.spaced(1.second)).forkScoped *> ZIO.withLoggerScoped(logger)
         }
     }
     Runtime.removeDefaultLoggers >>> (asyncLayer >+> Slf4jBridge.init(filter))
@@ -141,32 +143,52 @@ private object ResourceServerApp {
       capacity: Int = 65_536
   ) {
 
-    private val queue   = ArrayBlockingQueue[LogEntry](capacity)
-    private val running = AtomicBoolean(true)
-    private val out     = BufferedOutputStream(sink, 64 * 1024)
-    private val batch   = java.util.ArrayList[LogEntry](256)
-    private val buffer  = new java.lang.StringBuilder(512)
+    private val queue      = ArrayBlockingQueue[LogEntry](capacity)
+    private val dropped    = AtomicLong()
+    private val saturated  = AtomicLong()
+    private val failures   = AtomicLong()
+    private val incomplete = AtomicBoolean(false)
+    private val reserve    = capacity / 16
+    private val running    = AtomicBoolean(true)
+    private val out        = BufferedOutputStream(sink, 64 * 1024)
+    private val batch      = java.util.ArrayList[LogEntry](256)
+    private val buffer     = new java.lang.StringBuilder(512)
+
+    private def flush(): Unit = {
+      out.flush()
+      sink match {
+        case stream: java.io.PrintStream if stream.checkError() =>
+          throw new java.io.IOException("Log output failed")
+        case _ => ()
+      }
+    }
 
     private val worker: Thread = {
       val thread = Thread(
-        () => {
-          while (running.get || !queue.isEmpty) {
-            val first = queue.poll(50, TimeUnit.MILLISECONDS)
-            if (first != null) {
-              writeEntry(first)
-              val _ = queue.drainTo(batch, 256)
-              var i = 0
-              val n = batch.size
-              while (i < n) {
-                writeEntry(batch.get(i))
-                i += 1
+        () =>
+          try {
+            while (running.get || !queue.isEmpty) {
+              val first = queue.poll(50, TimeUnit.MILLISECONDS)
+              if (first != null) {
+                writeEntry(first)
+                val _ = queue.drainTo(batch, 256)
+                var i = 0
+                val n = batch.size
+                while (i < n) {
+                  writeEntry(batch.get(i))
+                  i += 1
+                }
+                batch.clear()
+                if (queue.isEmpty) flush()
               }
-              batch.clear()
-              if (queue.isEmpty) out.flush()
             }
-          }
-          out.flush()
-        },
+            flush()
+          } catch {
+            case NonFatal(_) =>
+              incomplete.set(true)
+              running.set(false)
+              val _ = failures.incrementAndGet()
+          },
         "json-log-writer"
       )
       thread.setDaemon(true)
@@ -176,29 +198,31 @@ private object ResourceServerApp {
 
     private val _ = worker
 
-    private var warned = false
+    def report: UIO[Unit] =
+      ZIO.suspendSucceed {
+        Metric.gauge("log_queue_depth").set(queue.size.toDouble) *>
+          Metric.counter("log_queue_saturation_total").incrementBy(saturated.getAndSet(0L)) *>
+          Metric.counter("log_dropped_total").incrementBy(dropped.getAndSet(0L)) *>
+          Metric.counter("log_writer_failures_total").incrementBy(failures.getAndSet(0L))
+      }
 
     def enqueue(entry: LogEntry): Unit = synchronized {
-      if (!running.get) throw IllegalStateException("JSON logger closed")
-      if (!queue.offer(entry)) {
-        if (!warned) {
-          warned = true
-          java.lang.System.err.println("JSON log queue full, waiting for stdout")
-        }
-        var interrupted = false
-        var pending     = true
-        while (pending) {
-          if (!worker.isAlive) throw IllegalStateException("JSON log writer stopped")
-          try pending = !queue.offer(entry, 100, TimeUnit.MILLISECONDS)
-          catch { case _: InterruptedException => interrupted = true }
-        }
-        if (interrupted) Thread.currentThread().interrupt()
+      val priority = entry.level == LogLevel.Warning.label || entry.level == LogLevel.Error.label ||
+        entry.level == LogLevel.Fatal.label
+      if (!running.get) {
+        val _ = dropped.incrementAndGet()
+      } else if ((!priority && queue.remainingCapacity <= reserve) || !queue.offer(entry)) {
+        incomplete.set(true)
+        val _ = saturated.incrementAndGet()
+        val _ = dropped.incrementAndGet()
       }
     }
 
     def close(): Unit = {
       synchronized(running.set(false))
-      worker.join()
+      worker.join(1500L)
+      if (worker.isAlive || incomplete.get)
+        java.lang.System.err.println("JSON logger stopped with incomplete delivery")
     }
 
     private def writeEntry(entry: LogEntry): Unit = {

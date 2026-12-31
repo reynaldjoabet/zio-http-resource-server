@@ -48,6 +48,21 @@ object LargeBodiesSpec extends ZIOSpecDefault {
   private def anonymous(port: Port, path: String, size: Int) =
     TestHttpClient.send(port, path, method = "POST", body = "a" * size)
 
+  // The server rejects the declared length and closes before reading a byte. Sending the whole
+  // body concurrently can make the JDK report a broken pipe before exposing the 413 response.
+  private def oversized(port: Port, path: String, size: Int): Task[String] =
+    ZIO.attemptBlocking {
+      val socket = java.net.Socket("127.0.0.1", port)
+      try {
+        socket.setSoTimeout(5000)
+        val headers =
+          s"POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Length: $size\r\nConnection: close\r\n\r\n"
+        socket.getOutputStream.write(headers.getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+        String(socket.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+          .toLowerCase(java.util.Locale.ROOT)
+      } finally socket.close()
+    }
+
   def spec = suite("LargeBodies")(
     test("only the named route takes a large body, up to its limit") {
       for {
@@ -56,22 +71,22 @@ object LargeBodiesSpec extends ZIOSpecDefault {
         usual   <- upload(server, "/files", 64 * 1024)
         large   <- upload(server, "/files", 64 * 1024 + 1)
         largest <- upload(server, "/files", Limit)
-        tooBig  <- upload(server, "/files", Limit + 1)
+        tooBig  <- oversized(server.port, "/files", Limit + 1)
         fits    <- upload(server, "/notes", 64 * 1024)
-        other   <- upload(server, "/notes", 64 * 1024 + 1)
-        health  <- anonymous(server.port, "/health/live", 64 * 1024 + 1)
+        other   <- oversized(server.port, "/notes", 64 * 1024 + 1)
+        health  <- oversized(server.port, "/health/live", 64 * 1024 + 1)
       } yield assertTrue(
         List(small, usual, large, largest).map(_.body) ==
           List("10", "65536", "65537", Limit.toString),
-        tooBig.status == 413,
-        tooBig.body.contains("invalid_request"),
-        tooBig.headers.contains("x-request-id"),
-        tooBig.headers.get("x-content-type-options").contains("nosniff"),
-        tooBig.headers.contains("content-security-policy"),
+        tooBig.startsWith("http/1.1 413 "),
+        tooBig.contains("invalid_request"),
+        tooBig.contains("\r\nx-request-id:"),
+        tooBig.contains("\r\nx-content-type-options: nosniff"),
+        tooBig.contains("\r\ncontent-security-policy:"),
         fits.body == "65536",
-        other.status == 413,
-        other.headers.contains("x-request-id"),
-        health.status == 413
+        other.startsWith("http/1.1 413 "),
+        other.contains("\r\nx-request-id:"),
+        health.startsWith("http/1.1 413 ")
       )
     },
     test("says no without a token before the body is there, many times on one connection") {

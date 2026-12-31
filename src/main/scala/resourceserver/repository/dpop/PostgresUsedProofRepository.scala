@@ -53,14 +53,30 @@ final class PostgresUsedProofRepository private (
   /**
     * Deletes the expired rows, in batches, and says how many.
     */
-  private[dpop] val deleteExpired: Task[Int] = {
+  private[dpop] def deleteExpired: Task[Int] = cleanup(200)
+
+  private[dpop] def cleanup(maxBatches: Int): Task[Int] = {
+    require(maxBatches > 0)
     val deleteBatch                        = database.attemptConnect(deleteExpiredBatch.run())
     def loop(totalDeleted: Int): Task[Int] =
       deleteBatch.flatMap(deletedInBatch =>
         if (deletedInBatch < DeleteBatchSize) ZIO.succeed(totalDeleted + deletedInBatch)
+        else if (totalDeleted / DeleteBatchSize + 1 >= maxBatches)
+          Metric
+            .counter("used_proof_cleanup_budget_total")
+            .increment
+            .as(totalDeleted + deletedInBatch)
         else loop(totalDeleted + deletedInBatch)
       )
     loop(0)
+      .tap(count => Metric.counter("used_proof_deleted_total").incrementBy(count.toLong))
+      .timed
+      .flatMap((duration, count) =>
+        Metric
+          .gauge("used_proof_cleanup_duration_seconds")
+          .set(duration.toNanos / 1e9)
+          .as(count)
+      )
   }
 
 }
@@ -68,7 +84,10 @@ final class PostgresUsedProofRepository private (
 object PostgresUsedProofRepository {
 
   val layer: ZLayer[CommonDatabase, Throwable, UsedProofRepository] =
-    ZLayer.scoped(ZIO.serviceWithZIO[CommonDatabase](scoped))
+    withCleanupBudget(200)
+
+  def withCleanupBudget(maxBatches: Int): ZLayer[CommonDatabase, Throwable, UsedProofRepository] =
+    ZLayer.scoped(ZIO.serviceWithZIO[CommonDatabase](db => open(db, maxBatches)))
 
   /**
     * A proof is kept a minute longer than needed, for another server whose clock is behind ours and
@@ -85,6 +104,11 @@ object PostgresUsedProofRepository {
   private val MaxWaitingProofs = 1000
 
   private val CleanupInterval: Duration = 10.seconds
+
+  private val batchDuration = Metric.histogram(
+    "used_proof_batch_duration_seconds",
+    Boundaries.fromChunk(Chunk(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0))
+  )
 
   private val batchSize = Metric.histogram(
     "used_proof_batch_size",
@@ -130,6 +154,8 @@ object PostgresUsedProofRepository {
     batchSize.update(usedProofs.size.toDouble) *>
       database
         .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
+        .timed
+        .flatMap((duration, result) => batchDuration.update(duration.toNanos / 1e9).as(result))
         .map { insertedHashes =>
           val insertedKeys = scala.collection.mutable.HashSet.from(
             insertedHashes.iterator.map(HashKey(_))
@@ -208,6 +234,12 @@ object PostgresUsedProofRepository {
     * open.
     */
   def scoped(database: CommonDatabase): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
+    open(database, 200)
+
+  private def open(
+      database: CommonDatabase,
+      maxBatches: Int
+  ): ZIO[Scope, Throwable, PostgresUsedProofRepository] =
     for {
       tableExists <-
         database.attemptConnect(
@@ -229,7 +261,8 @@ object PostgresUsedProofRepository {
                  )
       rejectionLogLimiter <- CommonLogLimiter.make(10)
       repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter)
-      _                   <- repository.deleteExpired
+      _                   <- repository
+             .cleanup(maxBatches)
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))
                  .when(count > 0)

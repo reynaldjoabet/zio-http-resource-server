@@ -2,6 +2,7 @@ package resourceserver.repository.dpop
 
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.ArrayList
 
 import zio.*
 
@@ -18,6 +19,9 @@ final class InMemoryUsedProofRepository private (
     used: ConcurrentHashMap[ProofId, Instant]
 ) extends UsedProofRepository {
 
+  // Mutations for a second are serialized by compute/remove. Once detached a bucket is immutable.
+  private val buckets = ConcurrentHashMap[Long, ArrayList[ProofId]]()
+
   def markUsed(proofId: ProofId, until: Instant): UIO[Boolean] =
     Clock.instant.flatMap { now =>
       ZIO.succeed {
@@ -30,18 +34,36 @@ final class InMemoryUsedProofRepository private (
               until
             } else existing
         )
+        if (accepted) {
+          val _ = buckets.compute(
+            until.getEpochSecond,
+            (_, previous) => {
+              val bucket = if (previous == null) ArrayList[ProofId]() else previous
+              val _      = bucket.add(proofId)
+              bucket
+            }
+          )
+        }
         accepted
       }
     }
 
   private def sweep(now: Instant): Unit = {
-    val iter = used.entrySet.iterator
-    while (iter.hasNext) {
-      val entry  = iter.next()
-      val expiry = entry.getValue
-      // A concurrent markUsed may already have renewed this proof.
-      if (expiry.isBefore(now)) {
-        val _ = used.remove(entry.getKey, expiry)
+    val seconds = buckets.keySet.iterator
+    while (seconds.hasNext) {
+      val second = seconds.next()
+      if (second < now.getEpochSecond) {
+        val bucket = buckets.remove(second)
+        if (bucket != null) {
+          val entries = bucket.iterator()
+          while (entries.hasNext) {
+            val id     = entries.next()
+            val expiry = used.get(id)
+            if (expiry != null && expiry.isBefore(now)) {
+              val _ = used.remove(id, expiry)
+            }
+          }
+        }
       }
     }
   }

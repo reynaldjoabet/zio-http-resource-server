@@ -129,7 +129,11 @@ object ResourceServerLoadTest extends ZIOAppDefault {
       f"${sortedLatenciesNanos(index) / 1e6}%.1f ms"
     }
     val statusCounts = measurements.groupMapReduce(_.status)(_ => 1)(_ + _)
-    f"${measurements.length / elapsedSeconds}%.0f requests/s, median ${latencyAt(0.5)}, slowest 1%% over ${latencyAt(0.99)}, statuses ${statusCounts.mkString(", ")}"
+    require(
+      measurements.nonEmpty && statusCounts.keySet == Set(200),
+      s"Invalid authenticated run, statuses: $statusCounts"
+    )
+    f"${measurements.length / elapsedSeconds}%.0f HTTP 200/s, median ${latencyAt(0.5)}, p95 ${latencyAt(0.95)}, slowest 1%% over ${latencyAt(0.99)}, statuses ${statusCounts.mkString(", ")}"
   }
 
 }

@@ -1,8 +1,10 @@
 package resourceserver.service.introspection
 
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 import zio.*
+import zio.metrics.Metric
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
@@ -24,6 +26,11 @@ trait IntrospectionService {
 
 object IntrospectionService {
 
+  private final case class Cached(started: Long, response: IntrospectionResponse)
+  private val activeCalls = Metric.gauge("introspection_in_flight")
+  private val coalesced   = Metric.counter("introspection_coalesced_total")
+  private val paused      = Metric.counter("introspection_backoff_refusals_total")
+
   private type Answer = Promise[IntrospectionClient.Failure, IntrospectionResponse]
 
   // Cap Retry-After so a misconfigured authorization server cannot disable introspection for hours
@@ -44,26 +51,31 @@ object IntrospectionService {
 
   /**
     * Keeps the answers of the authorization server for a short time, counted from the moment it is
-    * asked. A promise is kept, not the answer, so that requests with the same token share one call
-    * that has not ended yet. The tokens themselves are not kept, only their hashes.
+    * asked. A separate map keeps pending calls joinable during cache eviction or expiry.
     */
   private final class LiveIntrospectionService(
       introspect: AccessToken => IO[IntrospectionClient.Failure, IntrospectionResponse],
-      answerCache: BoundedCache[AccessTokenHash, Answer],
+      answerCache: BoundedCache[AccessTokenHash, Cached],
+      ttl: Duration,
       retryAfterUntil: Ref[Option[Instant]],
       policy: TokenClaimsPolicy,
       scope: Scope
   ) extends IntrospectionService {
 
+    private val flights = ConcurrentHashMap[AccessTokenHash, Answer]()
+
+    private def cached(hash: AccessTokenHash): UIO[Option[IntrospectionResponse]] =
+      Clock.nanoTime.map(now =>
+        answerCache.get(hash).filter(c => now - c.started < ttl.toNanos).map(_.response)
+      )
+
     def check(accessToken: AccessToken): IO[AuthError, IntrospectionResponse] =
       ZIO
         .suspendSucceed {
           val accessTokenHash = accessToken.digest
-          answerCache.get(accessTokenHash) match {
-            case Some(responsePromise) =>
-              CommonCacheCounter.Introspection.countHit *> responsePromise.await
-            case None =>
-              checkRetryAfter *> ask(accessToken, accessTokenHash)
+          cached(accessTokenHash).flatMap {
+            case Some(response) => CommonCacheCounter.Introspection.countHit.as(response)
+            case None           => ask(accessToken, accessTokenHash)
           }
         }
         .mapError(_ => AuthError.Unavailable("introspection"))
@@ -79,7 +91,8 @@ object IntrospectionService {
         case None        => ZIO.unit
         case Some(until) =>
           Clock.instant.flatMap(now =>
-            if (now.isBefore(until)) ZIO.fail(IntrospectionClient.Failure.TooManyRequests())
+            if (now.isBefore(until))
+              paused.increment *> ZIO.fail(IntrospectionClient.Failure.TooManyRequests())
             else ZIO.unit
           )
       }
@@ -91,14 +104,12 @@ object IntrospectionService {
       ZIO.uninterruptibleMask { restore =>
         for {
           newPromise      <- Promise.make[IntrospectionClient.Failure, IntrospectionResponse]
-          existingPromise <-
-            ZIO.succeed(answerCache.putIfAbsent(accessTokenHash, newPromise))
-          // In a fiber of its own: others may wait for this answer when the client hangs up
-          _ <- complete(newPromise, accessToken, accessTokenHash)
-                 .forkIn(scope)
-                 .when(existingPromise.isEmpty)
-          _ <- if (existingPromise.isEmpty) CommonCacheCounter.Introspection.countMiss
-               else CommonCacheCounter.Introspection.countHit
+          existingPromise <- if (ttl.isZero) ZIO.none
+                             else
+                               ZIO.succeed(Option(flights.putIfAbsent(accessTokenHash, newPromise)))
+          _ <- if (existingPromise.isEmpty)
+                 complete(newPromise, accessToken, accessTokenHash).forkIn(scope).unit
+               else coalesced.increment *> CommonCacheCounter.Introspection.countHit
           introspectionResponse <- restore(existingPromise.getOrElse(newPromise).await)
         } yield introspectionResponse
       }
@@ -112,23 +123,37 @@ object IntrospectionService {
         accessToken: AccessToken,
         accessTokenHash: AccessTokenHash
     ): UIO[Unit] =
-      for {
-        exit <- introspect(accessToken)
-                  .tapErrorCause(cause =>
-                    ZIO.logErrorCause("The authorization server was not asked", cause)
-                  )
-                  .interruptible
-                  .exit
-        _ <- updateRetryAfter(exit)
-        // Share large responses with current waiters only.
-        _ <- ZIO
-               .succeed(answerCache.removeIfEqual(accessTokenHash, responsePromise))
-               .when(exit match {
-                 case Exit.Success(response) => !response.rawClaims.cacheable
-                 case Exit.Failure(_)        => true
-               })
-        _ <- responsePromise.done(exit)
-      } yield ()
+      ZIO.uninterruptible {
+        // A previous flight may have published between the first lookup and registration.
+        val load = cached(accessTokenHash).flatMap {
+          case Some(response) => CommonCacheCounter.Introspection.countHit.as(response)
+          case None           =>
+            for {
+              _        <- checkRetryAfter
+              _        <- CommonCacheCounter.Introspection.countMiss
+              started  <- Clock.nanoTime
+              response <- ZIO.acquireReleaseWith(activeCalls.increment)(_ => activeCalls.decrement)(
+                            _ =>
+                              ZIO
+                                .suspendSucceed(introspect(accessToken))
+                                .interruptible
+                                .tapErrorCause(cause =>
+                                  ZIO.logErrorCause("The authorization server was not asked", cause)
+                                )
+                          )
+              now <- Clock.nanoTime
+              _   <- ZIO
+                     .succeed(answerCache.put(accessTokenHash, Cached(started, response)))
+                     .when(response.rawClaims.cacheable && now - started < ttl.toNanos)
+            } yield response
+        }
+        for {
+          exit <- load.exit
+          _    <- updateRetryAfter(exit)
+          _    <- ZIO.succeed(flights.remove(accessTokenHash, responsePromise))
+          _    <- responsePromise.done(exit)
+        } yield ()
+      }
 
     private def updateRetryAfter(
         exit: Exit[IntrospectionClient.Failure, IntrospectionResponse]
@@ -171,10 +196,16 @@ object IntrospectionService {
     for {
       scope           <- ZIO.scope
       retryAfterUntil <- Ref.make(Option.empty[Instant])
-      answers         <- BoundedCache.makeWithZioClock[AccessTokenHash, Answer](
-                   introspectionConfig.cacheSize.toLong,
-                   Duration.fromScala(introspectionConfig.cacheTime)
+      ttl              = Duration.fromScala(introspectionConfig.cacheTime)
+      ticker          <- BoundedCache.zioTicker
+      answers         <- ZIO.succeed(
+                   BoundedCache.weighted[AccessTokenHash, Cached](
+                     introspectionConfig.cacheSize.toLong,
+                     ttl,
+                     ticker
+                   )((_, cached) => cached.response.rawClaims.size)
                  )
-    } yield LiveIntrospectionService(introspect, answers, retryAfterUntil, policy, scope)
+      _ <- answers.observe("introspection")
+    } yield LiveIntrospectionService(introspect, answers, ttl, retryAfterUntil, policy, scope)
 
 }

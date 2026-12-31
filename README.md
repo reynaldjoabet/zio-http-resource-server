@@ -87,8 +87,10 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   time and for the size of the answer. Build its client with `CommonHttpClient.verifying`, which checks certificates.
   It calls any address that it is given, also inside your network, so check one that a user can choose. `post` is
   never sent twice; use `put` and `delete` only where doing it twice has the same result.
-- **Logging:** The JSON writer drains queued entries on shutdown. If all 65,536 slots fill,
-  the server warns once on stderr and logging waits for stdout to catch up.
+- **Logging:** The JSON writer reserves 4,096 of its 65,536 slots for warnings, errors and fatal events.
+  When the available slots fill, it drops new entries and increments counters. Even priority events can be
+  lost if the entire queue fills. Shutdown waits up to 1.5 seconds for delivery. Use a durable sink for
+  records that must survive outages.
 - **Migration:** apply V1__used_proofs.sql and V2__tune_used_proofs.sql in order, and give its database user the
   rights in `src/main/resources/db/migration/afterMigrate.sql`.
 
@@ -311,6 +313,7 @@ mistake by name, and stops with status 1.
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` (case insensitive) |
 | `ENVIRONMENT` | `production` | `development` allows `PROOF_STORE=memory` |
+| `PROOF_CLEANUP_BATCHES` | 200 | Maximum PostgreSQL batches per cleanup pass (1–10,000), each deleting up to 5,000 expired proofs |
 | `PROOF_STORE` | `postgres` | `memory` needs no database, but is only safe with a single server that never restarts |
 
 Changing the nonce key takes three deployments: the new key as the previous one, then the two swapped,
@@ -437,6 +440,11 @@ tokens, and nothing that a client sent. They can still be read while the server 
 | `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken`/`Expired` or `Busy`/`concurrency` vs `Busy`/`unsent_bytes`. `UseDpopNonce` is normal: every client starts with it |
 | `dependency_call_duration_seconds` | `dependency`, `result` | Calls to `database`, `introspection` and `signing_keys`: `ok`, `failed` or `cancelled` |
 | `used_proof_batch_size`, `used_proof_waiting` | | Batch sizes written to PostgreSQL and proof checks currently waiting for or running a batch |
+| `cache_entries`, `cache_evictions_total` | `cache` | Estimated cache size and cumulative evictions, sampled every five seconds |
+| `introspection_in_flight`, `introspection_coalesced_total`, `introspection_backoff_refusals_total` | | Active remote calls, callers joining an outstanding request and calls refused during Retry-After |
+| `used_proof_batch_duration_seconds`, `used_proof_cleanup_duration_seconds` | | Successful batch latency histogram and duration of the last successful cleanup |
+| `used_proof_deleted_total`, `used_proof_cleanup_budget_total` | | Expired rows deleted and passes that reached the configured batch limit |
+| `log_queue_depth`, `log_queue_saturation_total`, `log_dropped_total`, `log_writer_failures_total` | | Queued entries, saturation events, rejected entries and writer failures, sampled each second |
 | `cache_lookups_total` | `cache`, `result` | Whether a cache had the answer, `hit` or `miss`. `access_tokens` are the tokens whose signature was checked before (only valid ones are counted), `introspection` what the authorization server said about them |
 | `signing_keys_loaded_timestamp_seconds` | | When the keys of the authorization server were last loaded |
 | `database_connections_active`, `_max` | | Use of the connection pool. Only with PostgreSQL |
@@ -444,6 +452,11 @@ tokens, and nothing that a client sent. They can still be read while the server 
 
 The slowest 1% of the requests of each route:
 `histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))`.
+
+The token, proof header and introspection caches charge at least 2 KiB per entry and more for larger
+payloads. Each default 10,000-slot cache has a payload budget of about 19.5 MiB. Parsed objects, keys,
+pending requests and cache overhead use additional memory. With caching enabled, overlapping checks
+can join a pending introspection even after its cache lifetime. Freshness starts when the call starts.
 
 The share of lookups that each cache could answer:
 `sum by (cache) (rate(cache_lookups_total{result="hit"}[5m])) / sum by (cache) (rate(cache_lookups_total[5m]))`.
@@ -473,6 +486,13 @@ the [image](#image) finds them, so run it regularly.
 `bench/loadtest/run.sh` builds the server and measures it with its production settings and logs, PostgreSQL and an
 authorization server, each in a process of its own. It needs `wrk` and PostgreSQL 19. The start of the script says how
 to compare two builds, use a slow disk or record a profile.
+
+Use `SCENARIOS="dpop dpop-memory dpop-uncached"` to compare PostgreSQL and in-memory replay
+storage with a 10-second introspection cache, then PostgreSQL with a remote check per request.
+Authenticated runs require HTTP 200 on every measured request. The harness rejects exhausted proof
+files and socket errors. RATE controls the proof supply (default 65,000 per second), not the offered
+request rate. Warmup and measurement default to four seconds each. Shorten runs if proof generation takes so long that the nonce or proofs expire.
+The p95 column uses microseconds. The median and p99 columns include their units.
 
 Use `sbt --client "bench/Jmh/run"` to measure individual operations. For example,
 `sbt --client "bench/Jmh/run -prof gc MetricsBench"` reports time and allocation for an instrumented route

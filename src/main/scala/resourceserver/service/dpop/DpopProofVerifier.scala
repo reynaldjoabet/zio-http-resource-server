@@ -124,23 +124,32 @@ object DpopProofVerifier {
       nonceService: DpopNonceService,
       usedProofs: UsedProofRepository
   ): DpopProofVerifier = {
-    val headerCache = Unsafe.unsafe(implicit unsafe =>
-      Runtime.default.unsafe
-        .run(BoundedCache.make[String, VerifiedHeader](RememberedHeaders, RememberTime))
-        .getOrThrowFiberFailure()
-    )
+    val headerCache = newHeaderCache()
     LiveDpopProofVerifier(dpopProofConfig, nonceService, usedProofs, headerCache)
   }
+
+  private def newHeaderCache() =
+    BoundedCache.weighted[String, VerifiedHeader](RememberedHeaders, RememberTime)((header, _) =>
+      header.length
+    )
+
+  def make(
+      config: DpopProofConfig,
+      nonceService: DpopNonceService,
+      usedProofs: UsedProofRepository
+  ): UIO[DpopProofVerifier] =
+    ZIO.succeed(apply(config, nonceService, usedProofs))
 
   val layer: URLayer[
     DpopProofConfig & DpopNonceService & UsedProofRepository,
     DpopProofVerifier
-  ] = ZLayer {
+  ] = ZLayer.scoped {
     for {
       config       <- ZIO.service[DpopProofConfig]
       nonceService <- ZIO.service[DpopNonceService]
       usedProofs   <- ZIO.service[UsedProofRepository]
-      headerCache  <- BoundedCache.make[String, VerifiedHeader](RememberedHeaders, RememberTime)
+      headerCache  <- ZIO.succeed(newHeaderCache())
+      _            <- headerCache.observe("dpop_headers")
     } yield LiveDpopProofVerifier(config, nonceService, usedProofs, headerCache)
   }
 

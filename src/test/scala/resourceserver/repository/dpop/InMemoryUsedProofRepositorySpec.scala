@@ -23,6 +23,17 @@ object InMemoryUsedProofRepositorySpec extends ZIOSpecDefault {
         again                       <- inMemoryUsedProofRepository.markUsed(proof, now)
       } yield assertTrue(first, second, !again)
     },
+    test("an old bucket cannot delete a renewed proof") {
+      for {
+        _       <- TestClock.setTime(now)
+        repo    <- InMemoryUsedProofRepository.make
+        _       <- repo.markUsed(proof, now)
+        _       <- TestClock.adjust(1.millis)
+        renewed <- repo.markUsed(proof, now.plusSeconds(5))
+        _       <- TestClock.adjust(2.seconds)
+        again   <- repo.markUsed(proof, now.plusSeconds(5))
+      } yield assertTrue(renewed, !again)
+    },
     test("forgets proofs after their time, and only those") {
       for {
         _                           <- TestClock.setTime(now)

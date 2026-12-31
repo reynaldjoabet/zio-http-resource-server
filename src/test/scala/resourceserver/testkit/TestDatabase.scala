@@ -26,6 +26,11 @@ import org.testcontainers.utility.DockerImageName
   */
 final class TestDatabase private (val config: DatabaseConfig) {
 
+  private[resourceserver] def applyMigration(file: String): UIO[Unit] =
+    ZIO.succeedBlocking(
+      TestDatabase.execute(config.name, Files.readString(TestDatabase.Migrations.resolve(file)))
+    )
+
   def transact[A](work: DbTx ?=> A): UIO[A] =
     ZIO
       .serviceWithZIO[TransactorZIO](_.transact(work))

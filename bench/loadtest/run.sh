@@ -6,7 +6,7 @@
 #
 #   bench/loadtest/run.sh                              # builds this folder and measures it
 #   BUILDS="before=/tmp/a after=/tmp/b" bench/loadtest/run.sh   # compares copies of `stage`, taking turns
-#   ROUNDS=3 DURATION=15 CONNECTIONS=64 bench/loadtest/run.sh
+#   ROUNDS=3 DURATION=8 RATE=20000 CONNECTIONS=64 bench/loadtest/run.sh
 #   PG_OPTIONS="-c wal_sync_method=fsync_writethrough" ...      # macOS: really waits for the disk
 #   SCENARIOS="dpop" PROFILE=/tmp/jfr ...              # also records each scenario with Java Flight Recorder
 #
@@ -15,6 +15,7 @@
 #   refused      no token: what everything around the checks costs
 #   dpop         a valid token and a new proof in each request
 #   dpop-memory  the same without the database
+#   dpop-uncached  PostgreSQL and one remote introspection per request
 #
 # wrk and the database share the processor with the server. So compare results of one computer with each other, and
 # trust the processor time for each request more than the requests per second.
@@ -24,13 +25,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 WORK=${WORK:-$(mktemp -d)}
 ROUNDS=${ROUNDS:-1}
-DURATION=${DURATION:-12}
-WARMUP=${WARMUP:-12}
+# Keep proof generation within the one-minute lifetime at the default supply.
+DURATION=${DURATION:-4}
+WARMUP=${WARMUP:-4}
 CONNECTIONS=${CONNECTIONS:-64}
 THREADS=${THREADS:-2}
 TOKENS=${TOKENS:-1000}
-# Proofs for each second of a run. More than the server can answer
-RATE=${RATE:-22000}
+# Proof budget per second, including headroom above the throughput target.
+RATE=${RATE:-65000}
 SCENARIOS=${SCENARIOS:-"health refused dpop dpop-memory"}
 PROFILE=${PROFILE:-}
 SERVER_OPTIONS=${SERVER_OPTIONS:-}
@@ -74,7 +76,7 @@ for _ in $(seq 60); do [[ -f "$WORK/server.env" ]] && break; sleep 0.5; done
 [[ -f "$WORK/server.env" ]] || { cat "$WORK/authorization.log" >&2; exit 1; }
 NONCE_KEY=$(openssl rand -base64 32)
 
-start_server() { # folder of the build, PROOF_STORE
+start_server() { # folder of the build, PROOF_STORE, INTROSPECTION_CACHE_SECONDS
   # shellcheck disable=SC2086
   (
     set -a
@@ -82,7 +84,7 @@ start_server() { # folder of the build, PROOF_STORE
     source "$WORK/server.env"
     HOST=127.0.0.1 PORT=$PORT METRICS_HOST=127.0.0.1 METRICS_PORT=19464 PUBLIC_URL=https://api.example/v1
     ISSUER=https://as.example AUDIENCE=https://api.example CLIENT_ID=api DPOP_NONCE_KEY=$NONCE_KEY
-    ENVIRONMENT=development PROOF_STORE=$2 SHUTDOWN_DRAIN_SECONDS=0
+    ENVIRONMENT=development PROOF_STORE=$2 SHUTDOWN_DRAIN_SECONDS=0 INTROSPECTION_CACHE_SECONDS=$3
     DATABASE_HOST=127.0.0.1 DATABASE_PORT=$PG_PORT DATABASE_NAME=postgres DATABASE_USER=api
     DATABASE_PASSWORD=unused DATABASE_TLS=disabled
     exec java -Xms2g -Xmx2g --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow \
@@ -117,16 +119,25 @@ load() { # scenario, seconds
   case "$1" in
     health) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/health/live" ;;
     refused) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/me" ;;
-    dpop*)
+    dpop|dpop-memory|dpop-uncached)
       wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency -s "$HERE/dpop.lua" "$ADDRESS" -- "$WORK" "$THREADS"
       ;;
+    *) echo "Unknown scenario: $1" >&2; exit 1 ;;
   esac
 }
 before_load() { server_time >"$WORK/server-time"; database_time >"$WORK/database-time"; }
 
 measure() { # round, name of the build, scenario
   prepare "$3" "$WARMUP"
-  load "$3" "$WARMUP" >/dev/null
+  load "$3" "$WARMUP" >"$WORK/warmup.txt"
+  if [[ "$3" == dpop* ]] && ! awk '
+    /requests in/ { total = $1 }
+    /Authenticated:/ { ok = $2; exhausted = $3 }
+    END { exit !(total > 0 && ok == total && !exhausted) }
+  ' "$WORK/warmup.txt"; then
+    echo "Invalid authenticated warmup. Check proof supply and response counts." >&2
+    exit 1
+  fi
   # Do not profile the server sitting idle while the client signs the next batch.
   prepare "$3" "$DURATION"
   [[ -n "$PROFILE" ]] && jcmd "$SERVER_PID" JFR.start name=load settings=profile >/dev/null
@@ -144,30 +155,39 @@ measure() { # round, name of the build, scenario
     -v database="$database" -v database_before="$(cat "$WORK/database-time")" '
     /requests in/ { requests = $1 }
     /Requests\/sec/ { rate = $2 }
+    /Authenticated:/ { ok = $2; exhausted = $3; p95 = $4 }
     $1 == "50%" { median = $2 }
     $1 == "99%" { p99 = $2 }
     /Non-2xx/ { refused = $NF }
     /Socket errors/ { errors = " " $0 }
     END {
-      printf "%-5s %-10s %-12s %9.0f %9s %9s %9.0f %9.0f %9d%s\n", round, build, scenario, rate, median, p99,
-        (server - server_before) * 1e6 / requests, (database - database_before) * 1e6 / requests, refused, errors
+      if (!requests || !rate || errors || (scenario ~ /^dpop/ && (ok != requests || exhausted || refused)) ||
+          (scenario == "health" && refused) || (scenario == "refused" && refused != requests)) {
+        print "Invalid run: " scenario ", requests=" requests ", authenticated=" ok ", proof exhaustion=" exhausted ", non-2xx=" refused errors > "/dev/stderr"
+        exit 1
+      }
+      printf "%-5s %-10s %-12s %9.0f %9s %9s %9s %9s %9.0f %9.0f %9d\n", round, build, scenario, rate,
+        (scenario ~ /^dpop/ ? sprintf("%.0f", rate * ok / requests) : "-"), median, (p95 ? p95 : "-"), p99,
+        (server - server_before) * 1e6 / requests, (database - database_before) * 1e6 / requests, refused
     }' "$WORK/wrk.txt" | tee -a "$RESULTS"
 }
 
-printf '%-5s %-10s %-12s %9s %9s %9s %9s %9s %9s\n' round build scenario req/s median 99% server-us db-us not-2xx | tee "$RESULTS"
+printf '%-5s %-10s %-12s %9s %9s %9s %9s %9s %9s %9s %9s\n' round build scenario req/s HTTP200/s median p95-us 99% server-us db-us not-2xx | tee "$RESULTS"
 for round in $(seq "$ROUNDS"); do
   # The other way round in every second round, so that no build always comes first
   build_order=$BUILDS
   ((round % 2 == 0)) && build_order=$(tr ' ' '\n' <<<"$BUILDS" | tail -r 2>/dev/null || tr ' ' '\n' <<<"$BUILDS" | tac)
   for build in $build_order; do
-    active_proof_store=""
+    active_config=""
     for scenario in $SCENARIOS; do
       required_proof_store=postgres
+      cache_seconds=10
+      [[ "$scenario" == dpop-uncached ]] && cache_seconds=0
       [[ "$scenario" == dpop-memory ]] && required_proof_store=memory
-      if [[ "$active_proof_store" != "$required_proof_store" ]]; then
+      if [[ "$active_config" != "$required_proof_store-$cache_seconds" ]]; then
         [[ -n "$SERVER_PID" ]] && stop_server
-        start_server "${build#*=}" "$required_proof_store"
-        active_proof_store=$required_proof_store
+        start_server "${build#*=}" "$required_proof_store" "$cache_seconds"
+        active_config="$required_proof_store-$cache_seconds"
       fi
       measure "$round" "${build%%=*}" "$scenario"
     done

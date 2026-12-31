@@ -1,14 +1,17 @@
 -- For wrk: requests with a DPoP proof, each proof sent once. The arguments are the folder with
 -- tokens.txt and proofs.txt, and the number of threads. Thread i of n takes every n-th proof. When
--- they run out, the last one is sent again and refused, which shows as "Non-2xx" in the result.
+-- they run out, mark the run invalid even if the final response is still in flight.
+local workers = {}
 local nextThreadId = 0
 
 setup = function(thread)
+  table.insert(workers, thread)
   thread:set("threadId", nextThreadId)
   nextThreadId = nextThreadId + 1
 end
 
 init = function(args)
+  authenticated, exhausted = 0, 0
   local threadCount = tonumber(args[2])
   tokens, proofs, currentProofIndex = {}, {}, 0
   for line in io.lines(args[1] .. "/tokens.txt") do tokens[#tokens + 1] = "DPoP " .. line end
@@ -20,10 +23,24 @@ init = function(args)
 end
 
 request = function()
+  if currentProofIndex >= #proofs then exhausted = 1 end
   currentProofIndex = math.min(currentProofIndex + 1, #proofs)
   local tokenIndex, proof = proofs[currentProofIndex]:match("^(%d+) (.+)$")
   return wrk.format("GET", "/me", {
     ["Authorization"] = tokens[tonumber(tokenIndex)],
     ["DPoP"] = proof,
   })
+end
+
+response = function(status)
+  if status == 200 then authenticated = authenticated + 1 end
+end
+
+done = function(_, latency)
+  local total, shortage = 0, 0
+  for _, worker in ipairs(workers) do
+    total = total + worker:get("authenticated")
+    shortage = shortage + worker:get("exhausted")
+  end
+  print(string.format("Authenticated: %d %d %d", total, shortage, latency:percentile(95)))
 end

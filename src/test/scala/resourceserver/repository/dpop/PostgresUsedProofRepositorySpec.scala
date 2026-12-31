@@ -29,6 +29,32 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
   private val inAMinute = Clock.instant.map(_.plusSeconds(60))
 
   def spec = suite("PostgresUsedProofRepository")(
+    test("upgrading V1 to V2 preserves recorded proofs and applies the storage settings") {
+      for {
+        database <- TestDatabase.scoped(migrated = false)
+        _        <- database.applyMigration("V1__used_proofs.sql")
+        _        <-
+          database.transact(
+            sql"INSERT INTO used_proof VALUES (sha256('recorded'::bytea), now() + interval '1 minute')".update
+              .run()
+          )
+        _         <- database.applyMigration("V2__tune_used_proofs.sql")
+        preserved <-
+          database.transact(
+            sql"SELECT count(*) FROM used_proof WHERE proof_hash = sha256('recorded'::bytea)"
+              .query[Long]
+              .run()
+              .head
+          )
+        tuned <-
+          database.transact(
+            sql"SELECT 'fillfactor=80' = ANY(reloptions) FROM pg_class WHERE oid = 'used_proof'::regclass"
+              .query[Boolean]
+              .run()
+              .head
+          )
+      } yield assertTrue(preserved == 1L, tuned)
+    },
     test("of many calls on several servers at the same moment, one is the first") {
       for {
         testDatabase <- TestDatabase.scoped()
@@ -96,11 +122,12 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
               .run()
           )
         _       <- postgresUsedProofRepository.markUsed(proof, until)
+        first   <- postgresUsedProofRepository.cleanup(1)
         deleted <- postgresUsedProofRepository.deleteExpired
         left    <-
           testDatabase.transact(sql"SELECT count(*) FROM used_proof".query[Long].run().head)
         again <- postgresUsedProofRepository.markUsed(proof, until)
-      } yield assertTrue(deleted == 12000, left == 1L, !again)
+      } yield assertTrue(first == 5000, deleted == 7000, left == 1L, !again)
     },
     test("does not start without its table") {
       for {

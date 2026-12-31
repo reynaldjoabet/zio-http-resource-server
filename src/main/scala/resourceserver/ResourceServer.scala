@@ -101,7 +101,8 @@ object ResourceServer {
       signingKeyClient,
       introspectionClient,
       RemoteSigningKeyRepository.layer.mapError(StartupFailure("Signing keys", _)),
-      database(serverConfig.proofStore).mapError(StartupFailure("Database", _)),
+      database(serverConfig.proofStore, serverConfig.proofCleanupBatches)
+        .mapError(StartupFailure("Database", _)),
       ClientAssertionService.layer,
       DpopNonceService.layer,
       DpopProofVerifier.layer,
@@ -211,12 +212,13 @@ object ResourceServer {
     }
 
   private def database(
-      proofStoreConfig: ProofStoreConfig
+      proofStoreConfig: ProofStoreConfig,
+      cleanupBatches: Int
   ): TaskLayer[UsedProofRepository & Option[CommonDatabase]] =
     proofStoreConfig match {
       case ProofStoreConfig.Postgres(databaseConfig) =>
         ZLayer.scoped(CommonDatabase.scoped(databaseConfig)) >>>
-          (PostgresUsedProofRepository.layer ++
+          (PostgresUsedProofRepository.withCleanupBudget(cleanupBatches) ++
             ZLayer.fromFunction((shared: CommonDatabase) => Option(shared)))
       case ProofStoreConfig.Memory =>
         InMemoryUsedProofRepository.layer ++ ZLayer.succeed(Option.empty[CommonDatabase])

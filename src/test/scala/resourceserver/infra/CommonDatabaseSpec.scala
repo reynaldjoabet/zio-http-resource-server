@@ -8,6 +8,21 @@ import zio.test.*
 object CommonDatabaseSpec extends ZIOSpecDefault {
 
   def spec = suite("CommonDatabase")(
+    test("startup recovers when the database becomes available") {
+      for {
+        attempts <- Ref.make(0)
+        open      = attempts
+                 .updateAndGet(_ + 1)
+                 .flatMap(n =>
+                   if (n == 1) ZIO.fail(new SQLException("unavailable", "08001"))
+                   else ZIO.succeed(new com.zaxxer.hikari.HikariDataSource())
+                 )
+        startup <- ZIO.scoped(CommonDatabase.acquirePool(open)).fork
+        _       <- TestClock.adjust(3.minutes)
+        _       <- startup.join
+        count   <- attempts.get
+      } yield assertTrue(count == 2)
+    },
     test("shutdown interrupts the retry delay when the database is unavailable") {
       for {
         attempts <- Ref.make(0)

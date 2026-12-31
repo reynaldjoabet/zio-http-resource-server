@@ -60,10 +60,12 @@ class RequestVerifierBench {
     )
     // The same proof is sent again and again
     val alwaysFirst: UsedProofRepository = (_, _) => ZIO.succeed(true)
-    proofVerifier = DpopProofVerifier(
-      DpopProofConfig(maxAge = PositiveDuration(1, DAYS)),
-      TestCredentials.nonceService,
-      alwaysFirst
+    proofVerifier = run(
+      DpopProofVerifier.make(
+        DpopProofConfig(maxAge = PositiveDuration(1, DAYS)),
+        TestCredentials.nonceService,
+        alwaysFirst
+      )
     )
     requestVerifier = RequestVerifier(
       tokenVerifier,

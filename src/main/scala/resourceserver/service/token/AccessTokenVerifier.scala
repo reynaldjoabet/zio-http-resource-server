@@ -38,17 +38,21 @@ object AccessTokenVerifier {
       accessTokenConfig: AccessTokenConfig,
       signingKeys: SigningKeyRepository
   ): UIO[AccessTokenVerifier] =
-    BoundedCache
-      .make[AccessTokenHash, Verified](RememberedTokens, RememberTime)
-      .map(cache => LiveAccessTokenVerifier(accessTokenConfig, signingKeys, cache))
+    ZIO.succeed(LiveAccessTokenVerifier(accessTokenConfig, signingKeys, newCache()))
+
+  private def newCache() =
+    BoundedCache.weighted[AccessTokenHash, Verified](RememberedTokens, RememberTime)(
+      (_, verified) => verified.claims.rawTokenClaims.size
+    )
 
   val layer: URLayer[AccessTokenConfig & SigningKeyRepository, AccessTokenVerifier] =
-    ZLayer {
+    ZLayer.scoped {
       for {
-        accessTokenConfig   <- ZIO.service[AccessTokenConfig]
-        signingKeys         <- ZIO.service[SigningKeyRepository]
-        accessTokenVerifier <- make(accessTokenConfig, signingKeys)
-      } yield accessTokenVerifier
+        accessTokenConfig <- ZIO.service[AccessTokenConfig]
+        signingKeys       <- ZIO.service[SigningKeyRepository]
+        cache             <- ZIO.succeed(newCache())
+        _                 <- cache.observe("access_tokens")
+      } yield LiveAccessTokenVerifier(accessTokenConfig, signingKeys, cache)
     }
 
   private final class LiveAccessTokenVerifier(

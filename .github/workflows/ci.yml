@@ -69,7 +69,7 @@ jobs:
           restore-keys: sbt-lint-${{ runner.os }}-
 
       - name: Check formatting
-        run: sbt -v "scalafmtSbtCheck; scalafmtCheckAll"
+        run: sbt -v "scalafmtSbtCheck; scalafmtCheckAll; bench/scalafmtCheckAll"
 
   build:
     name: Java ${{ matrix.java-version }} (${{ matrix.java-distribution }})
@@ -127,7 +127,21 @@ jobs:
       # Compiled code comes from the build cache, but `testFull` always runs every test;
       # plain `test` would skip suites that already passed with the same inputs.
       - name: Compile and test
-        run: sbt -v "Test/compile; testFull"
+        run: sbt -v "Test/compile; bench/compile; testFull"
+
+      - name: Check load harness and packaged runtime
+        if: matrix.java-version == '25' && matrix.java-distribution == 'temurin'
+        run: |
+          bash -n bench/loadtest/run.sh
+          sbt -v "Docker/stage"
+          stage=$(dirname "$(find target -path '*/docker/stage/Dockerfile' -print -quit)")
+          docker build -t resource-server-smoke "$stage"
+          docker run --rm --entrypoint sh resource-server-smoke -ec '
+            test "$(id -u)" = 1001
+            test -r migrations/V2__tune_used_proofs.sql
+            java -cp "lib/*" resourceserver.Main > /tmp/start.log 2>&1 && exit 1
+            grep -q "Setting refused" /tmp/start.log
+          '
 
       # Only one matrix job publishes the shared dependency cache.
       - name: Save dependencies

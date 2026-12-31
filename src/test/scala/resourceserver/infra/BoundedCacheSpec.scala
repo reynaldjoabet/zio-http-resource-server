@@ -67,6 +67,20 @@ object BoundedCacheSpec extends ZIOSpecDefault {
                    )
       } yield assertTrue(settled.contains(1))
     },
+    test("weighted capacity charges larger payloads more than one slot") {
+      val cache = BoundedCache.weighted[String, String](2, 1.minute)((_, value) => value.length)
+      cache.put("a", "a" * 3000)
+      cache.put("b", "b" * 3000)
+      Live
+        .live(
+          ZIO
+            .succeed(List("a", "b").count(key => cache.get(key).isDefined))
+            .repeat(Schedule.recurUntil[Int](_ == 1) && Schedule.spaced(10.millis))
+            .map(_._1)
+            .timeout(5.seconds)
+        )
+        .map(settled => assertTrue(settled.contains(1)))
+    },
     test("negative bounds are rejected at construction") {
       for {
         size <- BoundedCache.make[String, String](-1, 1.minute).exit

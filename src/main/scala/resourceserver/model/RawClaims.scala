@@ -16,7 +16,9 @@ private[resourceserver] final class RawClaims private (private val bytes: Option
       case None          => Left("No raw claims payload available")
     }
 
-  def cacheable: Boolean = bytes.forall(_.length <= 8192)
+  def size: Int = bytes.fold(0)(_.length)
+
+  def cacheable: Boolean = size <= 8192
 
   def isEmpty: Boolean = bytes.isEmpty
 

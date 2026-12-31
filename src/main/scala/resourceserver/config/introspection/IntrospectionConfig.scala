@@ -18,7 +18,7 @@ import resourceserver.model.jose.{AudienceMember, Subject}
   *   how long an answer is used again, and so how late a revocation can take effect here. 0 asks
   *   for every request
   * @param cacheSize
-  *   how many answers are kept
+  *   maximum answer count, with 2 KiB of payload budget per slot
   * @param assertionAudience
   *   the `aud` of the `private_key_jwt` assertion. Defaults to `ISSUER` (FAPI 2.0), and can be set
   *   to the introspection endpoint URI for authorization servers that expect that

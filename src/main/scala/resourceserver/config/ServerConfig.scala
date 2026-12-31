@@ -41,7 +41,8 @@ final case class ServerConfig(
     dpopNonce: DpopNonceConfig,
     proofStore: ProofStoreConfig,
     environment: Environment,
-    logLevel: LogLevel = LogLevel.Info
+    logLevel: LogLevel = LogLevel.Info,
+    proofCleanupBatches: Int = 200
 )
 
 object ServerConfig {
@@ -100,6 +101,11 @@ object ServerConfig {
       IntrospectionConfig.config ++
       DpopNonceConfig.config ++
       LogLevelSetting.config ++
+      SettingReader
+        .number("PROOF_CLEANUP_BATCHES")(count =>
+          Either.cond(count >= 1 && count <= 10000, count, "Should be between 1 and 10000")
+        )
+        .withDefault(200) ++
       environment.switch(
         Environment.Production -> proofStore(Environment.Production)
           .map(_ -> Environment.Production),
@@ -120,6 +126,7 @@ object ServerConfig {
               introspection,
               dpopNonceConfig,
               logLevel,
+              cleanupBatches,
               (proofStoreConfig, environment)
             ) =>
           ServerConfig(
@@ -136,7 +143,8 @@ object ServerConfig {
             dpopNonceConfig,
             proofStoreConfig,
             environment,
-            logLevel
+            logLevel,
+            cleanupBatches
           )
       }
       .mapOrFail(serverConfig =>
