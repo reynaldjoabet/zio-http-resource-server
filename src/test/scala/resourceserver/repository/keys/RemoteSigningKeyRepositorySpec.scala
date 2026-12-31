@@ -46,7 +46,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         matching   <- repository.find(Some("server"))
         all        <- repository.find(None)
       } yield assertTrue(
-        matching.size == 2,
+        matching.sizeIs == 2,
         matching.head eq keys.head,
         matching.last eq keys.last,
         all eq keys
@@ -58,7 +58,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         matchingKeys                   <- signingKeyRepository.find(Some("server"))
         allKeys                        <- signingKeyRepository.find(None)
         calls                          <- server.calls
-      } yield assertTrue(matchingKeys.size == 1, allKeys.size == 1, calls == 1)
+      } yield assertTrue(matchingKeys.sizeIs == 1, allKeys.sizeIs == 1, calls == 1)
     },
     test("does not start without keys, and stops trying at once when trying does not help") {
       for {
@@ -100,7 +100,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         _          <- finish.succeed(())
         found      <- lookup.join
         count      <- calls.get
-      } yield assertTrue(known.size == 1, found.size == 1, count == 2)
+      } yield assertTrue(known.sizeIs == 1, found.sizeIs == 1, count == 2)
     },
     test("a scheduled load clears a failed lookup without restarting the reload pause") {
       val frequent =
@@ -216,7 +216,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         _                              <- TestClock.adjust(61.minutes)
         _                              <- server.answerWith(Right(List(serverKey)))
         recovered                      <- signingKeyRepository.find(Some("server"))
-      } yield assertTrue(recovered.size == 1)
+      } yield assertTrue(recovered.sizeIs == 1)
     },
     test("limits how many callers can wait for an unknown key reload") {
       for {
@@ -241,8 +241,8 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         third == Left(
           resourceserver.model.error.AuthError.DependencyUnavailable(AuthDependency.SigningKeys)
         ),
-        r1.size == 1,
-        r2.size == 1
+        r1.sizeIs == 1,
+        r2.sizeIs == 1
       )
     },
     test("reads only public keys that FAPI 2.0 allows") {
@@ -253,7 +253,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         .build
       val (_, edKey) = ed25519("ed")
       assertTrue(
-        read(serverKey, serverRSAKey, edKey, secret, forEncryption).is(_.right).size == 3,
+        read(serverKey, serverRSAKey, edKey, secret, forEncryption).is(_.right).sizeIs == 3,
         read(serverKey).is(_.right).forall(!_.isPrivate),
         read(secret).is(_.left) == Failure.NoUsableKey,
         SigningKeyClient.read("[]").is(_.left) == Failure.Malformed

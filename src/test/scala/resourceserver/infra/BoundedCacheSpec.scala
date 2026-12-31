@@ -45,7 +45,7 @@ object BoundedCacheSpec extends ZIOSpecDefault {
         val winners = results.collect { case (value, None) => value }
         val stored  = cache.get("token")
         assertTrue(
-          winners.size == 1,
+          winners.sizeIs == 1,
           winners == stored.toList,
           results.forall(_._2.forall(stored.contains))
         )
@@ -61,8 +61,7 @@ object BoundedCacheSpec extends ZIOSpecDefault {
         settled <- Live.live(
                      ZIO
                        .succeed(List("a", "b").count(key => cache.get(key).isDefined))
-                       .repeat(Schedule.recurUntil[Int](_ == 1) && Schedule.spaced(10.millis))
-                       .map(_._1)
+                       .repeat(Schedule.recurUntil[Int](_ == 1).addDelay(_ => 10.millis))
                        .timeout(5.seconds)
                    )
       } yield assertTrue(settled.contains(1))
@@ -75,8 +74,7 @@ object BoundedCacheSpec extends ZIOSpecDefault {
         .live(
           ZIO
             .succeed(List("a", "b").count(key => cache.get(key).isDefined))
-            .repeat(Schedule.recurUntil[Int](_ == 1) && Schedule.spaced(10.millis))
-            .map(_._1)
+            .repeat(Schedule.recurUntil[Int](_ == 1).addDelay(_ => 10.millis))
             .timeout(5.seconds)
         )
         .map(settled => assertTrue(settled.contains(1)))
@@ -86,8 +84,8 @@ object BoundedCacheSpec extends ZIOSpecDefault {
         size <- BoundedCache.make[String, String](-1, 1.minute).exit
         ttl  <- BoundedCache.make[String, String](1, java.time.Duration.ofSeconds(-1)).exit
       } yield assertTrue(
-        size.causeOption.exists(_.defects.exists(_.isInstanceOf[IllegalArgumentException])),
-        ttl.causeOption.exists(_.defects.exists(_.isInstanceOf[IllegalArgumentException]))
+        size.is(_.die).isInstanceOf[IllegalArgumentException],
+        ttl.is(_.die).isInstanceOf[IllegalArgumentException]
       )
     },
     test("a late failure cannot remove a replacement after expiry") {

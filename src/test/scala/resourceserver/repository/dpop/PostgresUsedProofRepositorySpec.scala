@@ -189,20 +189,18 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
       } yield assertTrue(rights.toSet == Set("SELECT", "INSERT", "UPDATE", "DELETE"), !more)
     },
     test("names every table that is missing, in the order in which they are asked for") {
-      ZIO.scoped {
-        for {
-          testDatabase       <- TestDatabase.scoped()
-          commonDatabase     <- PostgresDatabase.scoped(testDatabase.config)
-          missingTablesError <-
-            commonDatabase.requireTables(List("used_proof", "notes", "other.accounts")).flip
-          allThere <- commonDatabase.requireTables(List("used_proof")).either
-          none     <- commonDatabase.requireTables(Nil).either
-        } yield assertTrue(
-          missingTablesError.getMessage == "Tables are missing: notes, other.accounts. Run the migrations",
-          allThere.isRight,
-          none.isRight
-        )
-      }
+      for {
+        testDatabase       <- TestDatabase.scoped()
+        commonDatabase     <- PostgresDatabase.scoped(testDatabase.config)
+        missingTablesError <-
+          commonDatabase.requireTables(List("used_proof", "notes", "other.accounts")).flip
+        allThere <- commonDatabase.requireTables(List("used_proof")).either
+        none     <- commonDatabase.requireTables(Nil).either
+      } yield assertTrue(
+        missingTablesError.getMessage == "Tables are missing: notes, other.accounts. Run the migrations",
+        allThere.isRight,
+        none.isRight
+      )
     },
     test("does not wait for a database that refuses the password") {
       for {

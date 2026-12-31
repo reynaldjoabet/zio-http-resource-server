@@ -87,6 +87,18 @@ class OAuthDocumentsSuite extends TypeSuite {
       """{"iss":"https://as.example","exp":2,"aud":"https://api.example","sub":"s","client_id":"c","iat":1,"jti":"j",
         |"nbf":1,"scope":"a","auth_time":1,"acr":"1","cnf":{"jkt":"0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"}}""".stripMargin
     )
+    assertEquals(
+      JsonReader
+        .read[AccessTokenClaims](
+          """{"iss":"https://as.example","exp":2,"aud":"https://api.example","sub":"s","client_id":"c","iat":1,"jti":"j","scope":""}"""
+        )
+        .map(_.scope),
+      Right(None)
+    )
+    refuses[AccessTokenClaims](
+      """{"iss":"https://as.example","exp":2,"aud":"https://api.example","sub":"s","client_id":"c","iat":1,"jti":"j","scope":"a  b"}""",
+      ".scope("
+    )
     refuses[AccessTokenClaims]("""{"iss":"http://as.example"}""", "Should be an https URL")
     keepsEverything[ClientAssertionClaims](
       """{"iss":"c","sub":"c","aud":"https://as.example","exp":2,"iat":1,"jti":"j"}"""

@@ -32,7 +32,7 @@ object ResourceServerAppSpec extends ZIOSpecDefault {
           writer.close()
         }
         val lines = sink.toString(UTF_8).linesIterator.toList
-        assertTrue(lines.size == 17, lines.last.contains("priority"))
+        assertTrue(lines.sizeIs == 17, lines.last.contains("priority"))
       }
     },
     test("a failed output stream is reported even when PrintStream suppresses the exception") {
@@ -66,7 +66,7 @@ object ResourceServerAppSpec extends ZIOSpecDefault {
           )
         finally writer.close()
         val lines = sink.toString(UTF_8).linesIterator.toList
-        assertTrue(lines.size == 1000, lines.last.contains("1000\\n"))
+        assertTrue(lines.sizeIs == 1000, lines.last.contains("1000\\n"))
       }
     }
   )

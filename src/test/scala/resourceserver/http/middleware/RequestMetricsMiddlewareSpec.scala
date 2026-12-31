@@ -82,6 +82,27 @@ object RequestMetricsMiddlewareSpec extends ZIOSpecDefault {
         after     <- active("/hang-up")
         cancelled <- count("/hang-up", "cancelled")
       } yield assertTrue(during == 1.0, after == 0.0, cancelled == 1.0)
+    },
+    test("records a defect combined with interruption as 500 rather than cancelled") {
+      val routes = RequestMetricsMiddleware
+        .withMetrics(
+          ApiRoutes.public(
+            Routes(
+              Method.GET / "defect-and-interrupt" -> handler(
+                ZIO.failCause(
+                  Cause.die(IllegalStateException("crash")) && Cause.interrupt(FiberId.None)
+                )
+              )
+            )
+          )
+        )
+        .routes
+      for {
+        _         <- send(routes, "/defect-and-interrupt").exit
+        after     <- active("/defect-and-interrupt")
+        crashed   <- count("/defect-and-interrupt", "500")
+        cancelled <- count("/defect-and-interrupt", "cancelled")
+      } yield assertTrue(after == 0.0, crashed == 1.0, cancelled == 0.0)
     }
   ) @@ TestAspect.timeout(20.seconds)
 

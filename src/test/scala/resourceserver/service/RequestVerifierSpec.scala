@@ -194,11 +194,15 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         )
     },
     test("refuses a token without any scope, when one is needed") {
-      val none = token(claims = _ - "scope")
-      verify(List(s"DPoP $none"), List(proof(none))).either
-        .map(verificationResult =>
-          assertTrue(verificationResult == Left(AuthError.InsufficientScope(read)))
-        )
+      val missing = token(claims = _ - "scope")
+      val empty   = token(claims = _.updated("scope", "\"\""))
+      for {
+        missingResult <- verify(List(s"DPoP $missing"), List(proof(missing))).either
+        emptyResult   <- verify(List(s"DPoP $empty"), List(proof(empty))).either
+      } yield assertTrue(
+        missingResult == Left(AuthError.InsufficientScope(read)),
+        emptyResult == Left(AuthError.InsufficientScope(read))
+      )
     },
     test("refuses a token that says more about what it allows, or who acts for the user") {
       ZIO

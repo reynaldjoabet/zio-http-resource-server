@@ -81,7 +81,7 @@ final case class AccessTokenClaims(
 object AccessTokenClaims {
 
   @jsonMemberNames(SnakeCase)
-  private final case class Wire(
+  private final case class JsonPayload(
       iss: Issuer,
       exp: NumericDate,
       aud: Audience,
@@ -90,7 +90,7 @@ object AccessTokenClaims {
       iat: NumericDate,
       jti: JwtId,
       nbf: Option[NumericDate] = None,
-      scope: Option[Scope] = None,
+      scope: Option[String] = None,
       cnf: Option[Confirmation] = None,
       authTime: Option[NumericDate] = None,
       acr: Option[String] = None,
@@ -98,27 +98,36 @@ object AccessTokenClaims {
       act: Option[UnreadMember] = None
   ) derives JsonCodec
 
+  // Some authorization servers (including Keycloak) emit `"scope": ""` when no scopes were granted.
+  // Treat empty scope as absent so routes respond with 403 insufficient_scope instead of 401 invalid_token.
+  private def decodeScope(raw: Option[String]): Either[String, Option[Scope]] = raw match {
+    case None | Some("") => Right(None)
+    case Some(text)      => Scope.either(text).left.map(err => s".scope($err)").map(Some(_))
+  }
+
   given JsonCodec[AccessTokenClaims] =
-    summon[JsonCodec[Wire]].transform(
-      wire =>
-        AccessTokenClaims(
-          iss = wire.iss,
-          exp = wire.exp,
-          aud = wire.aud,
-          sub = wire.sub,
-          clientId = wire.clientId,
-          iat = wire.iat,
-          jti = wire.jti,
-          nbf = wire.nbf,
-          scope = wire.scope,
-          cnf = wire.cnf,
-          authTime = wire.authTime,
-          acr = wire.acr,
-          authorizationDetails = wire.authorizationDetails,
-          act = wire.act
+    summon[JsonCodec[JsonPayload]].transformOrFail(
+      payload =>
+        decodeScope(payload.scope).map(scope =>
+          AccessTokenClaims(
+            iss = payload.iss,
+            exp = payload.exp,
+            aud = payload.aud,
+            sub = payload.sub,
+            clientId = payload.clientId,
+            iat = payload.iat,
+            jti = payload.jti,
+            nbf = payload.nbf,
+            scope = scope,
+            cnf = payload.cnf,
+            authTime = payload.authTime,
+            acr = payload.acr,
+            authorizationDetails = payload.authorizationDetails,
+            act = payload.act
+          )
         ),
       claims =>
-        Wire(
+        JsonPayload(
           iss = claims.iss,
           exp = claims.exp,
           aud = claims.aud,
@@ -127,7 +136,7 @@ object AccessTokenClaims {
           iat = claims.iat,
           jti = claims.jti,
           nbf = claims.nbf,
-          scope = claims.scope,
+          scope = claims.scope.map(_.render),
           cnf = claims.cnf,
           authTime = claims.authTime,
           acr = claims.acr,

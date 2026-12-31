@@ -67,7 +67,11 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
               case "found"   => ZIO.logInfo("Working").as(Response.ok)
               case "missing" => ZIO.fail(Response.status(Status.NotFound))
               case "broken"  => ZIO.die(IllegalStateException("broken"))
-              case _         => ZIO.foreachDiscard(begun)(_.succeed(())) *> ZIO.never
+              case "both"    =>
+                ZIO.failCause(
+                  Cause.die(IllegalStateException("broken")) && Cause.interrupt(FiberId.None)
+                )
+              case _ => ZIO.foreachDiscard(begun)(_.succeed(())) *> ZIO.never
             }
           )
         )
@@ -108,7 +112,9 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     },
     test("logs who sent each request that it lets through, and what came of it") {
       ZIO
-        .foreach(List("found" -> "200", "missing" -> "404", "broken" -> "failed")) { (id, status) =>
+        .foreach(
+          List("found" -> "200", "missing" -> "404", "broken" -> "failed", "both" -> "failed")
+        ) { (id, status) =>
           for {
             routes     <- protect(accepts)
             logOffset  <- logSize
@@ -169,7 +175,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
         _                   <- write(AuthError.DependencyUnavailable(AuthDependency.Introspection), None)
         otherFailures       <- lines(logOffset).map(_.drop(missingTokenEntries.size))
       } yield assertTrue(
-        missingTokenEntries.size == 100,
+        missingTokenEntries.sizeIs == 100,
         otherFailures.map(_.message) == List("Request refused", "Request not decided")
       )
     },

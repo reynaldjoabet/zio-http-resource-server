@@ -58,7 +58,7 @@ final case class IntrospectionResponse(
 object IntrospectionResponse {
 
   @jsonMemberNames(SnakeCase)
-  private final case class Wire(
+  private final case class JsonPayload(
       active: Boolean,
       authorizationDetails: Option[UnreadMember] = None,
       act: Option[UnreadMember] = None,
@@ -73,23 +73,23 @@ object IntrospectionResponse {
   ) derives JsonCodec
 
   given JsonCodec[IntrospectionResponse] =
-    summon[JsonCodec[Wire]].transform(
-      wire =>
+    summon[JsonCodec[JsonPayload]].transform(
+      payload =>
         IntrospectionResponse(
-          active = wire.active,
-          authorizationDetails = wire.authorizationDetails,
-          act = wire.act,
-          scope = wire.scope,
-          clientId = wire.clientId,
-          tokenType = wire.tokenType,
-          exp = wire.exp,
-          sub = wire.sub,
-          iss = wire.iss,
-          jti = wire.jti,
-          cnf = wire.cnf
+          active = payload.active,
+          authorizationDetails = payload.authorizationDetails,
+          act = payload.act,
+          scope = payload.scope,
+          clientId = payload.clientId,
+          tokenType = payload.tokenType,
+          exp = payload.exp,
+          sub = payload.sub,
+          iss = payload.iss,
+          jti = payload.jti,
+          cnf = payload.cnf
         ),
       response =>
-        Wire(
+        JsonPayload(
           active = response.active,
           authorizationDetails = response.authorizationDetails,
           act = response.act,

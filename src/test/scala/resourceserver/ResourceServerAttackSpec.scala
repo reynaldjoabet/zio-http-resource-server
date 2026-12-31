@@ -867,7 +867,9 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
       } yield assertTrue(
         tokenResults.forall(r => r.reply.status == 401 && r.problems == List("Malformed")),
         proofResult.reply.status == 401 && proofResult.problems == List("Malformed"),
-        badIdReply.headers.get("x-request-id").exists(id => id.nonEmpty && !id.contains("bad")),
+        badIdReply.headers
+          .get("x-request-id")
+          .exists(id => id.length == 36 && !id.contains(" ") && !id.contains("\"")),
         afterResult.reply.status == 200
       )
     }
