@@ -23,7 +23,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     .either(thumbprint(clientKey))
     .fold(message => throw AssertionError(message), identity)
 
-  private def verifier: UIO[DpopProofVerifier] =
+  private def verifier: URIO[Scope, DpopProofVerifier] =
     TestClock.setTime(now) *> InMemoryUsedProofRepository.make.map(
       DpopProofVerifier(DpopProofConfig(), nonceService, _)
     )
@@ -31,7 +31,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
   private def verify(
       proofs: List[String],
       receivedRequest: ReceivedRequest = request
-  ): IO[AuthError, Option[DpopNonce]] =
+  ): ZIO[Scope, AuthError, Option[DpopNonce]] =
     verifier.flatMap(_.verify(proofs, receivedRequest, accessToken(valid), bound))
 
   private def refuses(name: String, dpopProofError: DpopProofError)(proofs: => List[String]) =

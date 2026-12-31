@@ -67,6 +67,7 @@ pg_ctl -D "$WORK/pg" -l "$WORK/pg.log" -w \
   -o "-p $PG_PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories='' $PG_OPTIONS" start >/dev/null
 sql() { psql -h 127.0.0.1 -p "$PG_PORT" -U owner -d postgres -v ON_ERROR_STOP=1 -qAt "$@"; }
 sql -c "CREATE ROLE api LOGIN" -f "$ROOT/src/main/resources/db/migration/V1__used_proofs.sql" \
+  -f "$ROOT/src/main/resources/db/migration/V2__tune_used_proofs.sql" \
   -c "GRANT SELECT, INSERT, UPDATE, DELETE ON used_proof TO api"
 
 for _ in $(seq 60); do [[ -f "$WORK/server.env" ]] && break; sleep 0.5; done

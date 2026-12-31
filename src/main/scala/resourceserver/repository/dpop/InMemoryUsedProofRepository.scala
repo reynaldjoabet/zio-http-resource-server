@@ -1,10 +1,9 @@
 package resourceserver.repository.dpop
 
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ConcurrentHashMap
 
-import zio.{Clock, UIO, ULayer, URIO, ZIO, ZLayer}
+import zio.*
 
 import resourceserver.model.dpop.ProofId
 
@@ -16,14 +15,12 @@ import resourceserver.model.dpop.ProofId
   * that passed all other checks get here, so filling it takes a valid access token.
   */
 final class InMemoryUsedProofRepository private (
-    used: ConcurrentHashMap[ProofId, Instant],
-    lastSweepSecond: AtomicLong
+    used: ConcurrentHashMap[ProofId, Instant]
 ) extends UsedProofRepository {
 
   def markUsed(proofId: ProofId, until: Instant): UIO[Boolean] =
     Clock.instant.flatMap { now =>
       ZIO.succeed {
-        maybeSweep(now)
         var accepted = false
         val _        = used.compute(
           proofId,
@@ -37,13 +34,15 @@ final class InMemoryUsedProofRepository private (
       }
     }
 
-  private def maybeSweep(now: Instant): Unit = {
-    val sec  = now.getEpochSecond
-    val prev = lastSweepSecond.get
-    if (sec > prev && lastSweepSecond.compareAndSet(prev, sec)) {
-      val iter = used.entrySet.iterator
-      while (iter.hasNext)
-        if (iter.next.getValue.isBefore(now)) iter.remove()
+  private def sweep(now: Instant): Unit = {
+    val iter = used.entrySet.iterator
+    while (iter.hasNext) {
+      val entry  = iter.next()
+      val expiry = entry.getValue
+      // A concurrent markUsed may already have renewed this proof.
+      if (expiry.isBefore(now)) {
+        val _ = used.remove(entry.getKey, expiry)
+      }
     }
   }
 
@@ -53,9 +52,12 @@ final class InMemoryUsedProofRepository private (
 
 object InMemoryUsedProofRepository {
 
-  val layer: ULayer[UsedProofRepository] = ZLayer(make)
+  val layer: ULayer[UsedProofRepository] = ZLayer.scoped(make)
 
-  val make: URIO[Any, InMemoryUsedProofRepository] =
-    ZIO.succeed(InMemoryUsedProofRepository(ConcurrentHashMap(), AtomicLong(Long.MinValue)))
+  val make: URIO[Scope, InMemoryUsedProofRepository] =
+    for {
+      repo <- ZIO.succeed(InMemoryUsedProofRepository(ConcurrentHashMap()))
+      _    <- Clock.instant.map(repo.sweep).schedule(Schedule.spaced(1.second)).forkScoped
+    } yield repo
 
 }

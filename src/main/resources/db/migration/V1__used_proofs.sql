@@ -10,12 +10,6 @@ CREATE TABLE used_proof (
   proof_hash bytea       PRIMARY KEY CHECK (octet_length(proof_hash) = 32),
   -- From then on the proof is refused because of its age, and the row can be deleted
   expires_at timestamptz NOT NULL
-) WITH (
-  -- High-churn table whose rows expire within minutes: keep vacuum aggressive and leave room on pages
-  fillfactor = 80,
-  autovacuum_vacuum_scale_factor = 0.02,
-  autovacuum_analyze_scale_factor = 0.05,
-  autovacuum_vacuum_cost_delay = 2
 );
 
 -- For deleting the expired rows

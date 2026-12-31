@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import java.sql.{PreparedStatement, ResultSet, Types}
 import java.time.{Duration as JavaDuration, Instant}
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.RejectedExecutionException
 import java.util.Arrays
 
@@ -24,8 +23,7 @@ import resourceserver.model.error.AuthError
 final class PostgresUsedProofRepository private (
     database: CommonDatabase,
     batcher: CommonBatcher[PostgresUsedProofRepository.UsedProof, Boolean],
-    rejectionLogLimiter: CommonLogLimiter,
-    waitingCount: AtomicInteger
+    rejectionLogLimiter: CommonLogLimiter
 ) extends UsedProofRepository {
 
   import PostgresUsedProofRepository.*
@@ -39,12 +37,9 @@ final class PostgresUsedProofRepository private (
       val retentionSeconds =
         JavaDuration.between(now, until).toMillis.max(0L) / 1000.0 + MarginSeconds
       ZIO
-        .suspendSucceed {
-          val _ = waitingCount.incrementAndGet()
-          batcher
-            .attemptCall(UsedProof(hash(proofId), retentionSeconds))
-            .ensuring(ZIO.succeed { val _ = waitingCount.decrementAndGet() })
-        }
+        .acquireReleaseWith(waitingProofs.increment)(_ => waitingProofs.decrement)(_ =>
+          batcher.attemptCall(UsedProof(hash(proofId), retentionSeconds))
+        )
         .tapError {
           case rejected: RejectedExecutionException =>
             rejectionLogLimiter.limit(
@@ -130,11 +125,9 @@ object PostgresUsedProofRepository {
     * the first of them can get `true`.
     */
   private def markAll(
-      database: CommonDatabase,
-      waitingCount: AtomicInteger
+      database: CommonDatabase
   )(usedProofs: Chunk[UsedProof]): Task[Chunk[Boolean]] =
     batchSize.update(usedProofs.size.toDouble) *>
-      waitingProofs.set(waitingCount.get.toDouble) *>
       database
         .attemptConnect(insertUnlessUsed(usedProofs.distinctBy(_.key)).run())
         .map { insertedHashes =>
@@ -231,13 +224,11 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(hasRequiredPrivileges)
-      waitingCount <- ZIO.succeed(AtomicInteger(0))
-      _            <- waitingProofs.set(0.0)
-      batcher      <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(
-                   markAll(database, waitingCount)
+      batcher <- CommonBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(
+                   markAll(database)
                  )
       rejectionLogLimiter <- CommonLogLimiter.make(10)
-      repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter, waitingCount)
+      repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter)
       _                   <- repository.deleteExpired
              .flatMap(count =>
                (ZIO.logInfo("Expired proofs deleted") @@ LogContext.details("count" -> count))

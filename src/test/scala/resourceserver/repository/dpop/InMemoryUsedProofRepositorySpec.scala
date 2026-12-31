@@ -31,9 +31,9 @@ object InMemoryUsedProofRepositorySpec extends ZIOSpecDefault {
         _                           <- inMemoryUsedProofRepository.markUsed(proof.copy(jti = JwtId("b")), now.plusSeconds(1))
         _                           <- inMemoryUsedProofRepository.markUsed(proof.copy(jti = JwtId("c")), now.plusSeconds(3))
         _                           <- TestClock.setTime(now.plusSeconds(2))
+        size                        <- inMemoryUsedProofRepository.size
         again                       <-
           inMemoryUsedProofRepository.markUsed(proof.copy(jti = JwtId("c")), now.plusSeconds(3))
-        size <- inMemoryUsedProofRepository.size
       } yield assertTrue(!again, size == 1)
     }
   )
