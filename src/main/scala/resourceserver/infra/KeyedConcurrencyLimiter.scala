@@ -14,9 +14,9 @@ final class KeyedConcurrencyLimiter[K <: AnyRef] private (
     maxPerKey: Int
 ) {
 
-  def limit[R, E, A](key: K, refused: => E)(work: ZIO[R, E, A]): ZIO[R, E, A] =
+  def limit[R, E, A](key: K, rejectionError: => E)(work: ZIO[R, E, A]): ZIO[R, E, A] =
     ZIO.acquireReleaseWith(enter(key))(entered => leave(key).when(entered))(entered =>
-      if (entered) work else ZIO.fail(refused)
+      if (entered) work else ZIO.fail(rejectionError)
     )
 
   private def enter(key: K): UIO[Boolean] = ZIO.succeed {

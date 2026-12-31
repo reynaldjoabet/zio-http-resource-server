@@ -16,7 +16,7 @@ import resourceserver.http.error.ApiError
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.ApiDefinition
 import resourceserver.infra.PostgresDatabase
-import resourceserver.model.{PositiveDuration, Scope as OAuthScope, ScopeToken}
+import resourceserver.model.{NonNegativeDuration, Scope as OAuthScope, ScopeToken}
 import resourceserver.model.token.{AccessTokenClaims, Acr, AuthenticationRequirements}
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 
@@ -160,13 +160,13 @@ object ApplicationSpec extends ZIOSpecDefault {
       final case class TenantClaims(tenant: String) derives JsonDecoder
       val readScope   = ScopeToken("items:read")
       val writeScope  = ScopeToken("items:write")
-      val stepUp      = AuthenticationRequirements(PositiveDuration(5, MINUTES), List(Acr("mfa")))
+      val stepUp      = AuthenticationRequirements(NonNegativeDuration(5, MINUTES), List(Acr("mfa")))
       val inMemoryApi = ApiDefinition(auth =>
         auth.protect(OAuthScope(readScope), OAuthScope(writeScope), stepUp)(
           Routes(
             Method.GET / "items" -> handler { (req: Request) =>
               ZIO.serviceWith[AccessTokenClaims] { claims =>
-                val tenant = claims.decodeCustomClaims[TenantClaims].map(_.tenant).getOrElse("none")
+                val tenant = claims.decodeTokenClaims[TenantClaims].map(_.tenant).getOrElse("none")
                 val tag    = req.headers.get("X-Client-Tag").getOrElse("")
                 Response.text(s"$tenant:$tag")
               }

@@ -29,8 +29,8 @@ final class ConcurrencyLimitMiddleware private (permits: Semaphore) {
     permits.tryWithPermit(work).flatMap {
       case Some(response) => ZIO.succeed(response)
       case None           =>
-        val busy = ApiError.Overloaded(ApiError.OverloadReason.Concurrency)
-        ApiErrorMetrics.count(busy).as(busy.response)
+        val overloaded = ApiError.Overloaded(ApiError.OverloadReason.Concurrency)
+        ApiErrorMetrics.count(overloaded).as(overloaded.response)
     }
 
 }

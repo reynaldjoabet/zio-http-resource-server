@@ -13,7 +13,7 @@ import com.augustnagro.magnum.{sql, DbCodec, DbCon, DbTx}
 import com.augustnagro.magnum.magzio.TransactorZIO
 import resourceserver.config.database.DatabaseConfig
 import resourceserver.model.database.DatabaseTls
-import resourceserver.model.PositiveDuration
+import resourceserver.model.NonNegativeDuration
 import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 
 /**
@@ -26,18 +26,18 @@ import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
 final class PostgresDatabase private (
     transactor: TransactorZIO,
     permits: Semaphore,
-    callTimeout: PositiveDuration
+    callTimeout: NonNegativeDuration
 ) {
 
   /**
     * Each statement of the work is committed on its own.
     */
-  def connect[A](work: DbCon ?=> A): Task[A] = limited(transactor.connect(work))
+  def connect[A](work: DbCon ?=> A): Task[A] = runWithPermitAndTimeout(transactor.connect(work))
 
   /**
     * All statements of the work are committed together, or none.
     */
-  def transact[A](work: DbTx ?=> A): Task[A] = limited(transactor.transact(work))
+  def transact[A](work: DbTx ?=> A): Task[A] = runWithPermitAndTimeout(transactor.transact(work))
 
   // What an application uses. It cannot do anything about a database that fails, so that is a defect, logged once
   // where the request is answered
@@ -83,7 +83,7 @@ final class PostgresDatabase private (
         .unit
     )
 
-  private def limited[A](work: Task[A]): Task[A] =
+  private def runWithPermitAndTimeout[A](work: Task[A]): Task[A] =
     DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.Database)(
       permits
         .withPermit(work)
@@ -114,7 +114,7 @@ object PostgresDatabase {
     */
   def expectOneRow(count: Int): Unit = if (count != 1) throw UnexpectedRowCount(count)
 
-  private val MeasureEvery: Duration = 5.seconds
+  private val PoolMetricsInterval: Duration = 5.seconds
 
   private val activeConnections =
     Metric.gauge("database_connections_active", "Connections to the database that are in use")
@@ -128,9 +128,9 @@ object PostgresDatabase {
     */
   def scoped(databaseConfig: DatabaseConfig): ZIO[Scope, Throwable, PostgresDatabase] =
     for {
-      dataSource <- acquirePool(ZIO.attemptBlocking(HikariDataSource(settings(databaseConfig))))
+      dataSource <- acquirePool(ZIO.attemptBlocking(HikariDataSource(hikariConfig(databaseConfig))))
       _          <- measureConnections(dataSource)
-             .schedule(Schedule.spaced(MeasureEvery))
+             .schedule(Schedule.spaced(PoolMetricsInterval))
              .forkScoped
       _          <- maxConnections.set(databaseConfig.poolSize.toDouble)
       transactor <- (ZLayer.succeed[DataSource](dataSource) >>> TransactorZIO.layer).build
@@ -138,9 +138,9 @@ object PostgresDatabase {
     } yield PostgresDatabase(transactor.get, permits, databaseConfig.callTimeout)
 
   // Protect each acquisition and its finalizer, but allow shutdown during retry delays.
-  private[infra] def acquirePool(open: Task[HikariDataSource]): RIO[Scope, HikariDataSource] =
+  private[infra] def acquirePool(createPool: Task[HikariDataSource]): RIO[Scope, HikariDataSource] =
     ZIO
-      .acquireRelease(open)(pool => ZIO.succeedBlocking(pool.close()))
+      .acquireRelease(createPool)(pool => ZIO.succeedBlocking(pool.close()))
       .retry(RetrySchedules.startupBackoff.whileInput[Throwable](isUnreachable))
 
   private def measureConnections(dataSource: HikariDataSource): UIO[Unit] =
@@ -149,7 +149,7 @@ object PostgresDatabase {
       activeConnections.set(pool.getActiveConnections.toDouble)
     )
 
-  private def settings(databaseConfig: DatabaseConfig): HikariConfig = {
+  private def hikariConfig(databaseConfig: DatabaseConfig): HikariConfig = {
     val hikari = HikariConfig()
     hikari.setPoolName("database")
     hikari.setJdbcUrl(

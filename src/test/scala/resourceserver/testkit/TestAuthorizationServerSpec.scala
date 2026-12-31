@@ -6,7 +6,7 @@ import zio.test.*
 
 import com.nimbusds.jose.jwk.JWKSet
 import resourceserver.infra.HttpClient
-import resourceserver.model.{ByteLimit, PositiveDuration}
+import resourceserver.model.{ByteLimit, NonNegativeDuration}
 
 object TestAuthorizationServerSpec extends ZIOSpecDefault {
 
@@ -21,7 +21,7 @@ object TestAuthorizationServerSpec extends ZIOSpecDefault {
         env    <- HttpClient.verifying(second.trust).build
         client  = HttpClient(
                    env.get[Client],
-                   PositiveDuration(5, java.util.concurrent.TimeUnit.SECONDS),
+                   NonNegativeDuration(5, java.util.concurrent.TimeUnit.SECONDS),
                    ByteLimit(4096)
                  )
         reply <- client.postForm(second.introspectionUri, "")

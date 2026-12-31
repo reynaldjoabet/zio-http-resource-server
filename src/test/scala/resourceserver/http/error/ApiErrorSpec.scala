@@ -4,7 +4,7 @@ import java.util.concurrent.TimeUnit.MINUTES
 
 import zio.test.*
 
-import resourceserver.model.{PositiveDuration, Scope, ScopeToken}
+import resourceserver.model.{NonNegativeDuration, Scope, ScopeToken}
 import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.error.AuthDependency
@@ -48,7 +48,7 @@ object ApiErrorSpec extends ZIOSpecDefault {
           (403, Some(s"DPoP scope=\"accounts:read\", error=\"insufficient_scope\", $algs")),
         answer(
           AuthError.InsufficientUserAuthentication(
-            AuthenticationRequirements(PositiveDuration(5, MINUTES))
+            AuthenticationRequirements(NonNegativeDuration(5, MINUTES))
           )
         ) ==
           (

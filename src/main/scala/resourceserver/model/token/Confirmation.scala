@@ -27,10 +27,11 @@ final case class Confirmation(
     * key.
     */
   def senderConstraint: SenderConstraint = (jkt, x5tS256) match {
-    case (Some(key), Some(thumbprint)) => SenderConstraint.DpopAndCertificate(key, thumbprint)
-    case (Some(key), None)             => SenderConstraint.Dpop(key)
-    case (None, Some(thumbprint))      => SenderConstraint.Certificate(thumbprint)
-    case (None, None)                  => SenderConstraint.Other
+    case (Some(keyThumbprint), Some(certificateThumbprint)) =>
+      SenderConstraint.DpopAndCertificate(keyThumbprint, certificateThumbprint)
+    case (Some(keyThumbprint), None)         => SenderConstraint.Dpop(keyThumbprint)
+    case (None, Some(certificateThumbprint)) => SenderConstraint.Certificate(certificateThumbprint)
+    case (None, None)                        => SenderConstraint.Other
   }
 
 }

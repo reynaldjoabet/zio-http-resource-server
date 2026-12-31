@@ -61,7 +61,7 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
     * dedicated thread. Reserve queue capacity for warnings and errors without blocking callers.
     */
   override val bootstrap: ZLayer[ZIOAppArgs, Any, Any] = {
-    val level      = LogLevelConfig.from(sys.env)
+    val level      = LogLevelConfig.bootstrapLevel(sys.env)
     val filter     = LogFilter.logLevel(level)
     val asyncLayer = ZLayer.scoped {
       ZIO
@@ -93,20 +93,24 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
                 )
               }
           }
-          writer.report.repeat(Schedule.spaced(1.second)).forkScoped *> ZIO.withLoggerScoped(logger)
+          writer.publishMetrics.repeat(Schedule.spaced(1.second)).forkScoped *> ZIO
+            .withLoggerScoped(logger)
         }
     }
     Runtime.removeDefaultLoggers >>> (asyncLayer >+> Slf4jBridge.init(filter))
   }
 
-  override def gracefulShutdownTimeout: Duration = ShutdownConfig.from(sys.env)
+  override def gracefulShutdownTimeout: Duration = ShutdownConfig.gracefulShutdownTimeout(sys.env)
 
   final def run: ZIO[Any, Any, Any] =
     ConfigProvider
       .fromEnv()
       .load(config)
       .foldZIO(
-        error => ZIO.foreachDiscard(SettingReader.problems(error))(report) *> exitWithFailure,
+        error =>
+          ZIO.foreachDiscard(SettingReader.describeErrors(error))(
+            logSettingError
+          ) *> exitWithFailure,
         appConfig =>
           (beforeStart(appConfig).mapError(StartupFailure("Before the start", _)) *>
             ResourceServer.run(serverConfig(appConfig), api(appConfig, _)))
@@ -116,7 +120,7 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
             )
       )
 
-  private def report(name: String, problem: String): UIO[Unit] =
+  private def logSettingError(name: String, problem: String): UIO[Unit] =
     ZIO.logError("Setting refused") @@ LogContext.details("setting" -> name, "problem" -> problem)
 
   private def exitWithFailure: UIO[Unit] = exit(ExitCode.failure)
@@ -198,7 +202,7 @@ private object ResourceServerApp {
 
     private val _ = worker
 
-    def report: UIO[Unit] =
+    def publishMetrics: UIO[Unit] =
       ZIO.suspendSucceed {
         Metric.gauge("log_queue_depth").set(queue.size.toDouble) *>
           Metric.counter("log_queue_saturation_total").incrementBy(saturationCount.getAndSet(0L)) *>
@@ -207,11 +211,14 @@ private object ResourceServerApp {
       }
 
     def enqueue(entry: LogEntry): Unit = synchronized {
-      val priority = entry.level == LogLevel.Warning.label || entry.level == LogLevel.Error.label ||
-        entry.level == LogLevel.Fatal.label
+      val isHighPriority =
+        entry.level == LogLevel.Warning.label || entry.level == LogLevel.Error.label ||
+          entry.level == LogLevel.Fatal.label
       if (!running.get) {
         val _ = dropped.incrementAndGet()
-      } else if ((!priority && queue.remainingCapacity <= priorityReserve) || !queue.offer(entry)) {
+      } else if (
+        (!isHighPriority && queue.remainingCapacity <= priorityReserve) || !queue.offer(entry)
+      ) {
         hasIncompleteDelivery.set(true)
         val _ = saturationCount.incrementAndGet()
         val _ = dropped.incrementAndGet()

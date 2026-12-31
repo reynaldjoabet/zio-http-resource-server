@@ -23,6 +23,14 @@ object ApiErrorMetricsSpec extends ZIOSpecDefault {
           "InvalidToken",
           "BoundToOtherKey"
         ),
+        labels(AuthError.InvalidDpopProof(DpopProofError.WrongMethod)) == (
+          "InvalidDpopProof",
+          "OtherMethod"
+        ),
+        labels(AuthError.InvalidDpopProof(DpopProofError.WrongUri)) == (
+          "InvalidDpopProof",
+          "OtherUri"
+        ),
         labels(AuthError.DependencyUnavailable(AuthDependency.SigningKeys)) == (
           "Unavailable",
           "signing keys"

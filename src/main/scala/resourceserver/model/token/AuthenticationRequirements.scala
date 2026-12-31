@@ -1,6 +1,6 @@
 package resourceserver.model.token
 
-import resourceserver.model.PositiveDuration
+import resourceserver.model.NonNegativeDuration
 
 /**
   * How the user must have logged in for a request that could do much harm (RFC 9470). A token of a
@@ -12,5 +12,5 @@ import resourceserver.model.PositiveDuration
   *   the accepted ways to log in, the preferred one first. Empty when every way will do. What the
   *   names mean is up to the authorization server
   */
-final case class AuthenticationRequirements(maxAge: PositiveDuration, acrValues: List[Acr] = Nil)
+final case class AuthenticationRequirements(maxAge: NonNegativeDuration, acrValues: List[Acr] = Nil)
     derives CanEqual

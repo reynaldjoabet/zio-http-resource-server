@@ -8,7 +8,7 @@ import zio.http.{Body, Client, ClientSSLConfig, Header, Headers}
 import zio.test.*
 
 import resourceserver.infra.HttpClient.Failure
-import resourceserver.model.{ByteLimit, HttpsUrl, PositiveDuration}
+import resourceserver.model.{ByteLimit, HttpsUrl, NonNegativeDuration}
 import resourceserver.testkit.TestHttpsServer
 import resourceserver.testkit.TestHttpsServer.{Answer, Received}
 
@@ -21,7 +21,7 @@ object HttpClientSpec extends ZIOSpecDefault {
       .map(clientEnvironment =>
         HttpClient(
           clientEnvironment.get[Client],
-          PositiveDuration(2, SECONDS),
+          NonNegativeDuration(2, SECONDS),
           ByteLimit(1000)
         )
       )
@@ -35,9 +35,9 @@ object HttpClientSpec extends ZIOSpecDefault {
       httpClient      <- client(testHttpsServer.trust)
     } yield (httpClient, HttpsUrl.assume(testHttpsServer.url("/a")))
 
-  private def isNoAnswer(requestResult: Either[Failure, Any]): Boolean = requestResult match {
-    case Left(Failure.NoAnswer(_)) => true
-    case _                         => false
+  private def isTransportError(requestResult: Either[Failure, Any]): Boolean = requestResult match {
+    case Left(Failure.TransportError(_)) => true
+    case _                               => false
   }
 
   def spec = suite("HttpClient")(
@@ -108,7 +108,7 @@ object HttpClientSpec extends ZIOSpecDefault {
         testHttpsServer <- TestHttpsServer.start()(_ => Some(Answer(200, "{}")))
         httpClient      <- client(ClientSSLConfig.FromSystemTrustStore)
         requestResult   <- httpClient.get(HttpsUrl.assume(testHttpsServer.url("/"))).either
-      } yield assertTrue(isNoAnswer(requestResult))
+      } yield assertTrue(isTransportError(requestResult))
     },
     test("refuses a trusted certificate for another host") {
       for {
@@ -116,7 +116,7 @@ object HttpClientSpec extends ZIOSpecDefault {
           TestHttpsServer.start(name = "other.example")(_ => Some(Answer(200, "{}")))
         httpClient    <- client(testHttpsServer.trust)
         requestResult <- httpClient.get(HttpsUrl.assume(testHttpsServer.url("/"))).either
-      } yield assertTrue(isNoAnswer(requestResult))
+      } yield assertTrue(isTransportError(requestResult))
     },
     test("reads an answer of the longest size, and refuses one byte more") {
       for {
@@ -151,12 +151,12 @@ object HttpClientSpec extends ZIOSpecDefault {
         put         <- httpClient.put(url, Body.fromString("a")).either
         delete      <- httpClient.delete(url).either
       } yield assertTrue(
-        isNoAnswer(get),
+        isTransportError(get),
         getAttempts == 3,
-        isNoAnswer(post),
+        isTransportError(post),
         postAttempts == 1,
-        isNoAnswer(put),
-        isNoAnswer(delete),
+        isTransportError(put),
+        isTransportError(delete),
         // Twice the same is once
         attemptCount.get == 6
       )
@@ -185,7 +185,7 @@ object HttpClientSpec extends ZIOSpecDefault {
         tls13Client <- client(tls13Server.trust)
         tls13Result <- tls13Client.get(HttpsUrl.assume(tls13Server.url("/")))
       } yield assertTrue(
-        isNoAnswer(tls11Result),
+        isTransportError(tls11Result),
         tls12Result.status == 200,
         tls13Result.status == 200
       )

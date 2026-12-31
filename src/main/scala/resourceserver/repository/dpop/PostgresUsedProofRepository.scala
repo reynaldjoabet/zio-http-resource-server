@@ -167,7 +167,7 @@ object PostgresUsedProofRepository {
           val insertedKeys = scala.collection.mutable.HashSet.from(
             insertedHashes.iterator.map(HashKey(_))
           )
-          pendingProofs.map(usedProof => insertedKeys.remove(usedProof.key))
+          pendingProofs.map(pendingProof => insertedKeys.remove(pendingProof.key))
         }
         .tapErrorCause(cause => ZIO.logErrorCause("Used proofs cannot be read", cause))
 

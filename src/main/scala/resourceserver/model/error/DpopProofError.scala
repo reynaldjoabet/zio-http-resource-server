@@ -21,8 +21,8 @@ enum DpopProofError derives CanEqual {
     * A claim is missing or malformed. The message names it, and does not repeat its value.
     */
   case InvalidClaims(message: String)
-  case OtherMethod
-  case OtherUri
+  case WrongMethod
+  case WrongUri
   case Expired
   case NotYetValid
 

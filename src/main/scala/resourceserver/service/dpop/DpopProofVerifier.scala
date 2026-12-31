@@ -209,10 +209,10 @@ object DpopProofVerifier {
                DpopProofError.InvalidOrMissingAccessTokenHash
              )
         _ <-
-          checkCondition(dpopProofClaims.htm == receivedRequest.method, DpopProofError.OtherMethod)
+          checkCondition(dpopProofClaims.htm == receivedRequest.method, DpopProofError.WrongMethod)
         _ <- checkCondition(
                isSameUri(dpopProofClaims.htu, receivedRequest.uri),
-               DpopProofError.OtherUri
+               DpopProofError.WrongUri
              )
         _ <- checkCondition(!now.isAfter(proofExpiresAt(dpopProofClaims)), DpopProofError.Expired)
         _ <- checkCondition(

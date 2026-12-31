@@ -6,7 +6,7 @@ import zio.*
 import zio.test.*
 
 import resourceserver.config.dpop.ProofStoreConfig
-import resourceserver.model.{Environment, PositiveDuration}
+import resourceserver.model.{Environment, NonNegativeDuration}
 import resourceserver.model.database.DatabaseTls
 import resourceserver.model.jose.AudienceMember
 import resourceserver.testkit.TestCredentials.{serverKey, serverRSAKey}
@@ -40,17 +40,17 @@ object ServerConfigSpec extends ZIOSpecDefault {
       ServerConfig.load(ConfigProvider.fromEnv())
 
   private def problems(settings: Map[String, String]) =
-    ServerConfig.load(ConfigProvider.fromMap(settings)).flip.map(SettingReader.problems)
+    ServerConfig.load(ConfigProvider.fromMap(settings)).flip.map(SettingReader.describeErrors)
 
   def spec = suite("ServerConfig")(
     test("database timeouts must survive conversion to whole milliseconds") {
       ConfigProvider.fromMap(valid).load(database.DatabaseConfig.config).map { db =>
-        def accepts(timeout: PositiveDuration): Boolean =
+        def accepts(timeout: NonNegativeDuration): Boolean =
           scala.util.Try(db.copy(callTimeout = timeout)).isSuccess
         assertTrue(
-          !accepts(PositiveDuration(0, java.util.concurrent.TimeUnit.MILLISECONDS)),
-          !accepts(PositiveDuration(999, java.util.concurrent.TimeUnit.MICROSECONDS)),
-          accepts(PositiveDuration(1, java.util.concurrent.TimeUnit.MILLISECONDS))
+          !accepts(NonNegativeDuration(0, java.util.concurrent.TimeUnit.MILLISECONDS)),
+          !accepts(NonNegativeDuration(999, java.util.concurrent.TimeUnit.MICROSECONDS)),
+          accepts(NonNegativeDuration(1, java.util.concurrent.TimeUnit.MILLISECONDS))
         )
       }
     },
@@ -209,18 +209,22 @@ object ServerConfigSpec extends ZIOSpecDefault {
     },
     test("the whole shutdown is limited to less than what Kubernetes waits") {
       assertTrue(
-        ShutdownConfig.from(Map.empty).toSeconds == 28L,
-        ShutdownConfig.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "0")).toSeconds == 23L,
-        ShutdownConfig.from(Map("SHUTDOWN_DRAIN_SECONDS" -> "x")).toSeconds == 28L
+        ShutdownConfig.gracefulShutdownTimeout(Map.empty).toSeconds == 28L,
+        ShutdownConfig
+          .gracefulShutdownTimeout(Map("SHUTDOWN_DRAIN_SECONDS" -> "0"))
+          .toSeconds == 23L,
+        ShutdownConfig
+          .gracefulShutdownTimeout(Map("SHUTDOWN_DRAIN_SECONDS" -> "x"))
+          .toSeconds == 28L
       )
     },
     test("reads LOG_LEVEL for bootstrap before configuration is loaded") {
       assertTrue(
-        LogLevelConfig.from(Map.empty) == LogLevel.Info,
-        LogLevelConfig.from(Map("LOG_LEVEL" -> "DEBUG")) == LogLevel.Debug,
-        LogLevelConfig.from(Map("LOG_LEVEL" -> "warn")) == LogLevel.Warning,
-        LogLevelConfig.from(Map("LOG_LEVEL" -> "error")) == LogLevel.Error,
-        LogLevelConfig.from(Map("LOG_LEVEL" -> "unknown")) == LogLevel.Info
+        LogLevelConfig.bootstrapLevel(Map.empty) == LogLevel.Info,
+        LogLevelConfig.bootstrapLevel(Map("LOG_LEVEL" -> "DEBUG")) == LogLevel.Debug,
+        LogLevelConfig.bootstrapLevel(Map("LOG_LEVEL" -> "warn")) == LogLevel.Warning,
+        LogLevelConfig.bootstrapLevel(Map("LOG_LEVEL" -> "error")) == LogLevel.Error,
+        LogLevelConfig.bootstrapLevel(Map("LOG_LEVEL" -> "unknown")) == LogLevel.Info
       )
     }
   )

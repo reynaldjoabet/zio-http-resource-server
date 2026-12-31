@@ -5,7 +5,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 import zio.Config
 
 import resourceserver.config.SettingReader
-import resourceserver.model.{Issuer, PositiveDuration}
+import resourceserver.model.{Issuer, NonNegativeDuration}
 import resourceserver.model.jose.AudienceMember
 
 /**
@@ -20,7 +20,7 @@ import resourceserver.model.jose.AudienceMember
 final case class AccessTokenConfig(
     issuer: Issuer,
     audience: AudienceMember,
-    clockSkew: PositiveDuration = PositiveDuration(10, SECONDS)
+    clockSkew: NonNegativeDuration = NonNegativeDuration(10, SECONDS)
 )
 
 object AccessTokenConfig {

@@ -82,7 +82,7 @@ object IntrospectionService {
         responseCache.get(hash).filter(c => now - c.startedAtNanos < ttl.toNanos).map(_.response)
       )
 
-    private def limited[A](
+    private def withWaitLimit[A](
         work: IO[IntrospectionClient.Failure, A]
     ): IO[AuthError, A] =
       waitLimiter.limit(AuthError.DependencyUnavailable(AuthDependency.Introspection))(
@@ -97,11 +97,12 @@ object IntrospectionService {
         .suspendSucceed {
           val accessTokenHash = accessToken.digest
           if (bypassCache) {
-            limited(fetchOrJoin(accessToken, accessTokenHash, bypassCache = true))
+            withWaitLimit(fetchOrJoin(accessToken, accessTokenHash, bypassCache = true))
           } else {
             cached(accessTokenHash).flatMap {
               case Some(response) => CacheMetrics.Introspection.recordHit.as(response)
-              case None           => limited(fetchOrJoin(accessToken, accessTokenHash, bypassCache = false))
+              case None           =>
+                withWaitLimit(fetchOrJoin(accessToken, accessTokenHash, bypassCache = false))
             }
           }
         }
@@ -204,7 +205,7 @@ object IntrospectionService {
                          }
                        )
                      }
-                     .when(response.rawClaims.cacheable && now - startedAtNanos < ttl.toNanos)
+                     .when(response.rawClaims.isCacheable && now - startedAtNanos < ttl.toNanos)
             } yield response
         }
         for {
@@ -260,17 +261,17 @@ object IntrospectionService {
       logLimiter      <- LogRateLimiter.make(FailuresLoggedPerSecond)
       ttl              = Duration.fromScala(introspectionConfig.cacheTtl)
       ticker          <- BoundedCache.zioTicker
-      answers         <- ZIO.succeed(
-                   BoundedCache.weighted[AccessTokenHash, CachedResponse](
-                     introspectionConfig.cacheMaxUnits.toLong,
-                     ttl,
-                     ticker
-                   )((_, cached) => cached.response.rawClaims.size)
-                 )
-      _ <- answers.observe("introspection")
+      responseCache   <- ZIO.succeed(
+                         BoundedCache.weighted[AccessTokenHash, CachedResponse](
+                           introspectionConfig.cacheMaxUnits.toLong,
+                           ttl,
+                           ticker
+                         )((_, cached) => cached.response.rawClaims.size)
+                       )
+      _ <- responseCache.observe("introspection")
     } yield LiveIntrospectionService(
       introspect,
-      answers,
+      responseCache,
       ttl,
       retryAfterUntil,
       waitLimiter,

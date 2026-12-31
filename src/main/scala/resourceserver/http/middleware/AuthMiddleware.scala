@@ -28,14 +28,14 @@ import resourceserver.service.RequestVerifier
   *   the address in the proofs. The `Host` header is not used, because the sender chooses it
   * @param metadataUrl
   *   where clients can read which authorization server gives out the tokens
-  * @param refusalLog
+  * @param authFailureLog
   *   gets the requests that are refused
   */
 final class AuthMiddleware(
     requestVerifier: RequestVerifier,
     publicUrl: PublicUrl,
     metadataUrl: HttpsUrl,
-    refusalLog: AuthFailureLog,
+    authFailureLog: AuthFailureLog,
     logResponsesAtInfo: Boolean = true,
     perClientLimiter: Option[KeyedConcurrencyLimiter[ClientId]] = None
 ) {
@@ -57,14 +57,14 @@ final class AuthMiddleware(
     * before. Otherwise the client is told to ask for that (RFC 9470).
     *
     * {{{
-    * authMiddleware.protect(scope, AuthenticationRequirements(PositiveDuration(5, MINUTES)))(Routes(...))
+    * authMiddleware.protect(scope, AuthenticationRequirements(NonNegativeDuration(5, MINUTES)))(Routes(...))
     * }}}
     *
     * The authorization server has to put `auth_time` in its tokens, or every request is refused.
     */
-  def protect(scope: OAuthScope, login: AuthenticationRequirements)(
+  def protect(scope: OAuthScope, authentication: AuthenticationRequirements)(
       routes: Routes[AccessTokenClaims, Response]
-  ): ApiRoutes = protectWith(AccessRequirement(scope, Some(login)))(routes)
+  ): ApiRoutes = protectWith(AccessRequirement(scope, Some(authentication)))(routes)
 
   /**
     * For routes that read and change data: `GET` and `HEAD` need one scope and every other method
@@ -105,13 +105,15 @@ final class AuthMiddleware(
     protectWith(AccessRequirement(scope, requireFreshIntrospection = true))(routes)
 
   /**
-    * Like [[protect(scope, login)]], additionally bypassing the introspection cache so token
-    * revocation takes effect immediately on sensitive routes.
+    * Like [[protect(scope, authentication)]], additionally bypassing the introspection cache so
+    * token revocation takes effect immediately on sensitive routes.
     */
-  def protectWithFreshCheck(scope: OAuthScope, login: AuthenticationRequirements)(
+  def protectWithFreshCheck(scope: OAuthScope, authentication: AuthenticationRequirements)(
       routes: Routes[AccessTokenClaims, Response]
   ): ApiRoutes =
-    protectWith(AccessRequirement(scope, Some(login), requireFreshIntrospection = true))(routes)
+    protectWith(AccessRequirement(scope, Some(authentication), requireFreshIntrospection = true))(
+      routes
+    )
 
   private def protectWith(requirement: AccessRequirement)(
       routes: Routes[AccessTokenClaims, Response]
@@ -145,11 +147,12 @@ final class AuthMiddleware(
           val run = perClientLimiter match {
             case None          => handler(request)
             case Some(limiter) =>
-              val busy: ApiError = ApiError.Overloaded(ApiError.OverloadReason.ClientConcurrency)
+              val overloaded: ApiError =
+                ApiError.Overloaded(ApiError.OverloadReason.ClientConcurrency)
               limiter
                 .limit[AccessTokenClaims & Scope, Either[ApiError, Response], Response](
                   accessTokenClaims.clientId,
-                  Left(busy)
+                  Left(overloaded)
                 )(handler(request).mapError(Right(_)))
                 .catchAll {
                   case Left(error)     => ApiErrorMetrics.count(error) *> ZIO.fail(error.response)
@@ -240,8 +243,8 @@ final class AuthMiddleware(
       case AuthError.UseDpopNonce(freshNonce) => Some(freshNonce)
       case _                                  => None
     }
-    val response = ApiError.AuthFailed(authError).response
-    val answer   = ApiError
+    val response           = ApiError.AuthFailed(authError).response
+    val challengedResponse = ApiError
       .challenge(authError)
       .fold(response)(challenge =>
         response.addHeader(
@@ -249,10 +252,10 @@ final class AuthMiddleware(
           challenge.copy(resourceMetadata = Some(metadataUrl)).render
         )
       )
-    refusalLog.write(request.method.name, route, refusedRequest) *> ApiErrorMetrics.count(
+    authFailureLog.write(request.method.name, route, refusedRequest) *> ApiErrorMetrics.count(
       ApiError.AuthFailed(authError)
     ) *>
-      ZIO.fail(withNonce(answer, nonce))
+      ZIO.fail(withNonce(challengedResponse, nonce))
   }
 
   private def withNonce(response: Response, nonce: Option[DpopNonce]): Response =

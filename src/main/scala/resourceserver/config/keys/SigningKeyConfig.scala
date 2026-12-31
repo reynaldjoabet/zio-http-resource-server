@@ -5,7 +5,7 @@ import java.util.concurrent.TimeUnit.{HOURS, MINUTES, SECONDS}
 import zio.Config
 
 import resourceserver.config.SettingReader
-import resourceserver.model.{HttpsUrl, PositiveDuration}
+import resourceserver.model.{HttpsUrl, NonNegativeDuration}
 
 /**
   * @param uri
@@ -21,9 +21,9 @@ import resourceserver.model.{HttpsUrl, PositiveDuration}
   */
 final case class SigningKeyConfig(
     uri: HttpsUrl,
-    refreshInterval: PositiveDuration = PositiveDuration(5, MINUTES),
-    maxAge: PositiveDuration = PositiveDuration(1, HOURS),
-    reloadCooldown: PositiveDuration = PositiveDuration(30, SECONDS),
+    refreshInterval: NonNegativeDuration = NonNegativeDuration(5, MINUTES),
+    maxAge: NonNegativeDuration = NonNegativeDuration(1, HOURS),
+    reloadCooldown: NonNegativeDuration = NonNegativeDuration(30, SECONDS),
     maxConcurrentWaiters: Int = 100
 )
 

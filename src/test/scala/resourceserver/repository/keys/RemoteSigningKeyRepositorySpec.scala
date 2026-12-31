@@ -6,7 +6,8 @@ import zio.test.*
 import resourceserver.client.keys.SigningKeyClient
 import resourceserver.client.keys.SigningKeyClient.Failure
 import resourceserver.config.keys.SigningKeyConfig
-import resourceserver.model.{HttpsUrl, PositiveDuration}
+import resourceserver.infra.HttpClient
+import resourceserver.model.{HttpsUrl, NonNegativeDuration}
 import resourceserver.model.error.AuthDependency
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.{JWK, JWKSet}
@@ -14,7 +15,7 @@ import com.nimbusds.jose.jwk.{JWK, JWKSet}
 object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
 
   private val config = SigningKeyConfig(HttpsUrl("https://as.example/jwks"))
-  private val down   = Failure.Refused(503)
+  private val down   = Failure.UnexpectedStatus(503)
 
   /**
     * An authorization server whose answer a test can change, and how often it was asked.
@@ -69,6 +70,20 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         count <- calls.get
       } yield assertTrue(startupResult.is(_.left) == Failure.Malformed, count == 1)
     },
+    test("does not ask again at the start for a document that is too large") {
+      val tooLarge = Failure.RequestFailed(HttpClient.Failure.TooLarge)
+      for {
+        calls <- Ref.make(0)
+        fiber <-
+          RemoteSigningKeyRepository
+            .scoped(calls.update(_ + 1) *> ZIO.fail(tooLarge), config)
+            .either
+            .fork
+        _             <- TestClock.adjust(3.minutes)
+        startupResult <- fiber.join
+        count         <- calls.get
+      } yield assertTrue(startupResult.is(_.left) == tooLarge, count == 1)
+    },
     test("waits at most two minutes for a server that is not up yet") {
       for {
         calls <- Ref.make(0)
@@ -104,7 +119,7 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     },
     test("a scheduled load clears a failed lookup without restarting the reload pause") {
       val frequent =
-        config.copy(refreshInterval = PositiveDuration(5, java.util.concurrent.TimeUnit.SECONDS))
+        config.copy(refreshInterval = NonNegativeDuration(5, java.util.concurrent.TimeUnit.SECONDS))
       for {
         calls <- Ref.make(0)
         load   = calls.updateAndGet(_ + 1).flatMap {

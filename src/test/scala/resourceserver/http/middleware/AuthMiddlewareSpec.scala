@@ -53,12 +53,12 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
       begun: Option[Promise[Nothing, Unit]] = None,
       logResponsesAtInfo: Boolean = true
   ): UIO[ApiRoutes] =
-    AuthFailureLog.make.map(refusalLog =>
+    AuthFailureLog.make.map(authFailureLog =>
       AuthMiddleware(
         requestVerifier,
         PublicUrl("https://api.example"),
         HttpsUrl("https://api.example/.well-known/oauth-protected-resource"),
-        refusalLog,
+        authFailureLog,
         logResponsesAtInfo
       ).protect(OAuthScope(ScopeToken("accounts:read")))(
         Routes(
@@ -165,10 +165,11 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     },
     test("a flood without tokens is not all logged, and does not hide other problems") {
       for {
-        refusalLog <- AuthFailureLog.make
-        logOffset  <- logSize
-        write       = (authError: AuthError, accessTokenClaims: Option[AccessTokenClaims]) =>
-                  refusalLog.write("GET", "/accounts", RefusedRequest(authError, accessTokenClaims))
+        authFailureLog <- AuthFailureLog.make
+        logOffset      <- logSize
+        write           =
+          (authError: AuthError, accessTokenClaims: Option[AccessTokenClaims]) =>
+            authFailureLog.write("GET", "/accounts", RefusedRequest(authError, accessTokenClaims))
         _                   <- write(AuthError.MissingOrUnsupportedCredentials, None).repeatN(999)
         missingTokenEntries <- lines(logOffset)
         _                   <- write(AuthError.InvalidToken(AccessTokenError.Inactive), Some(claims))
@@ -181,8 +182,8 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     },
     test("per-client concurrency limiter rejects excess requests from one client without blocking another") {
       for {
-        refusalLog <- AuthFailureLog.make
-        limiter    <-
+        authFailureLog <- AuthFailureLog.make
+        limiter        <-
           resourceserver.infra.KeyedConcurrencyLimiter.make[resourceserver.model.ClientId](1)
         started <- Promise.make[Nothing, Unit]
         finish  <- Promise.make[Nothing, Unit]
@@ -206,7 +207,7 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
                    verifier,
                    PublicUrl("https://api.example"),
                    HttpsUrl("https://api.example/.well-known/oauth-protected-resource"),
-                   refusalLog,
+                   authFailureLog,
                    perClientLimiter = Some(limiter)
                  ).protect(OAuthScope(ScopeToken("accounts:read")))(
                    Routes(

@@ -11,7 +11,7 @@ import resourceserver.model.jose.*
   * [[resourceserver.model.jose.JwtType.AccessToken]].
   *
   * Additional custom claims can be decoded lazily from a verified token using
-  * [[decodeCustomClaims]], and additional claims returned by token introspection using
+  * [[decodeTokenClaims]], and additional claims returned by token introspection using
   * [[decodeIntrospectionClaims]].
   *
   * @param aud
@@ -61,7 +61,7 @@ final case class AccessTokenClaims(
     * Decodes custom claims from the verified access token payload through
     * [[resourceserver.model.JsonReader]].
     */
-  def decodeCustomClaims[A: JsonDecoder]: Either[String, A] = rawTokenClaims.decode[A]
+  def decodeTokenClaims[A: JsonDecoder]: Either[String, A] = rawTokenClaims.decode[A]
 
   /**
     * Decodes custom claims from the authorization server's introspection response through

@@ -3,7 +3,7 @@ package resourceserver.model.dpop
 import java.util.concurrent.TimeUnit.MINUTES
 
 import munit.FunSuite
-import resourceserver.model.{HttpsUrl, PositiveDuration, Scope, ScopeToken}
+import resourceserver.model.{HttpsUrl, NonNegativeDuration, Scope, ScopeToken}
 import resourceserver.model.error.ErrorCode
 import resourceserver.model.token.{Acr, AuthenticationRequirements}
 
@@ -21,7 +21,10 @@ class DpopChallengeSuite extends FunSuite {
       Some(ErrorCode.InsufficientScope),
       Some(HttpsUrl("https://api.example/.well-known/oauth-protected-resource")),
       Some(
-        AuthenticationRequirements(PositiveDuration(1, MINUTES), List(Acr("passkey"), Acr("a:otp")))
+        AuthenticationRequirements(
+          NonNegativeDuration(1, MINUTES),
+          List(Acr("passkey"), Acr("a:otp"))
+        )
       )
     )
     assertEquals(

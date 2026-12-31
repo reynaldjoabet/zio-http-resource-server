@@ -35,7 +35,7 @@ final class IntrospectionClient(
       clientAuthentication <- authenticate
       parameters            = IntrospectionRequest(accessToken, TokenTypeHint.AccessToken).parameters ++
                      clientAuthentication.parameters
-      httpResponse          <- httpClient.postForm(uri, parameters.render).mapError(Failure.Unreachable(_))
+      httpResponse          <- httpClient.postForm(uri, parameters.render).mapError(Failure.RequestFailed(_))
       introspectionResponse <- httpResponse.status match {
                                  case 200 =>
                                    val bodyBytes = httpResponse.body.toArray
@@ -48,7 +48,7 @@ final class IntrospectionClient(
                                      .mapError(Failure.Malformed(_))
                                  case 429 =>
                                    ZIO.fail(Failure.TooManyRequests(httpResponse.retryAfter))
-                                 case status => ZIO.fail(Failure.Refused(status))
+                                 case status => ZIO.fail(Failure.UnexpectedStatus(status))
                                }
     } yield introspectionResponse)
 
@@ -58,13 +58,13 @@ object IntrospectionClient {
 
   enum Failure derives CanEqual {
 
-    case Unreachable(cause: HttpClient.Failure)
+    case RequestFailed(cause: HttpClient.Failure)
     case TooManyRequests(retryAfter: Option[Duration] = None)
 
     /**
       * For example 401, when the server does not accept our key.
       */
-    case Refused(status: Int)
+    case UnexpectedStatus(status: Int)
 
     /**
       * @param message

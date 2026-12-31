@@ -5,7 +5,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 import zio.Config
 
 import resourceserver.config.SettingReader
-import resourceserver.model.{ClientId, HttpsUrl, PositiveDuration}
+import resourceserver.model.{ClientId, HttpsUrl, NonNegativeDuration}
 import resourceserver.model.introspection.ClientSigningKey
 import resourceserver.model.jose.{AudienceMember, Subject}
 
@@ -27,7 +27,7 @@ final case class IntrospectionConfig(
     uri: HttpsUrl,
     clientId: ClientId,
     key: ClientSigningKey,
-    cacheTtl: PositiveDuration = PositiveDuration(10, SECONDS),
+    cacheTtl: NonNegativeDuration = NonNegativeDuration(10, SECONDS),
     cacheMaxUnits: Int = 10_000,
     assertionAudience: Option[AudienceMember] = None,
     maxConcurrentWaiters: Int = 100
@@ -41,7 +41,7 @@ object IntrospectionConfig {
       SettingReader.secret("CLIENT_PRIVATE_KEY")(ClientSigningKey.either) ++
       SettingReader
         .seconds("INTROSPECTION_CACHE_SECONDS", max = 60)
-        .withDefault(PositiveDuration(10, SECONDS)) ++
+        .withDefault(NonNegativeDuration(10, SECONDS)) ++
       SettingReader
         .text("CLIENT_ASSERTION_AUDIENCE")(AudienceMember.either)
         .optional)

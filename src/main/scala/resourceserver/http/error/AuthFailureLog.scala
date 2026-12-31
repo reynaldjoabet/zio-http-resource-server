@@ -18,23 +18,23 @@ import resourceserver.model.RefusedRequest
 final class AuthFailureLog private (
     withoutToken: LogRateLimiter,
     withToken: LogRateLimiter,
-    undecided: LogRateLimiter
+    dependencyUnavailable: LogRateLimiter
 ) {
 
   def write(method: String, route: String, refusedRequest: RefusedRequest): UIO[Unit] = {
     val line = refusedRequest.error match {
       // Part of the normal start of a client
       case AuthError.UseDpopNonce(_)                 => ZIO.logDebug("Nonce sent")
-      case AuthError.InvalidToken(error)             => refusal(refusedRequest, error.toString)
-      case AuthError.InvalidDpopProof(error)         => refusal(refusedRequest, error.toString)
+      case AuthError.InvalidToken(error)             => logRefusal(refusedRequest, error.toString)
+      case AuthError.InvalidDpopProof(error)         => logRefusal(refusedRequest, error.toString)
       case AuthError.MissingOrUnsupportedCredentials =>
-        refusal(refusedRequest, "MissingOrUnsupportedCredentials")
-      case AuthError.InvalidRequest                    => refusal(refusedRequest, "InvalidRequest")
-      case AuthError.InsufficientScope(_)              => refusal(refusedRequest, "InsufficientScope")
+        logRefusal(refusedRequest, "MissingOrUnsupportedCredentials")
+      case AuthError.InvalidRequest                    => logRefusal(refusedRequest, "InvalidRequest")
+      case AuthError.InsufficientScope(_)              => logRefusal(refusedRequest, "InsufficientScope")
       case AuthError.InsufficientUserAuthentication(_) =>
-        refusal(refusedRequest, "InsufficientUserAuthentication")
+        logRefusal(refusedRequest, "InsufficientUserAuthentication")
       case AuthError.DependencyUnavailable(dependency) =>
-        undecided.limit(
+        dependencyUnavailable.limit(
           ZIO.logError("Request not decided") @@ LogContext.details(
             "dependency" -> dependency.label
           )
@@ -47,7 +47,7 @@ final class AuthFailureLog private (
     )
   }
 
-  private def refusal(refusedRequest: RefusedRequest, problem: String): UIO[Unit] =
+  private def logRefusal(refusedRequest: RefusedRequest, problem: String): UIO[Unit] =
     (if (refusedRequest.claims.isDefined) withToken else withoutToken)
       .limit(ZIO.logInfo("Request refused") @@ LogContext.details("problem" -> problem))
 

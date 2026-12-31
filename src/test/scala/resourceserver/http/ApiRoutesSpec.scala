@@ -11,7 +11,7 @@ import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.model.{
   AccessRequirement,
   HttpsUrl,
-  PositiveDuration,
+  NonNegativeDuration,
   PublicUrl,
   RefusedRequest,
   Scope as OAuthScope,
@@ -154,7 +154,7 @@ object ApiRoutesSpec extends ZIOSpecDefault {
       }
       val readScope  = ScopeToken("accounts:read")
       val writeScope = ScopeToken("accounts:write")
-      val stepUp     = AuthenticationRequirements(PositiveDuration(5, MINUTES))
+      val stepUp     = AuthenticationRequirements(NonNegativeDuration(5, MINUTES))
       for {
         auth <- authMiddleware(requireLogin)
         api   = ApiDefinition(a =>

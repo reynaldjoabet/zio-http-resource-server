@@ -26,33 +26,35 @@ object ServerLimitsMiddleware {
     */
   def withLimits(
       routes: ApiRoutes,
-      requestLimitMiddleware: ConcurrencyLimitMiddleware,
+      concurrencyLimitMiddleware: ConcurrencyLimitMiddleware,
       concurrencyExemptRoutes: ApiRoutes = ApiRoutes.empty,
       timeout: Duration = RequestTimeout
   ): ApiRoutes = {
     val allRoutes = routes.transform(
-      _ @@ requestLimitMiddleware.limitConcurrency
+      _ @@ concurrencyLimitMiddleware.limitConcurrency
     ) ++ concurrencyExemptRoutes ++ ApiRoutes.public(
       Routes(
-        Method.ANY / trailing -> handler((_: Request) => refuse(ApiError.RouteNotFound))
+        Method.ANY / trailing -> handler((_: Request) => respondWithError(ApiError.RouteNotFound))
       )
     )
     allRoutes.transform(
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            if (headersTooLarge(request)) refuse(ApiError.HeadersTooLarge)
+            if (headersTooLarge(request)) respondWithError(ApiError.HeadersTooLarge)
             else
               handler(request)
                 // Return on timeout while the handler holds its permit through cleanup.
                 .disconnect
                 .timeout(timeout)
-                .someOrElseZIO(refuse(ApiError.TimedOut))
+                .someOrElseZIO(respondWithError(ApiError.TimedOut))
                 .catchAllCause(cause =>
                   cause.failureOrCause match {
                     case Left(response) => ZIO.succeed(response)
                     case Right(defect)  =>
-                      ZIO.logErrorCause("Request failed", defect) *> refuse(ApiError.Internal)
+                      ZIO.logErrorCause("Request failed", defect) *> respondWithError(
+                        ApiError.Internal
+                      )
                   }
                 )
           )
@@ -61,7 +63,7 @@ object ServerLimitsMiddleware {
     )
   }
 
-  private def refuse(apiError: ApiError): UIO[Response] =
+  private def respondWithError(apiError: ApiError): UIO[Response] =
     ApiErrorMetrics.count(apiError).as(apiError.response)
 
   private def headersTooLarge(request: Request): Boolean = {

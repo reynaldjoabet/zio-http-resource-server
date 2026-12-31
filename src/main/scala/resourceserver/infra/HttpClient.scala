@@ -19,7 +19,7 @@ import zio.http.{
 }
 import zio.http.netty.NettyConfig
 
-import resourceserver.model.{ByteLimit, HttpsUrl, PositiveDuration}
+import resourceserver.model.{ByteLimit, HttpsUrl, NonNegativeDuration}
 import io.netty.handler.codec.PrematureChannelClosureException
 
 /**
@@ -33,7 +33,7 @@ import io.netty.handler.codec.PrematureChannelClosureException
   */
 final class HttpClient(
     client: Client,
-    timeout: PositiveDuration,
+    timeout: NonNegativeDuration,
     maxResponseBytes: ByteLimit
 ) {
 
@@ -46,7 +46,7 @@ final class HttpClient(
     * @param headers
     *   credentials belong here and never in `url`, because addresses end up in logs
     */
-  def get(url: HttpsUrl, headers: Headers = Headers.empty): IO[Failure, Answer] =
+  def get(url: HttpsUrl, headers: Headers = Headers.empty): IO[Failure, HttpResponse] =
     call(url, request(Method.GET, _, headers), _.retry(closedConnection))
 
   /**
@@ -55,7 +55,7 @@ final class HttpClient(
     * @param form
     *   as `application/x-www-form-urlencoded`
     */
-  def postForm(url: HttpsUrl, form: String): IO[Failure, Answer] =
+  def postForm(url: HttpsUrl, form: String): IO[Failure, HttpResponse] =
     post(
       url,
       Body.fromString(form),
@@ -68,7 +68,7 @@ final class HttpClient(
     * @param headers
     *   with the `Content-Type` of the body
     */
-  def post(url: HttpsUrl, body: Body, headers: Headers = Headers.empty): IO[Failure, Answer] =
+  def post(url: HttpsUrl, body: Body, headers: Headers = Headers.empty): IO[Failure, HttpResponse] =
     call(url, request(Method.POST, _, headers).copy(body = body), identity)
 
   /**
@@ -78,13 +78,13 @@ final class HttpClient(
     * @param headers
     *   with the `Content-Type` of the body
     */
-  def put(url: HttpsUrl, body: Body, headers: Headers = Headers.empty): IO[Failure, Answer] =
+  def put(url: HttpsUrl, body: Body, headers: Headers = Headers.empty): IO[Failure, HttpResponse] =
     call(url, request(Method.PUT, _, headers).copy(body = body), _.retry(closedConnection))
 
   /**
     * Sent again as [[put]] is.
     */
-  def delete(url: HttpsUrl, headers: Headers = Headers.empty): IO[Failure, Answer] =
+  def delete(url: HttpsUrl, headers: Headers = Headers.empty): IO[Failure, HttpResponse] =
     call(url, request(Method.DELETE, _, headers), _.retry(closedConnection))
 
   private def request(method: Method, url: URL, headers: Headers): Request =
@@ -99,16 +99,16 @@ final class HttpClient(
   private def call(
       url: HttpsUrl,
       build: URL => Request,
-      repeated: IO[Failure, Answer] => IO[Failure, Answer]
-  ): IO[Failure, Answer] =
-    ZIO.fromEither(URL.decode(url)).mapError(Failure.NoAnswer(_)).flatMap { target =>
+      repeated: IO[Failure, HttpResponse] => IO[Failure, HttpResponse]
+  ): IO[Failure, HttpResponse] =
+    ZIO.fromEither(URL.decode(url)).mapError(Failure.TransportError(_)).flatMap { target =>
       repeated(sendOnce(build(target)))
         // Closing the connection must not hold up the time limit
         .disconnect
         .timeoutFail(Failure.TimedOut)(Duration.fromScala(timeout))
     }
 
-  private def sendOnce(request: Request): IO[Failure, Answer] =
+  private def sendOnce(request: Request): IO[Failure, HttpResponse] =
     ZIO
       .scoped(
         client(request).flatMap(response =>
@@ -116,10 +116,10 @@ final class HttpClient(
             // One byte more than allowed, to tell a full answer from one that is too long
             .take(maxResponseBytes.toLong + 1L)
             .runCollect
-            .map(Answer(response.status.code, _, retryAfter(response.headers)))
+            .map(HttpResponse(response.status.code, _, retryAfter(response.headers)))
         )
       )
-      .mapError(Failure.NoAnswer(_))
+      .mapError(Failure.TransportError(_))
       .filterOrFail(_.body.size <= maxResponseBytes)(Failure.TooLarge)
 
 }
@@ -131,11 +131,11 @@ object HttpClient {
     *   how long the server asks us to wait, if it says so in seconds. The other form of
     *   `Retry-After`, a date, is left out
     */
-  final case class Answer(status: Int, body: Chunk[Byte], retryAfter: Option[Duration] = None)
+  final case class HttpResponse(status: Int, body: Chunk[Byte], retryAfter: Option[Duration] = None)
 
   enum Failure derives CanEqual {
 
-    case NoAnswer(cause: Throwable)
+    case TransportError(cause: Throwable)
     case TimedOut
     case TooLarge
 
@@ -150,8 +150,8 @@ object HttpClient {
 
   private val closedConnection: Schedule[Any, Failure, Any] =
     Schedule.recurs(2).whileInput {
-      case Failure.NoAnswer(cause) => isClosedConnection(cause)
-      case _                       => false
+      case Failure.TransportError(cause) => isClosedConnection(cause)
+      case _                             => false
     }
 
   private def isClosedConnection(cause: Throwable): Boolean = cause match {

@@ -451,7 +451,7 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
     ),
     suite("a proof for another request")(
       (List("POST", "get", "HEAD").map(method =>
-        refusesProof(s"the method $method", "OtherMethod")(
+        refusesProof(s"the method $method", "WrongMethod")(
           _.sendProof(_.updated("htm", jsonString(method)))
         )
       ) ++ List(
@@ -467,12 +467,12 @@ object ResourceServerAttackSpec extends ZIOSpecDefault {
         "https://api.example/v1%2Fme",
         "https://api.example/me"
       ).map(uri =>
-        refusesProof(s"the address $uri", "OtherUri")(
+        refusesProof(s"the address $uri", "WrongUri")(
           _.sendProof(_.updated("htu", jsonString(uri)))
         )
       ))*
     ),
-    refusesProof("a proof for another host, that headers of a proxy name", "OtherUri")(target =>
+    refusesProof("a proof for another host, that headers of a proxy name", "WrongUri")(target =>
       for {
         token  <- target.server.newToken()
         proof  <- target.proofFor(token, _.updated("htu", jsonString("https://evil.example/v1/me")))

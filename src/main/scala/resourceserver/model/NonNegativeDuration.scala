@@ -19,14 +19,14 @@ given Constraint[FiniteDuration, Positive0] {
 /**
   * A length of time that is not negative.
   */
-type PositiveDuration = PositiveDuration.T
-object PositiveDuration extends RefinedSubtype[FiniteDuration, Positive0] {
+type NonNegativeDuration = NonNegativeDuration.T
+object NonNegativeDuration extends RefinedSubtype[FiniteDuration, Positive0] {
 
-  inline def apply(inline length: Long, unit: TimeUnit): PositiveDuration =
+  inline def apply(inline length: Long, unit: TimeUnit): NonNegativeDuration =
     inline if (length >= 0L) assume(FiniteDuration(length, unit))
     else
       compiletime.error(
-        "Should not be negative; use PositiveDuration.either for a value known only at run time"
+        "Should not be negative; use NonNegativeDuration.either for a value known only at run time"
       )
 
 }

@@ -99,8 +99,8 @@ object RequestVerifier {
         requirement: AccessRequirement
     ): IO[AuthError, VerifiedRequest] =
       for {
-        key <- ZIO.fromEither(extractDpopKeyThumbprint(accessTokenClaims))
-        _   <- ZIO
+        dpopKeyThumbprint <- ZIO.fromEither(extractDpopKeyThumbprint(accessTokenClaims))
+        _                 <- ZIO
                .fromEither(
                  TokenClaimsPolicyValidator.validate(
                    accessTokenClaims.authorizationDetails,
@@ -109,7 +109,8 @@ object RequestVerifier {
                  )
                )
                .mapError(AuthError.InvalidToken(_))
-        nextNonce <- proofVerifier.verify(proofHeaders, receivedRequest, accessToken, key)
+        nextNonce <-
+          proofVerifier.verify(proofHeaders, receivedRequest, accessToken, dpopKeyThumbprint)
         // After the proof, so that only the holder of the key makes us ask the authorization server
         introspectionResponse <-
           introspectionService.introspect(
@@ -117,7 +118,11 @@ object RequestVerifier {
             bypassCache = requirement.requireFreshIntrospection
           )
         _ <- ZIO.fromEither(
-               checkIntrospectionConsistency(accessTokenClaims, key, introspectionResponse)
+               checkIntrospectionConsistency(
+                 accessTokenClaims,
+                 dpopKeyThumbprint,
+                 introspectionResponse
+               )
              )
         _ <- introspectionResponse.exp match {
                case None      => ZIO.unit
@@ -157,7 +162,7 @@ object RequestVerifier {
       */
     private def checkIntrospectionConsistency(
         claims: AccessTokenClaims,
-        extractDpopKeyThumbprint: JwkThumbprint,
+        dpopKeyThumbprint: JwkThumbprint,
         introspection: IntrospectionResponse
     ): Either[AuthError, Unit] =
       for {
@@ -168,7 +173,7 @@ object RequestVerifier {
              )
         _ <- Either.cond(
                introspection.cnf.forall(c =>
-                 c.x5tS256.isEmpty && c.jkt.contains(extractDpopKeyThumbprint: String)
+                 c.x5tS256.isEmpty && c.jkt.contains(dpopKeyThumbprint: String)
                ),
                (),
                AuthError.InvalidToken(AccessTokenError.KeyBindingMismatch)
@@ -230,7 +235,7 @@ object RequestVerifier {
         accessTokenClaims: AccessTokenClaims
     ): Either[AuthError, JwkThumbprint] =
       accessTokenClaims.cnf.map(_.senderConstraint) match {
-        case Some(SenderConstraint.Dpop(key)) => Right(key)
+        case Some(SenderConstraint.Dpop(dpopKeyThumbprint)) => Right(dpopKeyThumbprint)
         case None | Some(SenderConstraint.Certificate(_)) |
             Some(SenderConstraint.DpopAndCertificate(_, _)) | Some(SenderConstraint.Other) =>
           Left(AuthError.InvalidToken(AccessTokenError.UnsupportedSenderConstraint))

@@ -20,7 +20,7 @@ final class MicroBatcher[A, B] private (
   private val rejectPending: UIO[Unit] =
     queue.takeAll.flatMap { pending =>
       val failure = RejectedExecutionException("Batcher closed")
-      ZIO.foreachDiscard(pending)(_.answer.fail(failure))
+      ZIO.foreachDiscard(pending)(_.resultPromise.fail(failure))
     }.uninterruptible
 
   private val rejectIfClosed = rejectPending.whenZIO(closed.get)
@@ -30,19 +30,19 @@ final class MicroBatcher[A, B] private (
     */
   def submit(item: A): Task[B] =
     for {
-      answer   <- Promise.make[Throwable, B]
-      enqueued <- queue.offer(MicroBatcher.Waiting(item, answer))
-      _        <- ZIO.fail(RejectedExecutionException("Too many calls wait")).unless(enqueued)
+      resultPromise <- Promise.make[Throwable, B]
+      enqueued      <- queue.offer(MicroBatcher.Waiting(item, resultPromise))
+      _             <- ZIO.fail(RejectedExecutionException("Too many calls wait")).unless(enqueued)
       // An offer can race with the final drain. Check after offering so neither misses it.
       _      <- rejectIfClosed
-      result <- answer.await
+      result <- resultPromise.await
     } yield result
 
 }
 
 object MicroBatcher {
 
-  private final case class Waiting[A, B](item: A, answer: Promise[Throwable, B])
+  private final case class Waiting[A, B](item: A, resultPromise: Promise[Throwable, B])
 
   /**
     * Works until the scope closes, and sends one batch after the other.
@@ -60,22 +60,22 @@ object MicroBatcher {
       callAll: Chunk[A] => Task[Chunk[B]]
   ): URIO[Scope, MicroBatcher[A, B]] = {
 
-    def answerAll(batch: Chunk[Waiting[A, B]], exit: Exit[Throwable, Chunk[B]]): UIO[Unit] =
+    def completeBatch(batch: Chunk[Waiting[A, B]], exit: Exit[Throwable, Chunk[B]]): UIO[Unit] =
       exit match {
-        case Exit.Success(answers) if answers.size == batch.size =>
-          ZIO.foreachDiscard(batch.zip(answers))((waiting, result) =>
-            waiting.answer.succeed(result)
+        case Exit.Success(results) if results.size == batch.size =>
+          ZIO.foreachDiscard(batch.zip(results))((waiting, result) =>
+            waiting.resultPromise.succeed(result)
           )
-        case Exit.Success(answers) =>
+        case Exit.Success(results) =>
           failAll(
             batch,
-            IllegalStateException(s"${batch.size} items got ${answers.size} answers")
+            IllegalStateException(s"${batch.size} items got ${results.size} answers")
           )
         case Exit.Failure(cause) => failAll(batch, cause.squash)
       }
 
     def failAll(batch: Chunk[Waiting[A, B]], failure: Throwable): UIO[Unit] =
-      ZIO.foreachDiscard(batch)(_.answer.fail(failure))
+      ZIO.foreachDiscard(batch)(_.resultPromise.fail(failure))
 
     for {
       queue  <- Queue.dropping[Waiting[A, B]](capacity)
@@ -87,7 +87,7 @@ object MicroBatcher {
       worker =
         ZIO.uninterruptibleMask(restore =>
           restore(queue.takeBetween(1, maxBatch)).flatMap(batch =>
-            restore(ZIO.suspend(callAll(batch.map(_.item)))).exit.flatMap(answerAll(batch, _))
+            restore(ZIO.suspend(callAll(batch.map(_.item)))).exit.flatMap(completeBatch(batch, _))
           )
         )
       _ <- worker.forever.forkScoped

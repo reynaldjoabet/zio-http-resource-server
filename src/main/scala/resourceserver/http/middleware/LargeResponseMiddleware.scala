@@ -55,8 +55,8 @@ final class LargeResponseMiddleware private (unsentBytes: Ref[Long], limit: Byte
           .flatMap { reserved =>
             if (reserved) ZIO.succeed(response.copy(body = toChunkedBody(response.body, bytes)))
             else {
-              val busy = ApiError.Overloaded(ApiError.OverloadReason.UnsentBytes)
-              ApiErrorMetrics.count(busy).as(busy.response)
+              val overloaded = ApiError.Overloaded(ApiError.OverloadReason.UnsentBytes)
+              ApiErrorMetrics.count(overloaded).as(overloaded.response)
             }
           }
       }

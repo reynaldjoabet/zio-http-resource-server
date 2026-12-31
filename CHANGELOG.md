@@ -40,6 +40,23 @@ Recompile clients and update imports, named arguments and pattern matches. In pa
 - Use `ApiError.RouteNotFound` for unmatched routes and `ApiError.NotFound(problem)`
   for missing resources. HTTP status codes and response formats are unchanged.
 
+- Replace `PositiveDuration` with `NonNegativeDuration`, which says that zero is allowed, and
+  `HostName` with `BindHost`. The rules are unchanged.
+- Replace `HttpClient.Answer` with `HttpResponse` and `HttpClient.Failure.NoAnswer` with
+  `TransportError`. In the failures of `IntrospectionClient` and `SigningKeyClient`, replace
+  `Unreachable` with `RequestFailed`, `Refused` with `UnexpectedStatus` and `isTemporary` with
+  `isRetryable`.
+- Replace `DpopProofError.OtherMethod` and `OtherUri` with `WrongMethod` and `WrongUri`. Update log
+  filters on `problem`. The Prometheus labels are still `OtherMethod` and `OtherUri`.
+- Use `AccessTokenClaims.decodeTokenClaims` instead of `decodeCustomClaims`.
+- Update named arguments: `authentication` instead of `login` in `DpopChallenge` and
+  `AuthMiddleware`, `authFailureLog` in `AuthMiddleware`, `concurrencyLimitMiddleware` in
+  `ServerLimitsMiddleware.withLimits`, `rejectionError` in `ConcurrencyLimiter` and
+  `KeyedConcurrencyLimiter`, and `keyThumbprint` and `certificateThumbprint` in `SenderConstraint`.
+- Use `ShutdownConfig.gracefulShutdownTimeout` and `LogLevelConfig.bootstrapLevel` instead of
+  `from`, `SettingReader.invalidSetting` and `describeErrors` instead of `refused` and `problems`,
+  and the rule `HttpsTextWithoutQuery` instead of `IssuerText`.
+
 ### Deployment changes
 
 - Metrics bind to `127.0.0.1` by default. For cross-pod scraping, configure `METRICS_HOST`
@@ -56,5 +73,7 @@ Recompile clients and update imports, named arguments and pattern matches. In pa
   `IntrospectionService.introspect` must accept the new `bypassCache` argument.
 - DPoP validation checks optional `exp` and `nbf` claims and ignores query and fragment
   components when comparing the target URI.
+- A server whose authorization server sends a JWK Set over the size limit now stops at startup at
+  once. Before, it asked again for up to two minutes.
 - Requests beyond the waiting limits for introspection or signing key refresh receive 503.
   Set `MAX_CONCURRENT_REQUESTS_PER_CLIENT` to limit concurrent authenticated handlers per server.

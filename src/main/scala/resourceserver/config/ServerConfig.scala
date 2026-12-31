@@ -9,12 +9,12 @@ import resourceserver.config.keys.SigningKeyConfig
 import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.AccessTokenConfig
 import resourceserver.model.{
+  BindHost,
   ByteLimit,
   ConcurrentRequestLimit,
   Environment,
-  HostName,
+  NonNegativeDuration,
   Port,
-  PositiveDuration,
   PublicUrl
 }
 import resourceserver.model.database.DatabaseTls
@@ -29,12 +29,12 @@ import resourceserver.model.database.DatabaseTls
   *   how long the server still answers after it says that it is not ready
   */
 final case class ServerConfig(
-    host: HostName,
+    host: BindHost,
     port: Port,
     publicUrl: PublicUrl,
     maxConcurrentRequests: ConcurrentRequestLimit,
     maxUnsentResponseBytes: ByteLimit,
-    shutdownDrainDuration: PositiveDuration,
+    shutdownDrainDuration: NonNegativeDuration,
     metrics: MetricsConfig,
     accessToken: AccessTokenConfig,
     signingKey: SigningKeyConfig,
@@ -75,7 +75,7 @@ object ServerConfig {
         case ProofStore.Memory if environment == Environment.Production =>
           Left(
             SettingReader
-              .refused("PROOF_STORE", "Should be postgres, unless ENVIRONMENT=development")
+              .invalidSetting("PROOF_STORE", "Should be postgres, unless ENVIRONMENT=development")
           )
         case store => Right(store)
       }
@@ -85,7 +85,10 @@ object ServerConfig {
               if found.tls == DatabaseTls.Disabled && environment == Environment.Production =>
             Left(
               SettingReader
-                .refused("DATABASE_TLS", "Should be verified, unless ENVIRONMENT=development")
+                .invalidSetting(
+                  "DATABASE_TLS",
+                  "Should be verified, unless ENVIRONMENT=development"
+                )
             )
           case found => Right(ProofStoreConfig.Postgres(found))
         },
@@ -96,7 +99,7 @@ object ServerConfig {
     * An application adds its own settings to this one with `++`.
     */
   val config: Config[ServerConfig] =
-    (SettingReader.text("HOST")(HostName.either).withDefault(HostName("0.0.0.0")) ++
+    (SettingReader.text("HOST")(BindHost.either).withDefault(BindHost("0.0.0.0")) ++
       SettingReader.number("PORT")(Port.either).withDefault(Port(8080)) ++
       SettingReader.text("PUBLIC_URL")(PublicUrl.either) ++
       SettingReader
@@ -173,7 +176,10 @@ object ServerConfig {
       .mapOrFail(serverConfig =>
         // 0 is a free port, and the system never chooses the same one twice
         if (serverConfig.port == serverConfig.metrics.port && serverConfig.port != 0)
-          Left(SettingReader.refused(MetricsConfig.PortSetting, "Should not be the same as PORT"))
+          Left(
+            SettingReader
+              .invalidSetting(MetricsConfig.PortSetting, "Should not be the same as PORT")
+          )
         else Right(serverConfig)
       )
 

@@ -18,14 +18,14 @@ import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
 import resourceserver.infra.PostgresDatabase
 import resourceserver.model.{
+  BindHost,
   ByteLimit,
   ClientId,
   ConcurrentRequestLimit,
   Environment,
-  HostName,
   Issuer,
+  NonNegativeDuration,
   Port,
-  PositiveDuration,
   PublicUrl
 }
 import resourceserver.model.introspection.ClientSigningKey
@@ -172,7 +172,7 @@ object TestResourceServer {
       nonceConfig: DpopNonceConfig = DpopNonceConfig(nonceKey()),
       testDatabase: Option[TestDatabase] = None,
       maxConcurrentRequests: ConcurrentRequestLimit = ConcurrentRequestLimit(50),
-      cacheTtl: PositiveDuration = PositiveDuration(0, SECONDS),
+      cacheTtl: NonNegativeDuration = NonNegativeDuration(0, SECONDS),
       api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
         ZIO.succeed(ProfileRoutes.api),
       inMemoryProofStore: Boolean = false
@@ -190,14 +190,14 @@ object TestResourceServer {
             .fold(TestDatabase.scoped())(ZIO.succeed(_))
             .map(db => (ProofStoreConfig.Postgres(db.config), Environment.Production))
       serverConfig = ServerConfig(
-                       HostName("127.0.0.1"),
+                       BindHost("127.0.0.1"),
                        // The system chooses one. One chosen here could be taken before the server has it
                        Port(0),
                        PublicUrl("https://api.example/v1"),
                        maxConcurrentRequests,
                        ByteLimit(64 * 1024 * 1024),
-                       PositiveDuration(0, SECONDS),
-                       MetricsConfig(HostName("127.0.0.1"), Port(0)),
+                       NonNegativeDuration(0, SECONDS),
+                       MetricsConfig(BindHost("127.0.0.1"), Port(0)),
                        AccessTokenConfig(
                          Issuer("https://as.example"),
                          AudienceMember("https://api.example")

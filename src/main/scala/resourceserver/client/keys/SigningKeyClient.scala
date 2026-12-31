@@ -24,10 +24,10 @@ final class SigningKeyClient(httpClient: HttpClient, uri: HttpsUrl) {
     */
   val load: IO[Failure, List[JWK]] =
     DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.SigningKeys)(
-      httpClient.get(uri).mapError(Failure.Unreachable(_)).flatMap { httpResponse =>
+      httpClient.get(uri).mapError(Failure.RequestFailed(_)).flatMap { httpResponse =>
         httpResponse.status match {
           case 200    => ZIO.fromEither(read(String(httpResponse.body.toArray, UTF_8)))
-          case status => ZIO.fail(Failure.Refused(status))
+          case status => ZIO.fail(Failure.UnexpectedStatus(status))
         }
       }
     )
@@ -38,8 +38,8 @@ object SigningKeyClient {
 
   enum Failure derives CanEqual {
 
-    case Unreachable(cause: HttpClient.Failure)
-    case Refused(status: Int)
+    case RequestFailed(cause: HttpClient.Failure)
+    case UnexpectedStatus(status: Int)
 
     /**
       * Not a JWK Set.
@@ -59,12 +59,13 @@ object SigningKeyClient {
     extension (failure: Failure) {
 
       /**
-        * Whether it can go away by itself.
+        * Whether it can go away by itself. A document that is too large stays too large.
         */
-      def isTemporary: Boolean = failure match {
-        case Unreachable(_)          => true
-        case Refused(status)         => status >= 500 || status == 429
-        case Malformed | NoUsableKey => false
+      def isRetryable: Boolean = failure match {
+        case RequestFailed(HttpClient.Failure.TooLarge) => false
+        case RequestFailed(_)                           => true
+        case UnexpectedStatus(status)                   => status >= 500 || status == 429
+        case Malformed | NoUsableKey                    => false
       }
 
     }

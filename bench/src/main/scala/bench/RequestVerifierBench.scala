@@ -9,7 +9,7 @@ import zio.*
 
 import org.openjdk.jmh.annotations.{Scope as BenchScope, *}
 import resourceserver.config.dpop.DpopProofConfig
-import resourceserver.model.{AccessRequirement, PositiveDuration, Scope as OAuthScope, ScopeToken}
+import resourceserver.model.{AccessRequirement, NonNegativeDuration, Scope as OAuthScope, ScopeToken}
 import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.jose.JwkThumbprint
@@ -62,7 +62,7 @@ class RequestVerifierBench {
     val alwaysFirst: UsedProofRepository = (_, _) => ZIO.succeed(true)
     proofVerifier = run(
       DpopProofVerifier.make(
-        DpopProofConfig(maxAge = PositiveDuration(1, DAYS)),
+        DpopProofConfig(maxAge = NonNegativeDuration(1, DAYS)),
         TestCredentials.nonceService,
         alwaysFirst
       )

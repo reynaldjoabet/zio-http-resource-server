@@ -13,7 +13,7 @@ import resourceserver.model.dpop.DpopReplayKey
 import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
 import resourceserver.model.jose.{JwkThumbprint, JwtId}
-import resourceserver.model.PositiveDuration
+import resourceserver.model.NonNegativeDuration
 import resourceserver.testkit.TestDatabase
 
 object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
@@ -216,7 +216,7 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
                                          .scoped(
                                            testDatabase.config.copy(
                                              poolSize = PoolSize(1),
-                                             callTimeout = PositiveDuration(2, SECONDS)
+                                             callTimeout = NonNegativeDuration(2, SECONDS)
                                            )
                                          )
                                          .flatMap(PostgresUsedProofRepository.scoped)

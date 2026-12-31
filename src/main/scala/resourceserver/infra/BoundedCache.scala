@@ -48,7 +48,7 @@ private[resourceserver] object BoundedCache {
 
   // One unit of capacity admits at most 2 KiB of payload, with a minimum of one unit per entry.
   def weighted[K <: AnyRef, V <: AnyRef](
-      maximumSize: Long,
+      maximumUnits: Long,
       ttl: Duration,
       ticker: Ticker = Ticker.systemTicker()
   )(
@@ -56,7 +56,7 @@ private[resourceserver] object BoundedCache {
   ): BoundedCache[K, V] = new BoundedCache(
     Caffeine
       .newBuilder()
-      .maximumWeight(Math.multiplyExact(maximumSize, 2048L))
+      .maximumWeight(Math.multiplyExact(maximumUnits, 2048L))
       .weigher[K, V]((key, value) => math.max(2048, bytes(key, value)))
       .ticker(ticker)
       .recordStats()

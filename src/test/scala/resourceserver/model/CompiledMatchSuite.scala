@@ -57,7 +57,7 @@ class CompiledMatchSuite extends TypeSuite {
     expressions.foreach { expression =>
       val originalPattern = java.util.regex.Pattern.compile(expression)
       val expandedPattern =
-        java.util.regex.Pattern.compile(CompiledMatch.listCharacters(expression))
+        java.util.regex.Pattern.compile(CompiledMatch.expandAsciiCharClasses(expression))
       assertEquals(
         texts.filter(text =>
           originalPattern.matcher(text).matches != expandedPattern.matcher(text).matches
@@ -70,8 +70,8 @@ class CompiledMatchSuite extends TypeSuite {
   }
 
   test("the classes in the expressions of the types are listed") {
-    assertEquals(CompiledMatch.listCharacters("[a-c_]+\\.x"), "[\\x5F\\x61\\x62\\x63]+\\.x")
-    assertEquals(CompiledMatch.listCharacters("[^:]\\[[a-é]"), "[^:]\\[[a-é]")
+    assertEquals(CompiledMatch.expandAsciiCharClasses("[a-c_]+\\.x"), "[\\x5F\\x61\\x62\\x63]+\\.x")
+    assertEquals(CompiledMatch.expandAsciiCharClasses("[^:]\\[[a-é]"), "[^:]\\[[a-é]")
   }
 
 }

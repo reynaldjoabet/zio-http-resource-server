@@ -184,7 +184,7 @@ object CompiledMatch {
     * character of a list in a table, but goes through the ranges one after the other, which takes 2
     * to 3 times as long for a token. A class with characters outside ASCII stays as it is.
     */
-  private[model] def listCharacters(regex: String): String =
+  private[model] def expandAsciiCharClasses(regex: String): String =
     CharacterClass
       .matcher(regex)
       .replaceAll { patternMatch =>

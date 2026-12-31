@@ -98,16 +98,16 @@ object ApiError {
       * check failed.
       */
     def response: Response = {
-      val refusal = Response(
+      val baseResponse = Response(
         status = apiError.status,
         body = Body.fromString(apiError.document.toJson)
       ).addHeader(Header.ContentType(MediaType.application.json))
         .addHeader(Header.CacheControl.NoStore)
-      if (apiError.status.code == 503) refusal.addHeader("Retry-After", "1") else refusal
+      if (apiError.status.code == 503) baseResponse.addHeader("Retry-After", "1") else baseResponse
     }
 
     private def document: ErrorResponse = apiError match {
-      case AuthFailed(refused)      => refusal(refused)
+      case AuthFailed(authError)    => authErrorDocument(authError)
       case Overloaded(_) | TimedOut => unavailable
       case HeadersTooLarge          =>
         ErrorResponse(ErrorCode.InvalidRequest, Some(ErrorDescription("The headers are too large")))
@@ -142,13 +142,13 @@ object ApiError {
       Some(
         DpopChallenge(
           error = Some(ErrorCode.InsufficientUserAuthentication),
-          login = Some(authenticationRequirements)
+          authentication = Some(authenticationRequirements)
         )
       )
     case AuthError.DependencyUnavailable(_) => None
   }
 
-  private def refusal(authError: AuthError): ErrorResponse = authError match {
+  private def authErrorDocument(authError: AuthError): ErrorResponse = authError match {
     case AuthError.MissingOrUnsupportedCredentials =>
       ErrorResponse(ErrorCode("unauthorized"), Some(ErrorDescription("An access token is needed")))
     case AuthError.InvalidRequest =>

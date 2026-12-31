@@ -10,6 +10,6 @@ import io.github.iltotore.iron.constraint.all.*
 type PublicUrl = PublicUrl.T
 object PublicUrl
     extends RefinedSubtype[String, DescribedAs[
-      IssuerText & Not[EndWith["/"]],
+      HttpsTextWithoutQuery & Not[EndWith["/"]],
       "Should be an https URL with a host, without a query, a fragment or a slash at the end"
     ]]

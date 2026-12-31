@@ -17,11 +17,11 @@ object ConcurrencyLimitMiddlewareSpec extends ZIOSpecDefault {
   private def server(work: IO[Response, Response]) =
     ConcurrencyLimitMiddleware
       .make(ConcurrentRequestLimit(1))
-      .map(requestLimitMiddleware =>
+      .map(concurrencyLimitMiddleware =>
         ServerLimitsMiddleware
           .withLimits(
             ApiRoutes.public(Routes(Method.GET / "" -> handler(work))),
-            requestLimitMiddleware
+            concurrencyLimitMiddleware
           )
           .routes
       )
@@ -46,17 +46,17 @@ object ConcurrencyLimitMiddlewareSpec extends ZIOSpecDefault {
   def spec = suite("ConcurrencyLimitMiddleware")(
     test("refuses one request too many at once, and says when to come back") {
       for {
-        requestLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(2))
-        begun                  <- Queue.bounded[Unit](2)
-        finish                 <- Promise.make[Nothing, Unit]
-        routes                  = ServerLimitsMiddleware
+        concurrencyLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(2))
+        begun                      <- Queue.bounded[Unit](2)
+        finish                     <- Promise.make[Nothing, Unit]
+        routes                      = ServerLimitsMiddleware
                    .withLimits(
                      ApiRoutes.public(
                        Routes(
                          Method.GET / "" -> handler(begun.offer(()) *> finish.await.as(Response.ok))
                        )
                      ),
-                     requestLimitMiddleware,
+                     concurrencyLimitMiddleware,
                      ApiRoutes.public(Routes(Method.GET / "cheap" -> handler(Response.ok)))
                    )
                    .routes
@@ -133,13 +133,13 @@ object ConcurrencyLimitMiddlewareSpec extends ZIOSpecDefault {
     },
     test("an answer about a crash does not say what happened") {
       for {
-        requestLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(1))
-        routes                  = ServerLimitsMiddleware
+        concurrencyLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(1))
+        routes                      = ServerLimitsMiddleware
                    .withLimits(
                      ApiRoutes.public(
                        Routes(Method.GET / "" -> handler(ZIO.die(IllegalStateException("secret"))))
                      ),
-                     requestLimitMiddleware
+                     concurrencyLimitMiddleware
                    )
                    .routes
         body <- ZIO.scoped(routes.runZIO(request).flatMap(_.body.asString))

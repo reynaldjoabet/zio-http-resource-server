@@ -66,7 +66,7 @@ object AuthScheme extends RefinedSubtype[String, HttpToken] {
   * written.
   */
 type Issuer = Issuer.T
-object Issuer extends RefinedSubtype[String, IssuerText] {
+object Issuer extends RefinedSubtype[String, HttpsTextWithoutQuery] {
   given CanEqual[T, T] = CanEqual.derived
 }
 
@@ -134,7 +134,7 @@ type HttpsText =
 /**
   * An https URL with a host, and no query or fragment.
   */
-type IssuerText =
+type HttpsTextWithoutQuery =
   DescribedAs[
     CompiledMatch["(?i)https://(?![/:@])(?:[a-z0-9._~:/@!$&'()*+,;=\\[\\]-]++|%[0-9a-f]{2})++"],
     "Should be an https URL with a host and no query or fragment"

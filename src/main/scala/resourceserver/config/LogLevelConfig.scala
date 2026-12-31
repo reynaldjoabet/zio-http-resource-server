@@ -26,7 +26,7 @@ object LogLevelConfig {
       .text(Setting)(value => parse(value).toRight("Should be one of: debug, info, warn, error"))
       .withDefault(LogLevel.Info)
 
-  def from(environment: Map[String, String]): LogLevel =
+  def bootstrapLevel(environment: Map[String, String]): LogLevel =
     environment.get(Setting).flatMap(parse).getOrElse(LogLevel.Info)
 
 }

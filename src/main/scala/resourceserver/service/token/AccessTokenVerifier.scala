@@ -113,7 +113,7 @@ object AccessTokenVerifier {
       ZIO.fromEither(result).mapError(AuthError.InvalidToken(_)).flatMap { verified =>
         ZIO
           .succeed(claimsCache.put(digest, verified))
-          .when(verified.claims.rawTokenClaims.cacheable) *>
+          .when(verified.claims.rawTokenClaims.isCacheable) *>
           CacheMetrics.AccessTokens.recordMiss.as(verified.claims)
       }
     }

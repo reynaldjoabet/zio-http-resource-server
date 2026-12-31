@@ -51,7 +51,7 @@ object ResourceServerAppSpec extends ZIOSpecDefault {
                       logger.close()
                       logger
                     }
-          _        <- writer.report
+          _        <- writer.publishMetrics
           failures <- zio.metrics.Metric.counter("log_writer_failures_total").value
         } yield assertTrue(failures.count == 1.0)
       }

@@ -8,8 +8,8 @@ import zio.*
   */
 final class ConcurrencyLimiter private (permits: Semaphore) {
 
-  def limit[E, A](refused: => E)(work: IO[E, A]): IO[E, A] =
-    permits.tryWithPermit(work).someOrFail(refused)
+  def limit[E, A](rejectionError: => E)(work: IO[E, A]): IO[E, A] =
+    permits.tryWithPermit(work).someOrFail(rejectionError)
 
 }
 

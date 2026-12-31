@@ -68,7 +68,7 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
             _ => calls.update(_ + 1).as(active),
             config
               .copy(cacheTtl =
-                resourceserver.model.PositiveDuration(0, java.util.concurrent.TimeUnit.SECONDS)
+                resourceserver.model.NonNegativeDuration(0, java.util.concurrent.TimeUnit.SECONDS)
               )
           )
         _     <- ZIO.foreachParDiscard(1 to 5)(_ => service.introspect(token))

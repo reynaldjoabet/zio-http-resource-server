@@ -207,7 +207,7 @@ object RemoteSigningKeyRepository {
   ): ZIO[Scope, SigningKeyClient.Failure, SigningKeyRepository] =
     for {
       scope                     <- ZIO.scope
-      keys                      <- load.retry(RetrySchedules.startupBackoff.whileInput(_.isTemporary))
+      keys                      <- load.retry(RetrySchedules.startupBackoff.whileInput(_.isRetryable))
       now                       <- Clock.instant
       _                         <- recordLoad(now)
       loadedKeys                <- Ref.make(JwksSnapshot(keys, now))

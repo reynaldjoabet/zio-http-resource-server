@@ -41,6 +41,8 @@ object ApiErrorMetrics {
         case DpopProofError.Expired                         => "TooOld"
         case DpopProofError.NotYetValid                     => "InTheFuture"
         case DpopProofError.Replayed                        => "AlreadyUsed"
+        case DpopProofError.WrongMethod                     => "OtherMethod"
+        case DpopProofError.WrongUri                        => "OtherUri"
         case other                                          => other.productPrefix
       }
       ("InvalidDpopProof", problem)

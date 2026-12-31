@@ -6,7 +6,7 @@ import zio.Config
 
 import resourceserver.config.SettingReader
 import resourceserver.model.dpop.DpopNonceKey
-import resourceserver.model.PositiveDuration
+import resourceserver.model.NonNegativeDuration
 
 /**
   * @param key
@@ -22,8 +22,8 @@ import resourceserver.model.PositiveDuration
 final case class DpopNonceConfig(
     key: DpopNonceKey,
     previousKey: Option[DpopNonceKey] = None,
-    lifetime: PositiveDuration = PositiveDuration(5, MINUTES),
-    clockSkew: PositiveDuration = PositiveDuration(5, SECONDS)
+    lifetime: NonNegativeDuration = NonNegativeDuration(5, MINUTES),
+    clockSkew: NonNegativeDuration = NonNegativeDuration(5, SECONDS)
 )
 
 object DpopNonceConfig {

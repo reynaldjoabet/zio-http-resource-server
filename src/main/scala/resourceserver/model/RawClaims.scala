@@ -18,7 +18,7 @@ private[resourceserver] final class RawClaims private (private val bytes: Option
 
   def size: Int = bytes.fold(0)(_.length)
 
-  def cacheable: Boolean = size <= 8192
+  def isCacheable: Boolean = size <= 8192
 
   def isEmpty: Boolean = bytes.isEmpty
 

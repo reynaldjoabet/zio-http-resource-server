@@ -10,7 +10,7 @@ import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.dpop.*
 import resourceserver.model.{
   AccessRequirement,
-  PositiveDuration,
+  NonNegativeDuration,
   RawClaims,
   RefusedRequest,
   Scope,
@@ -93,7 +93,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         )
     }
 
-  private val fiveMinutes = PositiveDuration(5, MINUTES)
+  private val fiveMinutes = NonNegativeDuration(5, MINUTES)
 
   /**
     * For a route that needs this login, with a valid token that has these claims about it.
@@ -161,7 +161,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
       verify(
         List(s"DPoP $valid"),
         List(proof(valid)),
-        ask = ZIO.fail(IntrospectionClient.Failure.Refused(500))
+        ask = ZIO.fail(IntrospectionClient.Failure.UnexpectedStatus(500))
       ).either.map(verificationResult =>
         assertTrue(
           verificationResult == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection))
@@ -322,7 +322,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
         policy = TokenClaimsPolicy(allowAuthorizationDetails = true)
       ).map(verified =>
         assertTrue(
-          verified.claims.decodeCustomClaims[Custom] == Right(Custom("acme", List("account:1"))),
+          verified.claims.decodeTokenClaims[Custom] == Right(Custom("acme", List("account:1"))),
           verified.claims.decodeIntrospectionClaims[Introspected] == Right(Introspected("org-9"))
         )
       )

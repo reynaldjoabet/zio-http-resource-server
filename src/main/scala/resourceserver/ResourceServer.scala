@@ -28,7 +28,7 @@ import resourceserver.http.middleware.{
   ServerLimitsMiddleware
 }
 import resourceserver.infra.*
-import resourceserver.model.{ByteLimit, ClientId, Environment, Port, PositiveDuration}
+import resourceserver.model.{ByteLimit, ClientId, Environment, NonNegativeDuration, Port}
 import resourceserver.model.database.*
 import resourceserver.model.error.*
 import resourceserver.model.jose.SignatureProvider
@@ -51,8 +51,8 @@ object ResourceServer {
   private val NettyMaxHeaderBytes: Int = 128 * 1024
 
   // For the keys and the introspection answers. Shorter than the request's own limit
-  private val HttpCallTimeout: PositiveDuration = PositiveDuration(3, SECONDS)
-  private val MaxResponseBytes: ByteLimit       = ByteLimit(256 * 1024)
+  private val HttpCallTimeout: NonNegativeDuration = NonNegativeDuration(3, SECONDS)
+  private val MaxResponseBytes: ByteLimit          = ByteLimit(256 * 1024)
 
   /**
     * Serves until it is interrupted. Fails before it listens when the keys, the database or its
@@ -148,21 +148,22 @@ object ResourceServer {
       onListening: Port => UIO[Unit]
   ): ZIO[RequestVerifier, StartupFailure, Nothing] =
     for {
-      requestVerifier        <- ZIO.service[RequestVerifier]
-      requestLimitMiddleware <- ConcurrencyLimitMiddleware.make(serverConfig.maxConcurrentRequests)
-      perClientLimiter       <- ZIO.foreach(serverConfig.maxConcurrentRequestsPerClient)(limit =>
+      requestVerifier            <- ZIO.service[RequestVerifier]
+      concurrencyLimitMiddleware <-
+        ConcurrencyLimitMiddleware.make(serverConfig.maxConcurrentRequests)
+      perClientLimiter <- ZIO.foreach(serverConfig.maxConcurrentRequestsPerClient)(limit =>
                             KeyedConcurrencyLimiter.make[ClientId](limit)
                           )
-      largeAnswerMiddleware <- LargeResponseMiddleware.make(serverConfig.maxUnsentResponseBytes)
-      refusalLog            <- AuthFailureLog.make
-      metadataUrl            = MetadataRoutes.metadataUrl(serverConfig.publicUrl)
-      protectedRoutes        =
+      largeResponseMiddleware <- LargeResponseMiddleware.make(serverConfig.maxUnsentResponseBytes)
+      authFailureLog          <- AuthFailureLog.make
+      metadataUrl              = MetadataRoutes.metadataUrl(serverConfig.publicUrl)
+      protectedRoutes          =
         definition.routes(
           AuthMiddleware(
             requestVerifier,
             serverConfig.publicUrl,
             metadataUrl,
-            refusalLog,
+            authFailureLog,
             logResponsesAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal,
             perClientLimiter = perClientLimiter
           )
@@ -184,10 +185,10 @@ object ResourceServer {
                            withBodyLimit(
                              // Around the limits, so that what they refuse is measured too
                              RequestMetricsMiddleware.withMetrics(
-                               largeAnswerMiddleware.withResponseBufferLimit(
+                               largeResponseMiddleware.withResponseBufferLimit(
                                  ServerLimitsMiddleware.withLimits(
                                    protectedRoutes,
-                                   requestLimitMiddleware,
+                                   concurrencyLimitMiddleware,
                                    concurrencyExemptRoutes = metadataRoutes.routes
                                  )
                                )

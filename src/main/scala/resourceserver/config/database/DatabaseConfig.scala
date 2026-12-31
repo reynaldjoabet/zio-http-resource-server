@@ -5,7 +5,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 import zio.Config
 
 import resourceserver.config.SettingReader
-import resourceserver.model.{Port, PositiveDuration}
+import resourceserver.model.{NonNegativeDuration, Port}
 import resourceserver.model.database.{
   DatabaseHost,
   DatabaseName,
@@ -32,7 +32,7 @@ final case class DatabaseConfig(
     password: Config.Secret,
     tls: DatabaseTls = DatabaseTls.Verified,
     poolSize: PoolSize = PoolSize(8),
-    callTimeout: PositiveDuration = PositiveDuration(2, SECONDS)
+    callTimeout: NonNegativeDuration = NonNegativeDuration(2, SECONDS)
 ) {
   // PostgreSQL receives integer milliseconds. Zero disables the statement and lock timeouts.
   require(callTimeout.toMillis >= 1L, "Database call timeout must be at least one millisecond")

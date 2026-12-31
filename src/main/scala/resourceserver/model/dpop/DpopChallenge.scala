@@ -18,7 +18,7 @@ import resourceserver.model.token.AuthenticationRequirements
   * @param resourceMetadata
   *   where the [[resourceserver.model.metadata.ProtectedResourceMetadata]] of the API is (RFC 9728
   *   section 5.1)
-  * @param login
+  * @param authentication
   *   how the user has to log in (RFC 9470 section 3). The client sends both values on to the
   *   authorization server
   */
@@ -26,7 +26,7 @@ final case class DpopChallenge(
     scope: Option[Scope] = None,
     error: Option[ErrorCode] = None,
     resourceMetadata: Option[HttpsUrl] = None,
-    login: Option[AuthenticationRequirements] = None
+    authentication: Option[AuthenticationRequirements] = None
 ) derives CanEqual {
 
   /**
@@ -37,8 +37,11 @@ final case class DpopChallenge(
     List(
       scope.map(value => "scope" -> value.render),
       error.map(value => "error" -> (value: String)),
-      login.map(_.acrValues).filter(_.nonEmpty).map(values => "acr_values" -> values.mkString(" ")),
-      login.map(value => "max_age" -> value.maxAge.toSeconds.toString),
+      authentication
+        .map(_.acrValues)
+        .filter(_.nonEmpty)
+        .map(values => "acr_values" -> values.mkString(" ")),
+      authentication.map(value => "max_age" -> value.maxAge.toSeconds.toString),
       resourceMetadata.map(value => "resource_metadata" -> (value: String)),
       Some("algs" -> JwsAlgorithm.Fapi2Algorithms.mkString(" "))
     ).flatten

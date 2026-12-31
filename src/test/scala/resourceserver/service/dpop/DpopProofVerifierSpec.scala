@@ -80,7 +80,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
             .verify(List(example), ReceivedRequest(HttpMethod("GET"), uri), sentAccessToken, key)
             .either
       } yield assertTrue(
-        verificationResult == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri)),
+        verificationResult == Left(AuthError.InvalidDpopProof(DpopProofError.WrongUri)),
         isNonceNeeded(right)
       )
     },
@@ -216,10 +216,10 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
     refuses("a proof without ath", DpopProofError.InvalidOrMissingAccessTokenHash)(
       List(proof(valid, claims = _ - "ath"))
     ),
-    refuses("a proof for another method", DpopProofError.OtherMethod)(
+    refuses("a proof for another method", DpopProofError.WrongMethod)(
       List(proof(valid, claims = _.updated("htm", "\"POST\"")))
     ),
-    refuses("a method in lower case", DpopProofError.OtherMethod)(
+    refuses("a method in lower case", DpopProofError.WrongMethod)(
       List(proof(valid, claims = _.updated("htm", "\"get\"")))
     ),
     test("refuses a proof for another address") {
@@ -240,7 +240,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
         .map(verificationResults =>
           assertTrue(
             verificationResults
-              .forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri)))
+              .forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.WrongUri)))
           )
         )
     },
@@ -269,7 +269,7 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )(uri => verify(List(proof(valid, claims = _.updated("htu", s"\"$uri\"")))).either)
         .map(results =>
-          assertTrue(results.forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.OtherUri))))
+          assertTrue(results.forall(_ == Left(AuthError.InvalidDpopProof(DpopProofError.WrongUri))))
         )
     },
     test("respects optional exp and nbf claims in a proof") {

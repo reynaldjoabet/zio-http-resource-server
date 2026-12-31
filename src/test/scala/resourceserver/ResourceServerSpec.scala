@@ -12,7 +12,7 @@ import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
 import resourceserver.model.token.AuthenticationRequirements
-import resourceserver.model.PositiveDuration
+import resourceserver.model.NonNegativeDuration
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 import resourceserver.testkit.TestCredentials.*
 import resourceserver.testkit.TestHttpClient.Reply
@@ -155,7 +155,7 @@ object ResourceServerSpec extends ZIOSpecDefault {
         List(ProfileRoutes.ReadScopeToken),
         _.protect(
           ProfileRoutes.ReadScope,
-          AuthenticationRequirements(PositiveDuration(5, MINUTES))
+          AuthenticationRequirements(NonNegativeDuration(5, MINUTES))
         )(
           Routes(Method.GET / "me" -> handler(Response.ok))
         )
@@ -260,7 +260,7 @@ object ResourceServerSpec extends ZIOSpecDefault {
       )
       for {
         server <- start(
-                    cacheTtl = PositiveDuration(30, java.util.concurrent.TimeUnit.SECONDS),
+                    cacheTtl = NonNegativeDuration(30, java.util.concurrent.TimeUnit.SECONDS),
                     api = _ => ZIO.succeed(api),
                     inMemoryProofStore = true
                   )

@@ -2,7 +2,7 @@ package resourceserver.config.dpop
 
 import java.util.concurrent.TimeUnit.SECONDS
 
-import resourceserver.model.PositiveDuration
+import resourceserver.model.NonNegativeDuration
 
 /**
   * @param maxAge
@@ -12,6 +12,6 @@ import resourceserver.model.PositiveDuration
   *   how far in the future a proof may have been made, for a clock that is ahead
   */
 final case class DpopProofConfig(
-    maxAge: PositiveDuration = PositiveDuration(60, SECONDS),
-    clockSkew: PositiveDuration = PositiveDuration(10, SECONDS)
+    maxAge: NonNegativeDuration = NonNegativeDuration(60, SECONDS),
+    clockSkew: NonNegativeDuration = NonNegativeDuration(10, SECONDS)
 )

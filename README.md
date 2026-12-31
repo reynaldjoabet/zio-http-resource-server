@@ -68,7 +68,7 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
 - **Routes:** `ApiDefinition` derives `scopes_supported` automatically from every `auth.protect(...)` call (or you can
   still pass an explicit scope list for ordering/extras). `/me` is only there with `ProfileRoutes.api`.
 - **Custom token claims & `authorization_details`:** routes can lazily decode additional JWT claims via
-  `claims.decodeCustomClaims[A]` and introspection claims via `claims.decodeIntrospectionClaims[A]`. Pass
+  `claims.decodeTokenClaims[A]` and introspection claims via `claims.decodeIntrospectionClaims[A]`. Pass
   `tokenClaimsPolicy = TokenClaimsPolicy(allowAuthorizationDetails = true)` (or `allowAct = true`) in `ApiDefinition.of`
   only when routes enforce those claims. Raw JWT and introspection payloads larger than 8 KiB
   remain available to the current request but bypass their respective caches.
@@ -121,7 +121,7 @@ A token can be used long after its user logged in, by whoever sits at the open c
 much harm, ask for a login of just before ([RFC 9470](https://www.rfc-editor.org/rfc/rfc9470)):
 
 ```scala
-authMiddleware.protect(Scope(ScopeToken("accounts:write")), AuthenticationRequirements(PositiveDuration(5, MINUTES)))(Routes(...))
+authMiddleware.protect(Scope(ScopeToken("accounts:write")), AuthenticationRequirements(NonNegativeDuration(5, MINUTES)))(Routes(...))
 ```
 
 After that time the answer is 401 with `error="insufficient_user_authentication"` and `max_age="300"`. The client
