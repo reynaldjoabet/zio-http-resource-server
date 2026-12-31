@@ -77,6 +77,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
           "CLIENT_ASSERTION_AUDIENCE"   -> "https://as.example/introspect",
           "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
           "DATABASE_TLS"                -> "disabled",
+          "NETTY_THREADS"               -> "2",
           "PROOF_CLEANUP_BATCHES"       -> "12",
           "LOG_LEVEL"                   -> "DEBUG"
         )
@@ -93,6 +94,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
           serverConfig.requestLimit == 5,
           serverConfig.unsentLimit == 6,
           serverConfig.dpopNonce.previousKey.isDefined,
+          serverConfig.nettyThreads.contains(2),
           serverConfig.proofCleanupBatches == 12,
           serverConfig.logLevel == LogLevel.Debug
         )
@@ -133,6 +135,8 @@ object ServerConfigSpec extends ZIOSpecDefault {
         "SHUTDOWN_DRAIN_SECONDS"      -> "5s",
         "INTROSPECTION_CACHE_SECONDS" -> "3600",
         "CLIENT_ASSERTION_AUDIENCE"   -> "",
+        "NETTY_THREADS"               -> "0",
+        "NETTY_THREADS"               -> "257",
         "PROOF_CLEANUP_BATCHES"       -> "0",
         "PROOF_CLEANUP_BATCHES"       -> "10001",
         "LOG_LEVEL"                   -> "verbose",

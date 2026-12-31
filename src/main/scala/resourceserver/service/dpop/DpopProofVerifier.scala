@@ -87,16 +87,19 @@ object DpopProofVerifier {
       val publicKey: PublicKey
   ) {
 
-    def verifySignature(signingInput: Array[Byte], sigB64: String): Boolean =
+    def verifySignature(compact: String, signatureDot: Int): Boolean =
       try {
-        val rawSig = Base64.getUrlDecoder.decode(sigB64)
+        // Compact JWS has already passed the ASCII grammar. Feed only the signed prefix
+        // to JCA, avoiding a second copy of the entire header and claims as a substring.
+        val rawSig = Base64.getUrlDecoder.decode(compact.substring(signatureDot + 1))
+        val bytes  = compact.getBytes(US_ASCII)
         algorithm match {
           case alg if alg == JwsAlgorithm.ES256 =>
             rawSig.length == 64 && {
               val derSig = ECDSA.transcodeSignatureToDER(rawSig)
               val sig    = threadLocalEs256.get
               sig.initVerify(publicKey)
-              sig.update(signingInput)
+              sig.update(bytes, 0, signatureDot)
               sig.verify(derSig)
             }
           case alg if alg == JwsAlgorithm.PS256 =>
@@ -105,12 +108,12 @@ object DpopProofVerifier {
             )
             sig.setParameter(Ps256Spec)
             sig.initVerify(publicKey)
-            sig.update(signingInput)
+            sig.update(bytes, 0, signatureDot)
             sig.verify(rawSig)
           case _ =>
             val sig = Signature.getInstance("Ed25519")
             sig.initVerify(publicKey)
-            sig.update(signingInput)
+            sig.update(bytes, 0, signatureDot)
             sig.verify(rawSig)
         }
       } catch {
@@ -215,12 +218,10 @@ object DpopProofVerifier {
         dpopProof: DpopProof,
         boundTo: JwkThumbprint
     ): Either[AuthError, DpopProofClaims] = {
-      val compact    = dpopProof.value
-      val dot1       = compact.indexOf('.')
-      val dot2       = compact.indexOf('.', dot1 + 1)
-      val headerB64  = compact.substring(0, dot1)
-      val payloadB64 = compact.substring(dot1 + 1, dot2)
-      val sigB64     = compact.substring(dot2 + 1)
+      val compact   = dpopProof.value
+      val dot1      = compact.indexOf('.')
+      val dot2      = compact.indexOf('.', dot1 + 1)
+      val headerB64 = compact.substring(0, dot1)
 
       headerCache.get(headerB64) match {
         case Some(cachedHeader) =>
@@ -231,12 +232,11 @@ object DpopProofVerifier {
                    (),
                    AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
                  )
-            signingInput = compact.substring(0, dot2).getBytes(US_ASCII)
-            _           <- checkCondition(
-                   cachedHeader.verifySignature(signingInput, sigB64),
+            _ <- checkCondition(
+                   cachedHeader.verifySignature(compact, dot2),
                    DpopProofError.BadSignature
                  )
-            payloadBytes <- decodeBase64Url(payloadB64)
+            payloadBytes <- decodeBase64Url(compact.substring(dot1 + 1, dot2))
             claims       <- JsonReader
                         .read[DpopProofClaims](payloadBytes)
                         .left
@@ -259,9 +259,8 @@ object DpopProofVerifier {
                    AuthError.InvalidToken(AccessTokenError.BoundToOtherKey)
                  )
             verifiedHeader <- buildVerifiedHeader(alg, keyThumbprint, key)
-            signingInput    = compact.substring(0, dot2).getBytes(US_ASCII)
             _              <- checkCondition(
-                   verifiedHeader.verifySignature(signingInput, sigB64),
+                   verifiedHeader.verifySignature(compact, dot2),
                    DpopProofError.BadSignature
                  )
             // Cache only after the signature succeeded, so unverified headers cannot fill the cache

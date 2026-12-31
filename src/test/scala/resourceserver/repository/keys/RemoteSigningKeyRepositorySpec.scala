@@ -38,6 +38,19 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
     SigningKeyClient.read(JWKSet(java.util.List.of(keys*)).toString(false))
 
   def spec = suite("RemoteSigningKeyRepository")(
+    test("the snapshot preserves all matching keys in issuer order") {
+      val keys = List[JWK](serverKey.toPublicJWK, serverRSAKey.toPublicJWK, otherKey.toPublicJWK)
+      for {
+        repository <- RemoteSigningKeyRepository.scoped(ZIO.succeed(keys), config)
+        matching   <- repository.find(Some("server"))
+        all        <- repository.find(None)
+      } yield assertTrue(
+        matching.size == 2,
+        matching.head eq keys.head,
+        matching.last eq keys.last,
+        all eq keys
+      )
+    },
     test("finds keys without asking again") {
       for {
         (server, signingKeyRepository) <- start

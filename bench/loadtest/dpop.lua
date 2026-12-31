@@ -1,10 +1,16 @@
 -- For wrk: requests with a DPoP proof, each proof sent once. The arguments are the folder with
 -- tokens.txt and proofs.txt, and the number of threads. Thread i of n takes every n-th proof. When
 -- they run out, mark the run invalid even if the final response is still in flight.
+local instances = tonumber(os.getenv("RS_INSTANCES") or "1")
+local basePort = tonumber(os.getenv("RS_BASE_PORT") or "18080")
 local workers = {}
 local nextThreadId = 0
 
 setup = function(thread)
+  if instances > 1 then
+    local port = basePort + nextThreadId % instances
+    thread.addr = assert(wrk.lookup("127.0.0.1", tostring(port))[1])
+  end
   table.insert(workers, thread)
   thread:set("threadId", nextThreadId)
   nextThreadId = nextThreadId + 1
@@ -39,7 +45,9 @@ end
 done = function(_, latency)
   local total, shortage = 0, 0
   for _, worker in ipairs(workers) do
-    total = total + worker:get("authenticated")
+    local count = worker:get("authenticated")
+    if count == 0 then shortage = shortage + 1 end
+    total = total + count
     shortage = shortage + worker:get("exhausted")
   end
   print(string.format("Authenticated: %d %d %d", total, shortage, latency:percentile(95)))

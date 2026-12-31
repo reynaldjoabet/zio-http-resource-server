@@ -39,7 +39,7 @@ final class RemoteSigningKeyRepository private (
     } yield
       if (now.isAfter(keySnapshot.at.plusNanos(config.maxAge.toNanos))) None
       else
-        Some(keySnapshot.keys.filter(key => keyId.forall(id => Option(key.getKeyID).contains(id))))
+        Some(keySnapshot.matching(keyId))
 
   private def reloadAndFind(keyId: Option[String]): IO[AuthError.Unavailable, List[JWK]] =
     ZIO.uninterruptibleMask { restore =>
@@ -167,7 +167,15 @@ object RemoteSigningKeyRepository {
 
   private val Unavailable: AuthError.Unavailable = new AuthError.Unavailable("signing keys")
 
-  private final case class LoadedKeys(keys: List[JWK], at: Instant)
+  private final case class LoadedKeys(keys: List[JWK], at: Instant) {
+
+    // Index each immutable snapshot once. Several signing keys may share the same identifier.
+    private val byId = keys.groupBy(key => Option(key.getKeyID))
+
+    def matching(id: Option[String]): List[JWK] =
+      if (id.isEmpty) keys else byId.getOrElse(id, Nil)
+
+  }
 
   private final case class ReloadAttempt(at: Instant, succeeded: Boolean)
 

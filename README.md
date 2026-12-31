@@ -308,6 +308,7 @@ mistake by name, and stops with status 1.
 | `DATABASE_POOL_SIZE` | `8` | Connections of each server. Not measured |
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where the server listens |
 | `METRICS_HOST`, `METRICS_PORT` | `0.0.0.0`, `9464` | Where Prometheus reads the metrics. The port must differ from `PORT` |
+| `NETTY_THREADS` | zio-http default | Optional API event-loop thread count, 1 to 256. The metrics server has its own thread. |
 | `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Not measured |
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
@@ -494,9 +495,20 @@ files and socket errors. RATE controls the proof supply (default 65,000 per seco
 request rate. Warmup and measurement default to four seconds each. Shorten runs if proof generation takes so long that the nonce or proofs expire.
 The p95 column uses microseconds. The median and p99 columns include their units.
 
+To measure multiple JVMs on one machine, run `INSTANCES=2 THREADS=4 SCENARIOS=dpop bench/loadtest/run.sh`.
+Each instance uses the same nonce key, public URL, authorization server and PostgreSQL database.
+The client distributes threads evenly across the API ports, starting at 18080. Metrics ports start
+at 19464. Keep total connections and threads fixed between runs. Separate JVMs on one machine
+still share its CPU and disk. This setup excludes load-balancer overhead.
+
+Compare one setting at a time. `NETTY_THREADS=2` changes the API event loops, while
+`SERVER_OPTIONS="-XX:ActiveProcessorCount=4"` changes the JVM's view of available processors.
+`LOG_LEVEL=warn` excludes successful request logs and other info messages. Keep info logging enabled
+when the request audit trail is required. Compare successful throughput, tail latency and CPU per request.
+
 Use `sbt --client "bench/Jmh/run"` to measure individual operations. For example,
-`sbt --client "bench/Jmh/run -prof gc MetricsBench"` reports time and allocation for an instrumented route
-and a timed database effect. Both use in-process work with no network or database I/O.
+`sbt --client "bench/Jmh/run -prof gc MetricsBench"` reports time and allocation for an instrumented route,
+the combined HTTP middleware and a timed database effect. These use in-process work with no network or database I/O.
 
 Requests with a DPoP proof on an Apple M1 (8 cores) that also ran the client and the database, with 64 connections:
 

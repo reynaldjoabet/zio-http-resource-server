@@ -39,12 +39,15 @@ object RequestIdMiddleware {
       )
     )
 
-  private def requestIdOf(request: Request): UIO[RequestId] =
-    request.headers.rawHeaders(HeaderName).toList match {
-      case headerValue :: Nil =>
-        RequestId.either(headerValue).fold(_ => newRequestId, ZIO.succeed(_))
-      case _ => newRequestId
+  private def requestIdOf(request: Request): UIO[RequestId] = {
+    val values = request.headers.rawHeaders(HeaderName).iterator
+    if (!values.hasNext) newRequestId
+    else {
+      val value = values.next()
+      if (values.hasNext) newRequestId
+      else RequestId.either(value).fold(_ => newRequestId, ZIO.succeed(_))
     }
+  }
 
   private val newRequestId: UIO[RequestId] = ZIO.succeed {
     val rng = ThreadLocalRandom.current()

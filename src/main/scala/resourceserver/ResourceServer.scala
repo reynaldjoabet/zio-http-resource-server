@@ -4,6 +4,7 @@ import java.util.concurrent.TimeUnit.SECONDS
 
 import zio.*
 import zio.http.{Client, ClientSSLConfig, Server}
+import zio.http.netty.NettyConfig
 
 import resourceserver.client.introspection.*
 import resourceserver.client.keys.*
@@ -151,7 +152,8 @@ object ResourceServer {
             requestVerifier,
             serverConfig.publicUrl,
             metadataUrl,
-            refusalLog
+            refusalLog,
+            logAnswersAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal
           )
         )
       metadataRoutes = MetadataRoutes(
@@ -182,9 +184,16 @@ object ResourceServer {
                        )
                      )
                  )
-                 .provideLayer(
-                   ZLayer.succeed(settings(serverConfig, definition.largeBodies)) >>> Server.live
-                 )
+                 .provideLayer {
+                   val config = ZLayer.succeed(settings(serverConfig, definition.largeBodies))
+                   serverConfig.nettyThreads match {
+                     case None    => config >>> Server.live
+                     case Some(n) =>
+                       (config ++ ZLayer.succeed(
+                         NettyConfig.default.maxThreads(n)
+                       )) >>> Server.customized
+                   }
+                 }
                  .mapError(StartupFailure("Server", _))
     } yield never
 

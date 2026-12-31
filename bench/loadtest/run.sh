@@ -10,6 +10,9 @@
 #   PG_OPTIONS="-c wal_sync_method=fsync_writethrough" ...      # macOS: really waits for the disk
 #   SCENARIOS="dpop" PROFILE=/tmp/jfr ...              # also records each scenario with Java Flight Recorder
 #
+#   INSTANCES=2 THREADS=4 SCENARIOS=dpop bench/loadtest/run.sh   # shared PostgreSQL, fixed total concurrency
+#   LOG_LEVEL=warn SERVER_OPTIONS="-XX:ActiveProcessorCount=4" SCENARIOS=dpop bench/loadtest/run.sh
+#
 # Scenarios:
 #   health       the HTTP server alone, without our limits, logs and metrics
 #   refused      no token: what everything around the checks costs
@@ -40,16 +43,38 @@ PG_BIN=${PG_BIN:-/opt/homebrew/opt/postgresql@19/bin}
 PG_OPTIONS=${PG_OPTIONS:-}
 export PATH="$PG_BIN:$PATH"
 
+INSTANCES=${INSTANCES:-1}
+if [[ ! "$INSTANCES" =~ ^[1-9][0-9]*$ || ! "$THREADS" =~ ^[1-9][0-9]*$ || ! "$CONNECTIONS" =~ ^[1-9][0-9]*$ ]] ||
+   (( INSTANCES > 16 || THREADS % INSTANCES != 0 || CONNECTIONS < THREADS )); then
+  echo "Use 1-16 instances, a multiple of that many threads and at least one connection per thread" >&2
+  exit 1
+fi
+if (( INSTANCES > 1 )); then
+  for scenario in $SCENARIOS; do
+    [[ "$scenario" == dpop || "$scenario" == dpop-uncached ]] || {
+      echo "Multiple instances require PostgreSQL and dpop or dpop-uncached" >&2; exit 1
+    }
+  done
+fi
 PORT=18080
 PG_PORT=55432
 ADDRESS="http://127.0.0.1:$PORT"
 RESULTS="$WORK/results.txt"
-SERVER_PID=""
+SERVER_PIDS=()
 AUTHORIZATION_PID=""
+
+stop_servers() {
+  if (( ${#SERVER_PIDS[@]} )); then
+    local pid
+    for pid in "${SERVER_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+    for pid in "${SERVER_PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+    SERVER_PIDS=()
+  fi
+}
 
 cleanup() {
   set +e
-  [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" && wait "$SERVER_PID"
+  stop_servers
   [[ -n "$AUTHORIZATION_PID" ]] && kill "$AUTHORIZATION_PID" && wait "$AUTHORIZATION_PID"
   [[ -f "$WORK/pg/postmaster.pid" ]] && pg_ctl -D "$WORK/pg" -m fast stop
 } >/dev/null 2>&1
@@ -76,13 +101,14 @@ for _ in $(seq 60); do [[ -f "$WORK/server.env" ]] && break; sleep 0.5; done
 [[ -f "$WORK/server.env" ]] || { cat "$WORK/authorization.log" >&2; exit 1; }
 NONCE_KEY=$(openssl rand -base64 32)
 
-start_server() { # folder of the build, PROOF_STORE, INTROSPECTION_CACHE_SECONDS
+start_server() { # build folder, proof store, cache seconds, instance index
+  local port=$((PORT + $4)) log="$WORK/server-$4.log"
   # shellcheck disable=SC2086
   (
     set -a
     # shellcheck disable=SC1091
     source "$WORK/server.env"
-    HOST=127.0.0.1 PORT=$PORT METRICS_HOST=127.0.0.1 METRICS_PORT=19464 PUBLIC_URL=https://api.example/v1
+    HOST=127.0.0.1 PORT=$port METRICS_HOST=127.0.0.1 METRICS_PORT=$((19464 + $4)) PUBLIC_URL=https://api.example/v1
     ISSUER=https://as.example AUDIENCE=https://api.example CLIENT_ID=api DPOP_NONCE_KEY=$NONCE_KEY
     ENVIRONMENT=development PROOF_STORE=$2 SHUTDOWN_DRAIN_SECONDS=0 INTROSPECTION_CACHE_SECONDS=$3
     DATABASE_HOST=127.0.0.1 DATABASE_PORT=$PG_PORT DATABASE_NAME=postgres DATABASE_USER=api
@@ -91,21 +117,20 @@ start_server() { # folder of the build, PROOF_STORE, INTROSPECTION_CACHE_SECONDS
       -XX:+UnlockDiagnosticVMOptions -XX:+DebugNonSafepoints \
       -Djavax.net.ssl.trustStore="$WORK/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit \
       $SERVER_OPTIONS -cp "$1/lib/*" resourceserver.Main
-  ) >"$WORK/server.log" 2>&1 &
-  SERVER_PID=$!
+  ) >"$log" 2>&1 &
+  SERVER_PIDS+=("$!")
   for _ in $(seq 60); do
-    curl -fs "$ADDRESS/health/ready" >/dev/null 2>&1 && return
+    kill -0 "${SERVER_PIDS[$4]}" 2>/dev/null || break
+    curl -fs "http://127.0.0.1:$port/health/ready" >/dev/null 2>&1 && return
     sleep 0.5
   done
-  tail -20 "$WORK/server.log" >&2
+  tail -20 "$log" >&2
   exit 1
 }
 
-stop_server() { kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null || true; SERVER_PID=""; }
-
 # Processor time in seconds, from [[dd-]hh:]mm:ss.cc
 seconds() { awk '{ n = split($1, part, /[-:]/); s = 0; for (i = 1; i <= n; i++) s = s * (i == 2 && n == 4 ? 24 : 60) + part[i]; sum += s } END { print sum + 0 }'; }
-server_time() { ps -o time= -p "$SERVER_PID" | seconds; }
+server_time() { local IFS=,; ps -o time= -p "${SERVER_PIDS[*]}" | seconds; }
 # Also of the processes that have ended, such as those of an earlier server, so only a difference means something
 database_time() { ps -Ao time=,command= | grep -E "[p]ostgres(:|.* -D $WORK)" | seconds; }
 
@@ -120,7 +145,7 @@ load() { # scenario, seconds
     health) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/health/live" ;;
     refused) wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency "$ADDRESS/me" ;;
     dpop|dpop-memory|dpop-uncached)
-      wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency -s "$HERE/dpop.lua" "$ADDRESS" -- "$WORK" "$THREADS"
+      RS_INSTANCES="$INSTANCES" RS_BASE_PORT="$PORT" wrk -t"$THREADS" -c"$CONNECTIONS" -d"$2" --latency -s "$HERE/dpop.lua" "$ADDRESS" -- "$WORK" "$THREADS"
       ;;
     *) echo "Unknown scenario: $1" >&2; exit 1 ;;
   esac
@@ -140,15 +165,22 @@ measure() { # round, name of the build, scenario
   fi
   # Do not profile the server sitting idle while the client signs the next batch.
   prepare "$3" "$DURATION"
-  [[ -n "$PROFILE" ]] && jcmd "$SERVER_PID" JFR.start name=load settings=profile >/dev/null
+  local pid
+  if [[ -n "$PROFILE" ]]; then
+    for pid in "${SERVER_PIDS[@]}"; do
+      jcmd "$pid" JFR.start name=load settings=profile >/dev/null
+    done
+  fi
   before_load
   load "$3" "$DURATION" >"$WORK/wrk.txt"
   local server database
   server=$(server_time) database=$(database_time)
   if [[ -n "$PROFILE" ]]; then
     mkdir -p "$PROFILE"
-    jcmd "$SERVER_PID" JFR.dump name=load filename="$PROFILE/$2-$3-$1.jfr" >/dev/null
-    jcmd "$SERVER_PID" JFR.stop name=load >/dev/null
+    for pid in "${SERVER_PIDS[@]}"; do
+      jcmd "$pid" JFR.dump name=load filename="$PROFILE/$2-$3-$1-$pid.jfr" >/dev/null
+      jcmd "$pid" JFR.stop name=load >/dev/null
+    done
   fi
   awk -v round="$1" -v build="$2" -v scenario="$3" \
     -v server="$server" -v server_before="$(cat "$WORK/server-time")" \
@@ -185,15 +217,17 @@ for round in $(seq "$ROUNDS"); do
       [[ "$scenario" == dpop-uncached ]] && cache_seconds=0
       [[ "$scenario" == dpop-memory ]] && required_proof_store=memory
       if [[ "$active_config" != "$required_proof_store-$cache_seconds" ]]; then
-        [[ -n "$SERVER_PID" ]] && stop_server
-        start_server "${build#*=}" "$required_proof_store" "$cache_seconds"
+        stop_servers
+        for ((i=0; i<INSTANCES; i++)); do
+          start_server "${build#*=}" "$required_proof_store" "$cache_seconds" "$i"
+        done
         active_config="$required_proof_store-$cache_seconds"
       fi
       measure "$round" "${build%%=*}" "$scenario"
     done
-    stop_server
+    stop_servers
     sql -c "TRUNCATE used_proof"
   done
 done
-grep -hoE '"(ERROR|WARN)[^}]*' "$WORK/server.log" | sort | uniq -c | sort -rn | head -5 >&2 || true
+grep -hoE '"(ERROR|WARN)[^}]*' "$WORK"/server-*.log | sort | uniq -c | sort -rn | head -5 >&2 || true
 echo "Results: $RESULTS" >&2

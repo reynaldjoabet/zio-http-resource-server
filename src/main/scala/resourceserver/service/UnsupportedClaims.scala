@@ -16,13 +16,10 @@ private[service] object UnsupportedClaims {
       act: Option[UnreadMember],
       policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): Either[AccessTokenError, Unit] =
-    List(
-      Option.unless(policy.allowAuthorizationDetails)(
-        "authorization_details" -> authorizationDetails
-      ),
-      Option.unless(policy.allowAct)("act" -> act)
-    ).flatten
-      .collectFirst { case (name, Some(_)) => AccessTokenError.UnsupportedClaim(name) }
-      .toLeft(())
+    if (!policy.allowAuthorizationDetails && authorizationDetails.isDefined)
+      Left(AccessTokenError.UnsupportedClaim("authorization_details"))
+    else if (!policy.allowAct && act.isDefined)
+      Left(AccessTokenError.UnsupportedClaim("act"))
+    else Right(())
 
 }

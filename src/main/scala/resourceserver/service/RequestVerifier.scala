@@ -5,7 +5,7 @@ import java.time.Instant
 import zio.{Clock, IO, URLayer, ZIO, ZLayer}
 
 import resourceserver.model.{AccessRequirement, AuthScheme, RefusedRequest, VerifiedRequest}
-import resourceserver.model.dpop.{DpopNonce, ReceivedRequest}
+import resourceserver.model.dpop.ReceivedRequest
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.jose.JwkThumbprint
 import resourceserver.model.token.{
@@ -76,16 +76,15 @@ object RequestVerifier {
         receivedRequest: ReceivedRequest,
         required: AccessRequirement
     ): IO[RefusedRequest, VerifiedRequest] =
-      for {
-        (accessToken, accessTokenClaims) <-
-          ZIO
-            .fromEither(readAccessToken(authorizationHeaders))
-            .flatMap(token => tokenVerifier.verify(token).map((token, _)))
-            .mapError(RefusedRequest(_, None))
-        (verifiedClaims, nextNonce) <-
-          checkAccess(accessToken, accessTokenClaims, proofHeaders, receivedRequest, required)
-            .mapError(RefusedRequest(_, Some(accessTokenClaims)))
-      } yield VerifiedRequest(verifiedClaims, nextNonce)
+      ZIO
+        .fromEither(readAccessToken(authorizationHeaders))
+        .mapError(RefusedRequest(_, None))
+        .flatMap { token =>
+          tokenVerifier.verify(token).mapError(RefusedRequest(_, None)).flatMap { claims =>
+            checkAccess(token, claims, proofHeaders, receivedRequest, required)
+              .mapError(RefusedRequest(_, Some(claims)))
+          }
+        }
 
     /**
       * What a valid token still needs. Gives the enriched claims and the nonce for the next
@@ -97,7 +96,7 @@ object RequestVerifier {
         proofHeaders: List[String],
         receivedRequest: ReceivedRequest,
         required: AccessRequirement
-    ): IO[AuthError, (AccessTokenClaims, Option[DpopNonce])] =
+    ): IO[AuthError, VerifiedRequest] =
       for {
         key <- ZIO.fromEither(boundKey(accessTokenClaims))
         _   <- ZIO
@@ -115,13 +114,16 @@ object RequestVerifier {
         _                     <- ZIO
                .fail(AuthError.InsufficientScope(required.scope))
                .unless(accessTokenClaims.scope.exists(_.includes(required.scope)))
-        now <- Clock.instant
-        _   <- ZIO.foreachDiscard(required.login)(login =>
-               ZIO
-                 .fail(AuthError.InsufficientUserAuthentication(login))
-                 .unless(meetsLoginRequirements(accessTokenClaims, login, now))
-             )
-      } yield (
+        _ <- required.login match {
+               case None        => ZIO.unit
+               case Some(login) =>
+                 Clock.instant.flatMap(now =>
+                   ZIO
+                     .fail(AuthError.InsufficientUserAuthentication(login))
+                     .unless(meetsLoginRequirements(accessTokenClaims, login, now))
+                 )
+             }
+      } yield VerifiedRequest(
         accessTokenClaims.withRawIntrospectionClaims(introspectionResponse.rawClaims),
         nextNonce
       )
@@ -145,12 +147,15 @@ object RequestVerifier {
       authorizationHeaders match {
         case Nil           => Left(AuthError.NoCredentials)
         case header :: Nil =>
-          val (name, rest) = header.span(_ != ' ')
+          val space = header.indexOf(' ')
+          val name  = if (space < 0) header else header.substring(0, space)
           AuthScheme.either(name) match {
             case Left(_)                                         => Left(AuthError.InvalidRequest)
             case Right(scheme) if scheme.sameAs(AuthScheme.DPoP) =>
-              rest
-                .dropWhile(_ == ' ')
+              var start = if (space < 0) header.length else space + 1
+              while (start < header.length && header.charAt(start) == ' ') start += 1
+              header
+                .substring(start)
                 .refineEither[Token68]
                 .flatMap(AccessToken.either)
                 .left

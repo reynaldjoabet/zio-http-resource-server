@@ -1,6 +1,6 @@
 package resourceserver.http.middleware
 
-import zio.http.Response
+import zio.http.{Header, Headers, Response}
 
 import resourceserver.http.ApiRoutes
 
@@ -11,12 +11,15 @@ import resourceserver.http.ApiRoutes
   */
 object SecurityHeadersMiddleware {
 
+  private val securityHeaders = Headers(
+    Header.Custom("X-Content-Type-Options", "nosniff"),
+    Header.Custom("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+  )
+
   def withSecurityHeaders(routes: ApiRoutes): ApiRoutes =
     routes.transform(_.transform(_.mapError(addHeaders).map(addHeaders)))
 
   private def addHeaders(response: Response): Response =
-    response
-      .addHeader("X-Content-Type-Options", "nosniff")
-      .addHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    response.addHeaders(securityHeaders)
 
 }

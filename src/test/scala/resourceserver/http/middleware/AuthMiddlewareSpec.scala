@@ -48,14 +48,16 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
     */
   private def protect(
       requestVerifier: RequestVerifier,
-      begun: Option[Promise[Nothing, Unit]] = None
+      begun: Option[Promise[Nothing, Unit]] = None,
+      logAnswersAtInfo: Boolean = true
   ): UIO[ApiRoutes] =
     RefusalLog.make.map(refusalLog =>
       AuthMiddleware(
         requestVerifier,
         PublicUrl("https://api.example"),
         HttpsUrl("https://api.example/.well-known/oauth-protected-resource"),
-        refusalLog
+        refusalLog,
+        logAnswersAtInfo
       ).protect(OAuthScope(ScopeToken("accounts:read")))(
         Routes(
           Method.GET / "accounts" / zio.http.string("id") -> handler((id: String, _: Request) =>
@@ -91,6 +93,17 @@ object AuthMiddlewareSpec extends ZIOSpecDefault {
   private val logSize = ZTestLogger.logOutput.map(_.size)
 
   def spec = suite("AuthMiddleware")(
+    test("disabling info access logs keeps the sender on application logs") {
+      for {
+        routes  <- protect(accepts, logAnswersAtInfo = false)
+        offset  <- logSize
+        _       <- get(routes, "found")
+        entries <- lines(offset)
+      } yield assertTrue(
+        entries.map(_.message) == List("Working"),
+        entries.map(_.details) == List(sender)
+      )
+    },
     test("logs who sent each request that it lets through, and what came of it") {
       ZIO
         .foreach(List("found" -> "200", "missing" -> "404", "broken" -> "failed")) { (id, status) =>

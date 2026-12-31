@@ -42,7 +42,8 @@ final case class ServerConfig(
     proofStore: ProofStoreConfig,
     environment: Environment,
     logLevel: LogLevel = LogLevel.Info,
-    proofCleanupBatches: Int = 200
+    proofCleanupBatches: Int = 200,
+    nettyThreads: Option[Int] = None
 )
 
 object ServerConfig {
@@ -106,6 +107,11 @@ object ServerConfig {
           Either.cond(count >= 1 && count <= 10000, count, "Should be between 1 and 10000")
         )
         .withDefault(200) ++
+      SettingReader
+        .number("NETTY_THREADS")(count =>
+          Either.cond(count >= 1 && count <= 256, count, "Should be between 1 and 256")
+        )
+        .optional ++
       environment.switch(
         Environment.Production -> proofStore(Environment.Production)
           .map(_ -> Environment.Production),
@@ -127,6 +133,7 @@ object ServerConfig {
               dpopNonceConfig,
               logLevel,
               cleanupBatches,
+              nettyThreads,
               (proofStoreConfig, environment)
             ) =>
           ServerConfig(
@@ -144,7 +151,8 @@ object ServerConfig {
             proofStoreConfig,
             environment,
             logLevel,
-            cleanupBatches
+            cleanupBatches,
+            nettyThreads
           )
       }
       .mapOrFail(serverConfig =>

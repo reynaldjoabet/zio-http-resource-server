@@ -34,7 +34,8 @@ final class AuthMiddleware(
     requestVerifier: RequestVerifier,
     publicUrl: PublicUrl,
     metadataUrl: HttpsUrl,
-    refusalLog: RefusalLog
+    refusalLog: RefusalLog,
+    logAnswersAtInfo: Boolean = true
 ) {
 
   /**
@@ -118,13 +119,15 @@ final class AuthMiddleware(
     Handler.scoped[AccessTokenClaims](
       Handler.fromFunctionZIO[Request](request =>
         ZIO.serviceWithZIO[AccessTokenClaims](accessTokenClaims =>
-          handler(request).onExit(exit =>
-            ZIO.logInfo("Request answered") @@ LogContext.details(
-              "method" -> request.method.name,
-              "route"  -> route,
-              "status" -> status(exit)
-            )
-          ) @@ LogContext.details(RefusalLog.senderOf(accessTokenClaims)*)
+          (if (!logAnswersAtInfo) handler(request)
+           else
+             handler(request).onExit(exit =>
+               ZIO.logInfo("Request answered") @@ LogContext.details(
+                 "method" -> request.method.name,
+                 "route"  -> route,
+                 "status" -> status(exit)
+               )
+             )) @@ LogContext.details(RefusalLog.senderOf(accessTokenClaims)*)
         )
       )
     )

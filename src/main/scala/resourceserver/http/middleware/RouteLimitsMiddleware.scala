@@ -41,7 +41,7 @@ object RouteLimitsMiddleware {
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            (if (headerBytes(request) > MaxHeaderBytes)
+            (if (headersTooLarge(request))
                refuse(ApiError.HeadersTooLarge)
              else handler(request))
               // Return on timeout while the handler holds its permit through cleanup.
@@ -64,9 +64,14 @@ object RouteLimitsMiddleware {
   private def refuse(apiError: ApiError): UIO[Response] =
     RefusalCounter.count(apiError).as(apiError.response)
 
-  private def headerBytes(request: Request): Int =
-    request.headers.iterator
-      .map(header => header.headerName.length + header.renderedValue.length)
-      .sum
+  private def headersTooLarge(request: Request): Boolean = {
+    var remaining = MaxHeaderBytes
+    val headers   = request.headers.iterator
+    while (remaining >= 0 && headers.hasNext) {
+      val header = headers.next()
+      remaining -= header.headerName.length + header.renderedValue.length
+    }
+    remaining < 0
+  }
 
 }
