@@ -94,6 +94,28 @@ object RequestLimitMiddlewareSpec extends ZIOSpecDefault {
         next <- send
       } yield assertTrue(next == 200)
     },
+    test("timeout responds while cleanup still holds the permit") {
+      for {
+        begun  <- Promise.make[Nothing, Unit]
+        finish <- Promise.make[Nothing, Unit]
+        send   <- server(
+                  begun
+                    .succeed(())
+                    .flatMap(first =>
+                      if (first) ZIO.never.ensuring(finish.await) else ZIO.succeed(Response.ok)
+                    )
+                )
+        first  <- send.fork
+        _      <- begun.await
+        _      <- TestClock.adjust(11.seconds)
+        ended  <- first.poll
+        busy   <- send
+        _      <- finish.succeed(())
+        status <- first.join
+        _      <- TestClock.adjust(Duration.Zero)
+        next   <- send
+      } yield assertTrue(ended.isDefined, status == 503, busy == 503, next == 200)
+    },
     test("ends a request that takes too long, and gives its place back") {
       for {
         begun <- Promise.make[Nothing, Unit]

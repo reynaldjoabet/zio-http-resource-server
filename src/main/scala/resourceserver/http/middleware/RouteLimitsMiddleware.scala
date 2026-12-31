@@ -44,6 +44,8 @@ object RouteLimitsMiddleware {
             (if (headerBytes(request) > MaxHeaderBytes)
                refuse(ApiError.HeadersTooLarge)
              else handler(request))
+              // Return on timeout while the handler holds its permit through cleanup.
+              .disconnect
               .timeoutTo(refuse(ApiError.TookTooLong))(ZIO.succeed(_))(timeout)
               .flatten
               .catchAllCause(cause =>

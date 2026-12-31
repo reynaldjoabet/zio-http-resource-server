@@ -12,22 +12,21 @@ object LogLevelSetting {
 
   private val Setting = "LOG_LEVEL"
 
+  private val levels = Map(
+    "debug" -> LogLevel.Debug,
+    "info"  -> LogLevel.Info,
+    "warn"  -> LogLevel.Warning,
+    "error" -> LogLevel.Error
+  )
+
+  private def parse(value: String): Option[LogLevel] = levels.get(value.toLowerCase(Locale.ROOT))
+
   val config: Config[LogLevel] =
     SettingReader
-      .oneOf(Setting)(
-        "debug" -> LogLevel.Debug,
-        "info"  -> LogLevel.Info,
-        "warn"  -> LogLevel.Warning,
-        "error" -> LogLevel.Error
-      )
+      .text(Setting)(value => parse(value).toRight("Should be one of: debug, info, warn, error"))
       .withDefault(LogLevel.Info)
 
   def from(environment: Map[String, String]): LogLevel =
-    environment.get(Setting).map(_.toLowerCase(Locale.ROOT)) match {
-      case Some("debug") => LogLevel.Debug
-      case Some("warn")  => LogLevel.Warning
-      case Some("error") => LogLevel.Error
-      case _             => LogLevel.Info
-    }
+    environment.get(Setting).flatMap(parse).getOrElse(LogLevel.Info)
 
 }

@@ -77,7 +77,7 @@ object ServerConfigSpec extends ZIOSpecDefault {
           "CLIENT_ASSERTION_AUDIENCE"   -> "https://as.example/introspect",
           "DPOP_NONCE_PREVIOUS_KEY"     -> nonceKey,
           "DATABASE_TLS"                -> "disabled",
-          "LOG_LEVEL"                   -> "debug"
+          "LOG_LEVEL"                   -> "DEBUG"
         )
       ).map(serverConfig =>
         assertTrue(

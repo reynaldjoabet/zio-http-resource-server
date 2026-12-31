@@ -55,9 +55,8 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
   def beforeStart(@unused config: C): Task[Unit] = ZIO.unit
 
   /**
-    * One JSON object for each line, also for the libraries. Formatting and stdout writes run
-    * asynchronously on a dedicated writer thread so ZIO worker threads never contend on
-    * `System.out` or spend CPU escaping JSON.
+    * One JSON object for each line, also for the libraries. Formatting and stdout writes run on a
+    * dedicated thread. A full queue backpressures producers until space is available.
     */
   override val bootstrap: ZLayer[ZIOAppArgs, Any, Any] = {
     val level      = LogLevelSetting.from(sys.env)
@@ -124,7 +123,7 @@ abstract class ResourceServerApp[C](config: Config[C], serverConfig: C => Server
 
 private object ResourceServerApp {
 
-  private final case class LogEntry(
+  private[resourceserver] final case class LogEntry(
       timestampMillis: Long,
       level: String,
       thread: String,
@@ -137,11 +136,14 @@ private object ResourceServerApp {
     * Single-consumer buffered JSON formatter and writer for stdout. Offloads JSON serialization and
     * syscalls off ZIO worker threads while flushing cleanly on shutdown.
     */
-  private final class AsyncJsonOut {
+  private[resourceserver] final class AsyncJsonOut(
+      sink: java.io.OutputStream = java.lang.System.out,
+      capacity: Int = 65_536
+  ) {
 
-    private val queue   = ArrayBlockingQueue[LogEntry](65_536)
+    private val queue   = ArrayBlockingQueue[LogEntry](capacity)
     private val running = AtomicBoolean(true)
-    private val out     = BufferedOutputStream(java.lang.System.out, 64 * 1024)
+    private val out     = BufferedOutputStream(sink, 64 * 1024)
     private val batch   = java.util.ArrayList[LogEntry](256)
     private val buffer  = new java.lang.StringBuilder(512)
 
@@ -174,15 +176,29 @@ private object ResourceServerApp {
 
     private val _ = worker
 
-    def enqueue(entry: LogEntry): Unit = {
-      val _ = queue.offer(entry)
+    private var warned = false
+
+    def enqueue(entry: LogEntry): Unit = synchronized {
+      if (!running.get) throw IllegalStateException("JSON logger closed")
+      if (!queue.offer(entry)) {
+        if (!warned) {
+          warned = true
+          java.lang.System.err.println("JSON log queue full, waiting for stdout")
+        }
+        var interrupted = false
+        var pending     = true
+        while (pending) {
+          if (!worker.isAlive) throw IllegalStateException("JSON log writer stopped")
+          try pending = !queue.offer(entry, 100, TimeUnit.MILLISECONDS)
+          catch { case _: InterruptedException => interrupted = true }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
+      }
     }
 
     def close(): Unit = {
-      running.set(false)
-      try worker.join(2000L)
-      catch { case _: InterruptedException => () }
-      out.flush()
+      synchronized(running.set(false))
+      worker.join()
     }
 
     private def writeEntry(entry: LogEntry): Unit = {

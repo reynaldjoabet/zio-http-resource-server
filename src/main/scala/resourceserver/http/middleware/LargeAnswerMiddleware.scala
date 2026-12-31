@@ -48,9 +48,8 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
       response.body.asChunk.orDie.flatMap { bytes =>
         ZIO
           .acquireRelease(tryReserve(bytes.size))(reserved =>
-            unsentBytes
-              .updateAndGet(_ - bytes.size)
-              .flatMap(total => unsentBytesGauge.set(total.toDouble))
+            (unsentBytes.update(_ - bytes.size) *> unsentBytesGauge
+              .incrementBy(-bytes.size.toDouble))
               .when(reserved)
           )
           .flatMap { reserved =>
@@ -65,12 +64,10 @@ final class LargeAnswerMiddleware private (unsentBytes: Ref[Long], limit: ByteLi
   private def tryReserve(bytes: Int): UIO[Boolean] =
     unsentBytes
       .modify(reservedBytes =>
-        if (reservedBytes + bytes <= limit) ((true, reservedBytes + bytes), reservedBytes + bytes)
-        else ((false, reservedBytes), reservedBytes)
+        if (reservedBytes + bytes <= limit) (true, reservedBytes + bytes)
+        else (false, reservedBytes)
       )
-      .flatMap((reserved, total) =>
-        unsentBytesGauge.set(total.toDouble).when(reserved).as(reserved)
-      )
+      .flatMap(reserved => unsentBytesGauge.incrementBy(bytes.toDouble).when(reserved).as(reserved))
 
 }
 
@@ -98,7 +95,6 @@ object LargeAnswerMiddleware {
 
   def make(byteLimit: ByteLimit): UIO[LargeAnswerMiddleware] =
     maxUnsentBytesGauge.set(byteLimit.toDouble) *>
-      unsentBytesGauge.set(0.0) *>
       Ref.make(0L).map(LargeAnswerMiddleware(_, byteLimit))
 
   private def pieces(body: Body, bytes: Chunk[Byte]): Body = {

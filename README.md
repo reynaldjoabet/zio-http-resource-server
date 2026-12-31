@@ -70,7 +70,8 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
 - **Custom token claims & `authorization_details`:** routes can lazily decode additional JWT claims via
   `claims.decodeCustomClaims[A]` and introspection claims via `claims.decodeIntrospectionClaims[A]`. Pass
   `tokenClaimsPolicy = TokenClaimsPolicy(allowAuthorizationDetails = true)` (or `allowAct = true`) in `ApiDefinition.of`
-  only when routes enforce those claims.
+  only when routes enforce those claims. Raw JWT and introspection payloads larger than 8 KiB
+  remain available to the current request but bypass their respective caches.
 - **Large bodies:** a body can have at most 64 KB. For a route that takes files, give `ApiDefinition` a
   `LargeBodies(limit, isTakenBy)` as its third argument. Everything else keeps the usual limit. A file is in memory as
   a whole, so limit how many can come at once.
@@ -86,7 +87,9 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
   time and for the size of the answer. Build its client with `CommonHttpClient.verifying`, which checks certificates.
   It calls any address that it is given, also inside your network, so check one that a user can choose. `post` is
   never sent twice; use `put` and `delete` only where doing it twice has the same result.
-- **Migration:** copy `V1__used_proofs.sql` into the migrations of the application, and give its database user the
+- **Logging:** The JSON writer drains queued entries on shutdown. If all 65,536 slots fill,
+  the server warns once on stderr and logging waits for stdout to catch up.
+- **Migration:** apply V1__used_proofs.sql and V2__tune_used_proofs.sql in order, and give its database user the
   rights in `src/main/resources/db/migration/afterMigrate.sql`.
 
 `src/test/scala/application/ApplicationSpec.scala` is a small application with a database.
@@ -306,7 +309,7 @@ mistake by name, and stops with status 1.
 | `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Not measured |
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` (case insensitive) |
 | `ENVIRONMENT` | `production` | `development` allows `PROOF_STORE=memory` |
 | `PROOF_STORE` | `postgres` | `memory` needs no database, but is only safe with a single server that never restarts |
 
