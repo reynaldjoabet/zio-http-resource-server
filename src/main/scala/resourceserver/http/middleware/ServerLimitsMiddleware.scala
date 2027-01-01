@@ -49,15 +49,13 @@ object ServerLimitsMiddleware {
                 .timeout(timeout)
                 .someOrElseZIO(respondWithError(ApiError.TimedOut))
                 .catchAllCause(cause =>
-                  if (cause.isInterruptedOnly) ZIO.refailCause(cause.stripFailures)
-                  else
-                    cause.failureOrCause match {
-                      case Left(response) => ZIO.succeed(response)
-                      case Right(defect)  =>
-                        ZIO.logErrorCause("Request failed", defect) *> respondWithError(
-                          ApiError.Internal
-                        )
-                    }
+                  cause.failureOrCause match {
+                    case Left(response) => ZIO.succeed(response)
+                    case Right(defect)  =>
+                      ZIO.logErrorCause("Request failed", defect) *> respondWithError(
+                        ApiError.Internal
+                      )
+                  }
                 )
           )
         )

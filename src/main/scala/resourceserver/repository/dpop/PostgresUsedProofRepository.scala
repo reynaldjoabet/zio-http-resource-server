@@ -273,10 +273,7 @@ object PostgresUsedProofRepository {
                  .when(count > 0)
              )
              // The next round deletes them
-             .catchAllCause(cause =>
-               if (cause.isInterruptedOnly) ZIO.refailCause(cause.stripFailures)
-               else ZIO.logErrorCause("Expired proofs not deleted", cause)
-             )
+             .catchAllCause(cause => ZIO.logErrorCause("Expired proofs not deleted", cause))
              .schedule(Schedule.spaced(CleanupInterval).jittered)
              .forkScoped
     } yield repository

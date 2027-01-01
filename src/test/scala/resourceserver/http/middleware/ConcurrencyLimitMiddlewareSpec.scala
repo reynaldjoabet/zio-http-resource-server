@@ -145,18 +145,6 @@ object ConcurrencyLimitMiddlewareSpec extends ZIOSpecDefault {
         body <- ZIO.scoped(routes.runZIO(request).flatMap(_.body.asString))
       } yield assertTrue(body.contains("internal_error"), !body.contains("secret"))
     },
-    test("propagates pure interruption without turning it into a 500 response") {
-      for {
-        concurrencyLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(1))
-        routes                      = ServerLimitsMiddleware
-                   .withLimits(
-                     ApiRoutes.public(Routes(Method.GET / "" -> handler(ZIO.interrupt))),
-                     concurrencyLimitMiddleware
-                   )
-                   .routes
-        exit <- ZIO.scoped(routes.runZIO(request)).exit
-      } yield assertTrue(exit.isInterrupted)
-    },
     test("still answers 500 when a defect accompanies interruption") {
       for {
         concurrencyLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(1))

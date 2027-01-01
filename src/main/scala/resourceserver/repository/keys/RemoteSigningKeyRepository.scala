@@ -142,11 +142,7 @@ final class RemoteSigningKeyRepository private (
       )
       .as(true)
       .catchAllCause(cause =>
-        if (cause.isInterruptedOnly) ZIO.refailCause(cause.stripFailures)
-        else
-          ZIO
-            .logErrorCause("Signing keys not refreshed, the old ones stay in use", cause)
-            .as(false)
+        ZIO.logErrorCause("Signing keys not refreshed, the old ones stay in use", cause).as(false)
       )
 
 }
