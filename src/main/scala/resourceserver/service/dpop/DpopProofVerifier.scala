@@ -37,6 +37,21 @@ import com.nimbusds.jose.JOSEException
 /**
   * Checks a DPoP proof that came with an access token, as RFC 9449 section 4.3 says. It must have a
   * nonce of ours (section 9).
+  *
+  * The authorization server gets proofs too, but never the same ones, because the client signs a
+  * new proof for each request:
+  *
+  *   - To get or refresh a token (section 5), the proof names the token endpoint in `htu` and needs
+  *     no `ath`. The authorization server binds the new token to the key of the proof (`cnf.jkt`,
+  *     section 6.1).
+  *   - To call this API (section 7), the proof names the address of the route in `htu` and the hash
+  *     of the access token in `ath`. This server checks that the proof is signed with the key that
+  *     the token is bound to.
+  *
+  * The client uses the same key for both, so a stolen access token is of no use without that key. A
+  * proof for one server is refused by the other, because `htu` is different. Each server has its
+  * own nonces and has to refuse used proofs itself: the authorization server never sees those that
+  * are sent here.
   */
 trait DpopProofVerifier {
 
