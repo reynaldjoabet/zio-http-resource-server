@@ -9,12 +9,7 @@ import zio.*
 
 import org.openjdk.jmh.annotations.{Scope as BenchScope, *}
 import resourceserver.config.dpop.DpopProofConfig
-import resourceserver.model.{
-  AccessRequirement,
-  NonNegativeDuration,
-  OAuthScope,
-  ScopeToken
-}
+import resourceserver.model.{AccessRequirement, NonNegativeDuration, OAuthScope, ScopeToken}
 import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.model.jose.JwkThumbprint

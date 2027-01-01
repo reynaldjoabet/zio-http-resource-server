@@ -72,6 +72,17 @@ object IntrospectionClient {
       */
     case Malformed(message: String)
 
+    /**
+      * Whether the authorization server seems to be down for every token. The others can come from
+      * one token, also a 500, and say nothing about the next.
+      */
+    def isOutage: Boolean = this match {
+      case RequestFailed(HttpClient.Failure.TransportError(_) | HttpClient.Failure.TimedOut) => true
+      case RequestFailed(HttpClient.Failure.TooLarge)                                        => false
+      case UnexpectedStatus(status)                                                          => status == 502 || status == 503 || status == 504
+      case TooManyRequests(_) | Malformed(_)                                                 => false
+    }
+
   }
 
 }

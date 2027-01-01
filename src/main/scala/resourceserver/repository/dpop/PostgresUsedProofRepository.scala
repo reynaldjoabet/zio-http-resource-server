@@ -12,7 +12,14 @@ import zio.metrics.Metric
 import zio.metrics.MetricKeyType.Histogram.Boundaries
 
 import com.augustnagro.magnum.*
-import resourceserver.infra.{LogContext, LogRateLimiter, MicroBatcher, PostgresDatabase, Tracing}
+import resourceserver.infra.{
+  DependencyBreaker,
+  LogContext,
+  LogRateLimiter,
+  MicroBatcher,
+  PostgresDatabase,
+  Tracing
+}
 import resourceserver.model.dpop.DpopReplayKey
 import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
@@ -43,7 +50,9 @@ final class PostgresUsedProofRepository private (
         JavaDuration.between(now, expiresAt).toMillis.max(0L) / 1000.0 + MarginSeconds
       ZIO
         .acquireReleaseWith(waitingProofs.increment)(_ => waitingProofs.decrement)(_ =>
-          batcher.submit(PendingProof(hash(replayKey), retentionSeconds))
+          Clock.nanoTime.flatMap(enqueued =>
+            batcher.submit(PendingProof(hash(replayKey), retentionSeconds, enqueued))
+          )
         )
         .tapError {
           case rejected: RejectedExecutionException =>
@@ -114,6 +123,12 @@ object PostgresUsedProofRepository {
 
   private val CleanupInterval: Duration = 10.seconds
 
+  private val queueDelay = Metric.histogram(
+    "used_proof_queue_delay_seconds",
+    "Time the first item of each replay batch spent waiting for the writer",
+    Boundaries.fromChunk(Chunk(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5))
+  )
+
   private val batchDuration = Metric.histogram(
     "used_proof_batch_duration_seconds",
     Boundaries.fromChunk(Chunk(0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 2.0))
@@ -147,7 +162,11 @@ object PostgresUsedProofRepository {
     * @param retentionSeconds
     *   how long to keep it
     */
-  private final class PendingProof(val hash: Array[Byte], val retentionSeconds: Double) {
+  private final class PendingProof(
+      val hash: Array[Byte],
+      val retentionSeconds: Double,
+      val enqueued: Long
+  ) {
 
     val key: HashKey = HashKey(hash)
 
@@ -265,7 +284,15 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(hasRequiredPrivileges)
-      batcher             <- MicroBatcher.scoped(MaxInsertBatchSize, MaxWaitingProofs)(markAll(database))
+      breaker <- DependencyBreaker.make("used_proofs", 2)
+      batcher <-
+        MicroBatcher.scoped[PendingProof, Boolean](MaxInsertBatchSize, MaxWaitingProofs) { batch =>
+          Clock.nanoTime.flatMap(now => queueDelay.update((now - batch.head.enqueued) / 1e9)) *>
+            breaker.protect[Throwable, Chunk[Boolean]](
+              RejectedExecutionException("Replay writes paused"),
+              _ => true
+            )(markAll(database)(batch))
+        }
       rejectionLogLimiter <- LogRateLimiter.make(10)
       repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter)
       _                   <- repository
