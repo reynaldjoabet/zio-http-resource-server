@@ -3,7 +3,9 @@
 #   (Most CNIs allow kubelet health probes from the host IP automatically; verify on your cluster.)
 # - Egress: only cluster DNS (53), PostgreSQL (5432), the OpenTelemetry collector (4318), and the HTTPS
 #   Authorization Server (443).
-#   Blocks cloud metadata (169.254.169.254), the Kubernetes API server, and arbitrary internet exfiltration.
+#   Keep cloud metadata (169.254.169.254), the Kubernetes API server, and arbitrary internet destinations
+#   outside the allowed egress destinations.
+#   Check other policies too. Kubernetes combines the traffic allowed by all matching policies.
 #
 # Set METRICS_HOST=0.0.0.0 in container deployments when Prometheus scrapes from another pod.
 # Adapt namespace/pod selectors and CIDRs to match your cluster before deploying.
@@ -76,15 +78,57 @@ spec:
         - protocol: TCP
           port: 4318
     # Authorization Server (HTTPS only; restrict further to your IdP's namespace/pods or static IP CIDR)
+    # When choosing external CIDRs, keep these ranges out of the allowed destinations:
+    #   169.254.0.0/16 # Cloud metadata / link-local
+    #   127.0.0.0/8    # Loopback
+    #   10.0.0.0/8     # Internal cluster / private VPC (use the IdP's specific address if private)
+    #   172.16.0.0/12  # Private VPC
+    #   192.168.0.0/16 # Private VPC
+    # Replace these selectors with the issuer or a dedicated egress proxy. For an
+    # external provider, allow only its approved IP ranges and destination ports.
     - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 169.254.0.0/16 # Cloud metadata / link-local
-              - 127.0.0.0/8    # Loopback
-              - 10.0.0.0/8     # Internal cluster / private VPC (remove if AS is inside private VPC)
-              - 172.16.0.0/12  # Private VPC
-              - 192.168.0.0/16 # Private VPC
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: identity
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: authorization-server
       ports:
         - protocol: TCP
           port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: resource-server-migrate
+spec:
+  podSelector:
+    matchLabels:
+      app: resource-server-migrate
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    # Cluster DNS (CoreDNS / kube-dns)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # PostgreSQL (replace with ipBlock CIDR if using managed RDS / Cloud SQL)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: database
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgresql
+      ports:
+        - protocol: TCP
+          port: 5432
