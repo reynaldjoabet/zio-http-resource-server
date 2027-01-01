@@ -16,7 +16,7 @@ import resourceserver.http.error.ApiError
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.ApiDefinition
 import resourceserver.infra.PostgresDatabase
-import resourceserver.model.{NonNegativeDuration, Scope as OAuthScope, ScopeToken}
+import resourceserver.model.{NonNegativeDuration, OAuthScope, ScopeToken}
 import resourceserver.model.token.{AccessTokenClaims, Acr, AuthenticationRequirements}
 import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
 

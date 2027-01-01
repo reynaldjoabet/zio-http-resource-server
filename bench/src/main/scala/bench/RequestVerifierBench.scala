@@ -12,7 +12,7 @@ import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.{
   AccessRequirement,
   NonNegativeDuration,
-  Scope as OAuthScope,
+  OAuthScope,
   ScopeToken
 }
 import resourceserver.model.dpop.DpopNonce

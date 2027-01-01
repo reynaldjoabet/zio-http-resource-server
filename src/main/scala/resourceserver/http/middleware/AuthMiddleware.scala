@@ -10,9 +10,9 @@ import resourceserver.model.{
   AccessRequirement,
   ClientId,
   HttpsUrl,
+  OAuthScope,
   PublicUrl,
   RefusedRequest,
-  Scope as OAuthScope,
   VerifiedRequest
 }
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
@@ -46,7 +46,7 @@ final class AuthMiddleware(
 
   /**
     * {{{
-    * authMiddleware.protect(Scope(ScopeToken("accounts:read")))(Routes(...))
+    * authMiddleware.protect(OAuthScope(ScopeToken("accounts:read")))(Routes(...))
     * }}}
     *
     * @param scope

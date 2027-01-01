@@ -2,7 +2,7 @@ package resourceserver.model.error
 
 import resourceserver.model.dpop.DpopNonce
 import resourceserver.model.token.AuthenticationRequirements
-import resourceserver.model.Scope
+import resourceserver.model.OAuthScope
 
 /**
   * Why a request is refused. The error inside is for the logs: the caller is only told which kind
@@ -33,7 +33,7 @@ enum AuthError derives CanEqual {
   /**
     * The token is valid, but does not have all of this scope.
     */
-  case InsufficientScope(required: Scope)
+  case InsufficientScope(required: OAuthScope)
 
   /**
     * The token is valid, but the user logged in too long ago, or not in one of these ways (RFC

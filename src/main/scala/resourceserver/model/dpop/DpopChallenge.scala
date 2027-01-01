@@ -25,7 +25,7 @@ import resourceserver.model.token.AuthenticationRequirements
   *   those that a proof can be signed with
   */
 final case class DpopChallenge(
-    scope: Option[Scope] = None,
+    scope: Option[OAuthScope] = None,
     error: Option[ErrorCode] = None,
     resourceMetadata: Option[HttpsUrl] = None,
     authentication: Option[AuthenticationRequirements] = None,

@@ -6,7 +6,13 @@ import zio.test.*
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
 import com.nimbusds.jose.jwk.Curve
 import resourceserver.config.dpop.DpopProofConfig
-import resourceserver.model.{AccessRequirement, RefusedRequest, Scope, ScopeToken, VerifiedRequest}
+import resourceserver.model.{
+  AccessRequirement,
+  OAuthScope,
+  RefusedRequest,
+  ScopeToken,
+  VerifiedRequest
+}
 import resourceserver.model.introspection.IntrospectionResponse
 import resourceserver.repository.dpop.InMemoryUsedProofRepository
 import resourceserver.service.dpop.DpopProofVerifier
@@ -27,7 +33,7 @@ import resourceserver.testkit.TestCredentials.*
   */
 object RequestVerifierFuzzSpec extends ZIOSpecDefault {
 
-  private val read = Scope(ScopeToken("accounts:read"))
+  private val read = OAuthScope(ScopeToken("accounts:read"))
 
   private def verify(
       authorization: List[String],

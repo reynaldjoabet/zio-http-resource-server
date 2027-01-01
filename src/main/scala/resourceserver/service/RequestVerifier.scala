@@ -4,7 +4,13 @@ import java.time.Instant
 
 import zio.{Clock, IO, URLayer, ZIO, ZLayer}
 
-import resourceserver.model.{AccessRequirement, AuthScheme, RefusedRequest, Scope, VerifiedRequest}
+import resourceserver.model.{
+  AccessRequirement,
+  AuthScheme,
+  OAuthScope,
+  RefusedRequest,
+  VerifiedRequest
+}
 import resourceserver.model.dpop.ReceivedRequest
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.introspection.IntrospectionResponse
@@ -138,7 +144,7 @@ object RequestVerifier {
                .unless(
                  accessTokenClaims.scope.exists(_.includes(requirement.scope)) &&
                    introspectionResponse.scope
-                     .forall(raw => Scope.either(raw).exists(_.includes(requirement.scope)))
+                     .forall(raw => OAuthScope.either(raw).exists(_.includes(requirement.scope)))
                )
         _ <- requirement.authentication match {
                case None                 => ZIO.unit

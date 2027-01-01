@@ -2,7 +2,7 @@ package resourceserver.http.error
 
 import zio.test.*
 
-import resourceserver.model.{Scope, ScopeToken}
+import resourceserver.model.{OAuthScope, ScopeToken}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.error.AuthDependency
 
@@ -71,7 +71,7 @@ object ApiErrorMetricsSpec extends ZIOSpecDefault {
           ("InvalidToken", "InvalidClaims"),
         labels(AuthError.InvalidDpopProof(DpopProofError.InvalidClaims("sent \"text\""))) ==
           ("InvalidDpopProof", "InvalidClaims"),
-        labels(AuthError.InsufficientScope(Scope(ScopeToken("accounts:read")))) ==
+        labels(AuthError.InsufficientScope(OAuthScope(ScopeToken("accounts:read")))) ==
           ("InsufficientScope", "")
       )
     }

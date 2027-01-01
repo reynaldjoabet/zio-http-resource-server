@@ -11,9 +11,9 @@ import resourceserver.config.dpop.*
 import resourceserver.model.{
   AccessRequirement,
   NonNegativeDuration,
+  OAuthScope,
   RawClaims,
   RefusedRequest,
-  Scope,
   ScopeToken,
   UnreadMember,
   VerifiedRequest
@@ -32,7 +32,7 @@ import resourceserver.testkit.TestCredentials.*
 
 object RequestVerifierSpec extends ZIOSpecDefault {
 
-  private val read = Scope(ScopeToken("accounts:read"))
+  private val read = OAuthScope(ScopeToken("accounts:read"))
 
   private def verify(
       authorization: List[String],
@@ -70,7 +70,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
   private def refuses(
       name: String,
       authError: AuthError
-  )(authorization: => List[String], requiredScope: Scope = read) =
+  )(authorization: => List[String], requiredScope: OAuthScope = read) =
     test(s"refuses $name") {
       verify(authorization, List(proof(token())), AccessRequirement(requiredScope)).either.map(
         verificationResult => assertTrue(verificationResult == Left(authError))
@@ -187,7 +187,7 @@ object RequestVerifierSpec extends ZIOSpecDefault {
     },
     test("refuses a scope that the token does not have, or not completely") {
       val valid = token()
-      val more  = Scope(ScopeToken("accounts:read"), ScopeToken("payments:write"))
+      val more  = OAuthScope(ScopeToken("accounts:read"), ScopeToken("payments:write"))
       verify(List(s"DPoP $valid"), List(proof(valid)), AccessRequirement(more)).either
         .map(verificationResult =>
           assertTrue(verificationResult == Left(AuthError.InsufficientScope(more)))

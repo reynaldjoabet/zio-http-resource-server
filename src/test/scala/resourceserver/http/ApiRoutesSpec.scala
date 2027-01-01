@@ -12,9 +12,9 @@ import resourceserver.model.{
   AccessRequirement,
   HttpsUrl,
   NonNegativeDuration,
+  OAuthScope,
   PublicUrl,
   RefusedRequest,
-  Scope as OAuthScope,
   ScopeToken,
   VerifiedRequest
 }

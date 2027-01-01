@@ -16,7 +16,7 @@ object ClientId extends RefinedSubtype[String, MaxLength[255] & VisibleAscii] {
   given CanEqual[T, T] = CanEqual.derived
 }
 
-// The items of a `scope`. Scope is in Scope.scala.
+// The items of a `scope`. OAuthScope is in OAuthScope.scala.
 
 /**
   * One scope, a `scope-token` (RFC 6749 section 3.3).

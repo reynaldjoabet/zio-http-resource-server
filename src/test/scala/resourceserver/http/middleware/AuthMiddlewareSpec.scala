@@ -10,9 +10,9 @@ import resourceserver.model.{
   AccessRequirement,
   HttpsUrl,
   JsonReader,
+  OAuthScope,
   PublicUrl,
   RefusedRequest,
-  Scope as OAuthScope,
   ScopeToken,
   VerifiedRequest
 }

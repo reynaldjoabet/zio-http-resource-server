@@ -2,7 +2,7 @@ package resourceserver.model.token
 
 import zio.json.{jsonMemberNames, JsonCodec, JsonDecoder, SnakeCase}
 
-import resourceserver.model.{ClientId, Issuer, RawClaims, Scope, UnreadMember}
+import resourceserver.model.{ClientId, Issuer, OAuthScope, RawClaims, UnreadMember}
 import io.github.iltotore.iron.zioJson.given
 import resourceserver.model.jose.*
 
@@ -47,7 +47,7 @@ final case class AccessTokenClaims(
     jti: JwtId,
     // Not in RFC 9068, but a token that has it must not be accepted earlier (RFC 7519 section 4.1.5)
     nbf: Option[NumericDate] = None,
-    scope: Option[Scope] = None,
+    scope: Option[OAuthScope] = None,
     cnf: Option[Confirmation] = None,
     authTime: Option[NumericDate] = None,
     acr: Option[String] = None,
@@ -100,9 +100,9 @@ object AccessTokenClaims {
 
   // Some authorization servers (including Keycloak) emit `"scope": ""` when no scopes were granted.
   // Treat empty scope as absent so routes respond with 403 insufficient_scope instead of 401 invalid_token.
-  private def decodeScope(raw: Option[String]): Either[String, Option[Scope]] = raw match {
+  private def decodeScope(raw: Option[String]): Either[String, Option[OAuthScope]] = raw match {
     case None | Some("") => Right(None)
-    case Some(text)      => Scope.either(text).left.map(err => s".scope($err)").map(Some(_))
+    case Some(text)      => OAuthScope.either(text).left.map(err => s".scope($err)").map(Some(_))
   }
 
   given JsonCodec[AccessTokenClaims] =

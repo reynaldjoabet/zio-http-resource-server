@@ -4,7 +4,7 @@ import zio.*
 import zio.http.{handler, Method, Request, Response, Routes}
 import zio.test.*
 
-import resourceserver.model.{ByteLimit, Port, Scope as OAuthScope, ScopeToken}
+import resourceserver.model.{ByteLimit, OAuthScope, Port, ScopeToken}
 import resourceserver.testkit.{TestHttpClient, TestResourceServer}
 
 /**

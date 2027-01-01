@@ -11,7 +11,7 @@ import resourceserver.model.token.AuthenticationRequirements
   *   when true, bypasses the introspection cache and asks the authorization server directly
   */
 final case class AccessRequirement(
-    scope: Scope,
+    scope: OAuthScope,
     authentication: Option[AuthenticationRequirements] = None,
     requireFreshIntrospection: Boolean = false
 ) derives CanEqual

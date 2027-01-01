@@ -4,7 +4,7 @@ import zio.*
 import zio.test.*
 
 import resourceserver.infra.CacheMetrics
-import resourceserver.model.{Scope, ScopeToken}
+import resourceserver.model.{OAuthScope, ScopeToken}
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.error.AuthDependency
 import resourceserver.model.jose.{SignatureAlgorithms, Subject}
@@ -46,7 +46,7 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
         assertTrue(
           accessTokenClaims.sub == Subject("user-1"),
           accessTokenClaims.scope.contains(
-            Scope(ScopeToken("accounts:read"), ScopeToken("accounts:write"))
+            OAuthScope(ScopeToken("accounts:read"), ScopeToken("accounts:write"))
           )
         )
       )

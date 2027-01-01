@@ -102,7 +102,7 @@ object Main extends ResourceServerApp[ServerConfig](ServerConfig.config, identit
 ## Adding a route
 
 ```scala
-val routes: ApiRoutes = authMiddleware.protect(Scope(ScopeToken("accounts:read")))(Routes(
+val routes: ApiRoutes = authMiddleware.protect(OAuthScope(ScopeToken("accounts:read")))(Routes(
   Method.GET / "accounts" -> handler { (_: Request) =>
     ZIO.serviceWith[AccessTokenClaims](claims => Response.text(claims.sub))
   }
@@ -124,7 +124,7 @@ A token can be used long after its user logged in, by whoever sits at the open c
 much harm, ask for a login of just before ([RFC 9470](https://www.rfc-editor.org/rfc/rfc9470)):
 
 ```scala
-authMiddleware.protect(Scope(ScopeToken("accounts:write")), AuthenticationRequirements(NonNegativeDuration(5, MINUTES)))(Routes(...))
+authMiddleware.protect(OAuthScope(ScopeToken("accounts:write")), AuthenticationRequirements(NonNegativeDuration(5, MINUTES)))(Routes(...))
 ```
 
 After that time the answer is 401 with `error="insufficient_user_authentication"` and `max_age="300"`. The client

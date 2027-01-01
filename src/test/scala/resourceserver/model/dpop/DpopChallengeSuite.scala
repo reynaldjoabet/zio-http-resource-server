@@ -3,7 +3,7 @@ package resourceserver.model.dpop
 import java.util.concurrent.TimeUnit.MINUTES
 
 import munit.FunSuite
-import resourceserver.model.{HttpsUrl, NonNegativeDuration, Scope, ScopeToken}
+import resourceserver.model.{HttpsUrl, NonNegativeDuration, OAuthScope, ScopeToken}
 import resourceserver.model.error.ErrorCode
 import resourceserver.model.token.{Acr, AuthenticationRequirements}
 
@@ -17,7 +17,7 @@ class DpopChallengeSuite extends FunSuite {
 
   test("every parameter") {
     val challenge = DpopChallenge(
-      Some(Scope(ScopeToken("b"), ScopeToken("a"))),
+      Some(OAuthScope(ScopeToken("b"), ScopeToken("a"))),
       Some(ErrorCode.InsufficientScope),
       Some(HttpsUrl("https://api.example/.well-known/oauth-protected-resource")),
       Some(

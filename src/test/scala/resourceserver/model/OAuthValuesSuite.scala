@@ -53,7 +53,7 @@ class OAuthValuesSuite extends TypeSuite {
     "caf\u00e9"
   )("", "a b:c", ":a", "1a:b", "https://x.example/ ")
 
-  rule("Scope", Scope.either)("a", "a b", "tickets:read tickets:write")(
+  rule("OAuthScope", OAuthScope.either)("a", "a b", "tickets:read tickets:write")(
     "",
     " ",
     "a ",
@@ -88,8 +88,8 @@ class OAuthValuesSuite extends TypeSuite {
   }
 
   test("the order of scopes does not matter") {
-    assertEquals(Scope.either("b a"), Scope.either("a b"))
-    assertEquals(Scope.either("b a").map(_.render), Right("a b"))
+    assertEquals(OAuthScope.either("b a"), OAuthScope.either("a b"))
+    assertEquals(OAuthScope.either("b a").map(_.render), Right("a b"))
   }
 
   test("JWT types are compared as media types") {
@@ -125,10 +125,12 @@ class OAuthValuesSuite extends TypeSuite {
   longest("JWTs", 51200, ClientAssertion.either)(length => "a.b." + "c" * (length - 4))
 
   test("a scope includes another one") {
-    val scope = Scope(ScopeToken("a"), ScopeToken("b"))
-    assert(scope.includes(Scope(ScopeToken("a"))) && !scope.includes(Scope(ScopeToken("A"))))
-    assert(scope.includes(Scope(ScopeToken("b"))) && scope.includes(scope))
-    assert(!scope.includes(Scope(ScopeToken("b"), ScopeToken("c"))))
+    val scope = OAuthScope(ScopeToken("a"), ScopeToken("b"))
+    assert(
+      scope.includes(OAuthScope(ScopeToken("a"))) && !scope.includes(OAuthScope(ScopeToken("A")))
+    )
+    assert(scope.includes(OAuthScope(ScopeToken("b"))) && scope.includes(scope))
+    assert(!scope.includes(OAuthScope(ScopeToken("b"), ScopeToken("c"))))
   }
 
   test("FAPI 2.0 allows PS256, ES256 and EdDSA, also under its newer name") {

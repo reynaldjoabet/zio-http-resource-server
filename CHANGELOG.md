@@ -10,6 +10,8 @@
 - Switched request logging and metrics exit classification to `Cause#isInterruptedOnly` so defects
   coinciding with cancellation are not misreported as cancelled, and moved HTTP 431 header-size
   rejections ahead of request timeout/disconnect handling.
+- `ApiRoutes.mapResponses` changes the answers of protected routes and keeps
+  their scopes and time limits.
 
 ### Traces
 
@@ -52,6 +54,8 @@ Recompile clients and update imports, named arguments and pattern matches. In pa
 - Use `ApiError.RouteNotFound` for unmatched routes and `ApiError.NotFound(problem)`
   for missing resources. HTTP status codes and response formats are unchanged.
 
+- Replace `resourceserver.model.Scope` with `OAuthScope`, so that it isn't mistaken for ZIO's `Scope`. The
+  `scope` in tokens, settings and answers is unchanged.
 - Replace `PositiveDuration` with `NonNegativeDuration`, which says that zero is allowed, and
   `HostName` with `BindHost`. The rules are unchanged.
 - Replace `HttpClient.Answer` with `HttpResponse` and `HttpClient.Failure.NoAnswer` with
