@@ -70,6 +70,7 @@ Recompile clients and update imports, named arguments and pattern matches. In pa
   Programmatic database calls require a timeout of at least one millisecond.
 - Local builds use `0.1.0` and the `localhost` registry. Set `RELEASE_VERSION` and
   `DOCKER_REGISTRY` explicitly for releases.
+- `deploy/haproxy.cfg` is an alternative to `deploy/nginx.conf`, with the same rules.
 
 ### Authentication and availability
 

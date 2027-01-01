@@ -361,12 +361,15 @@ This project is not deployed itself: an application that uses it is. This is wha
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
 - Adapt the examples in `deploy/` (`deployment.yml`, `migration-job.yml`, `network-policy.yml`,
-  `nginx.conf`, `prometheus-rules.yml`) before deployment. Match the namespace and pod labels to
+  `nginx.conf` or `haproxy.cfg`, `prometheus-rules.yml`) before deployment. Match the namespace and pod labels to
   the proxy, database, authorization server, and Prometheus workloads, enforce in-cluster mTLS or
   CNI encryption between the ingress proxy and pods, supply secrets via an external secret manager,
   and run `migration-job.yml` with the schema-owner role before rolling out a new image. Include
   `nginx.conf` in the HTTP context, supply the certificate and key and adjust the upstream and rate
   limit. The example assumes a root public URL. Tune alert thresholds against observed traffic.
+- `haproxy.cfg` is a whole configuration with the same rules as `nginx.conf`: use one of the two. `network-policy.yml`
+  lets in pods with the label `ingress-nginx`, so change that for HAProxy. HAProxy leaves a body that is sent without
+  its length to the server, which refuses it when it gets too large. nginx refuses it itself.
 - `deploy/deployment.yml` runs 3 to 6 pods, by their processor use. Each one opens up to `DATABASE_POOL_SIZE`
   connections, so check what PostgreSQL allows before you raise the maximum.
 
