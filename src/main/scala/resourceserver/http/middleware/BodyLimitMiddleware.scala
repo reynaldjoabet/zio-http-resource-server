@@ -26,7 +26,7 @@ object BodyLimitMiddleware {
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            if (isWithinLimit(largeBodies, request)) handler(request) else refuse
+            if (isWithinLimit(largeBodies, request)) handler(request) else bodyTooLargeResponse
           )
         )
       )
@@ -41,7 +41,7 @@ object BodyLimitMiddleware {
     )
 
   // The rest of the body is still on its way, so nothing else can come on this connection
-  private val refuse: UIO[Response] =
+  private val bodyTooLargeResponse: UIO[Response] =
     ApiErrorMetrics
       .count(ApiError.BodyTooLarge)
       .as(ApiError.BodyTooLarge.response.addHeader(Header.Connection.Close))

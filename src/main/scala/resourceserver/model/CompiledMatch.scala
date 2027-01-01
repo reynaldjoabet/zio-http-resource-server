@@ -11,7 +11,7 @@ import io.github.iltotore.iron.Constraint
 /**
   * The whole text matches the regular expression `V`. The same rule as iron's `Match`, but the
   * expression is compiled once. Simple ASCII character-class and compact-JWS patterns run as
-  * allocation-free loops instead of allocating a [[Matcher]] on every check.
+  * allocation-free loops instead of allocating a `Matcher` on every check.
   */
 final class CompiledMatch[V <: String]
 

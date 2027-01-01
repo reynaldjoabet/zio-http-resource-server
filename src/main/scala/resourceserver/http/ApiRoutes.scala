@@ -9,8 +9,8 @@ import resourceserver.model.ScopeToken
   * purpose. The server only takes these, so a route whose protection was forgotten does not
   * compile.
   *
-  * Protected ones come from [[resourceserver.http.middleware.AuthMiddleware.protect]] and carry
-  * every [[ScopeToken]] they require so protected resource metadata stays in sync automatically.
+  * Protected ones come from `AuthMiddleware.protect` and carry every `ScopeToken` they require so
+  * protected resource metadata stays in sync automatically.
   *
   * @param routes
   *   with their protection. For the server, and for tests that go through every route

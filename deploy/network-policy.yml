@@ -1,5 +1,11 @@
-# Only the ingress proxy reaches the API port (8080), and only Prometheus reaches metrics (9464).
+# Restricts both inbound and outbound traffic for resource-server pods.
+# - Ingress: only the ingress proxy reaches the API port (8080), and only Prometheus reaches metrics (9464).
+#   (Most CNIs allow kubelet health probes from the host IP automatically; verify on your cluster.)
+# - Egress: only cluster DNS (53), PostgreSQL (5432), and the HTTPS Authorization Server (443).
+#   Blocks cloud metadata (169.254.169.254), the Kubernetes API server, and arbitrary internet exfiltration.
+#
 # Set METRICS_HOST=0.0.0.0 in container deployments when Prometheus scrapes from another pod.
+# Adapt namespace/pod selectors and CIDRs to match your cluster before deploying.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -10,6 +16,7 @@ spec:
       app: resource-server
   policyTypes:
     - Ingress
+    - Egress
   ingress:
     - from:
         - namespaceSelector:
@@ -31,3 +38,41 @@ spec:
       ports:
         - protocol: TCP
           port: 9464
+  egress:
+    # Cluster DNS (CoreDNS / kube-dns)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # PostgreSQL (replace with ipBlock CIDR if using managed RDS / Cloud SQL)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: database
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgresql
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Authorization Server (HTTPS only; restrict further to your IdP's namespace/pods or static IP CIDR)
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.0.0/16 # Cloud metadata / link-local
+              - 127.0.0.0/8    # Loopback
+              - 10.0.0.0/8     # Internal cluster / private VPC (remove if AS is inside private VPC)
+              - 172.16.0.0/12  # Private VPC
+              - 192.168.0.0/16 # Private VPC
+      ports:
+        - protocol: TCP
+          port: 443

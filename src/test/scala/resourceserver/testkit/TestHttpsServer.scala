@@ -4,9 +4,9 @@ import java.net.{InetAddress, InetSocketAddress}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.security.KeyStore
-import java.util.concurrent.Executors
+import java.util.concurrent.{ConcurrentHashMap, Executors}
 
-import zio.{RIO, Scope, Task, ZIO}
+import zio.{Promise, RIO, Scope, Task, ZIO}
 import zio.http.ClientSSLConfig
 
 import com.sun.net.httpserver.{HttpsConfigurator, HttpsServer}
@@ -43,6 +43,13 @@ object TestHttpsServer {
 
   private val Password = "changeit"
 
+  private final case class CachedCertificate(sslContext: SSLContext, certificatePem: String)
+
+  // Generating an EC keypair spawns a `keytool` JVM. Share the self-signed certificate per host
+  // name across tests so parallel suites do not contend on dozens of concurrent JVM startups.
+  private val certificateCache =
+    ConcurrentHashMap[String, Promise[Throwable, CachedCertificate]]()
+
   /**
     * Stops with the scope.
     *
@@ -55,11 +62,10 @@ object TestHttpsServer {
       answer: Received => Option[Answer]
   ): RIO[Scope, TestHttpsServer] =
     for {
-      directory <- ZIO.acquireRelease(
+      certificate <- getOrCreateCertificate(name)
+      directory   <- ZIO.acquireRelease(
                      ZIO.attemptBlocking(Files.createTempDirectory("test-https-server"))
                    )(delete(_).orDie)
-      keyStore        <- createKeys(directory.resolve("keys.p12"), name)
-      tlsContext      <- ZIO.attemptBlocking(sslContext(keyStore))
       handlerExecutor <-
         ZIO.acquireRelease(ZIO.succeed(Executors.newVirtualThreadPerTaskExecutor()))(
           handlerExecutor =>
@@ -75,9 +81,9 @@ object TestHttpsServer {
       _ <- ZIO.attemptBlocking {
              server.setExecutor(handlerExecutor)
              server.setHttpsConfigurator(
-               if (protocols.isEmpty) HttpsConfigurator(tlsContext)
+               if (protocols.isEmpty) HttpsConfigurator(certificate.sslContext)
                else
-                 new HttpsConfigurator(tlsContext) {
+                 new HttpsConfigurator(certificate.sslContext) {
                    override def configure(
                        params: com.sun.net.httpserver.HttpsParameters
                    ): Unit = {
@@ -91,19 +97,42 @@ object TestHttpsServer {
              server.bind(InetSocketAddress(InetAddress.getLoopbackAddress, 0), 0)
              server.start()
            }
-      encodedCertificate =
-        java.util.Base64.getMimeEncoder.encodeToString(keyStore.getCertificate("server").getEncoded)
       certificateFile = directory.resolve("certificate.pem")
-      _              <- ZIO.attemptBlocking(
-             Files.writeString(
-               certificateFile,
-               s"-----BEGIN CERTIFICATE-----\n$encodedCertificate\n-----END CERTIFICATE-----\n"
-             )
-           )
+      _              <- ZIO.attemptBlocking(Files.writeString(certificateFile, certificate.certificatePem))
     } yield TestHttpsServer(
       server.getAddress.getPort,
       ClientSSLConfig.FromCertFile(certificateFile.toString)
     )
+
+  private def getOrCreateCertificate(name: String): Task[CachedCertificate] =
+    ZIO.uninterruptibleMask { restore =>
+      Promise.make[Throwable, CachedCertificate].flatMap { fresh =>
+        Option(certificateCache.putIfAbsent(name, fresh)) match {
+          case Some(existing) => restore(existing.await)
+          case None           =>
+            restore(createCertificate(name)).exit.flatMap { exit =>
+              val cleanup =
+                ZIO.succeed(certificateCache.remove(name, fresh)).unless(exit.isSuccess)
+              cleanup *> fresh.done(exit) *> exit
+            }
+        }
+      }
+    }
+
+  private def createCertificate(name: String): Task[CachedCertificate] =
+    ZIO.scoped {
+      for {
+        directory <- ZIO.acquireRelease(
+                       ZIO.attemptBlocking(Files.createTempDirectory("test-https-cert"))
+                     )(delete(_).orDie)
+        keyStore   <- createKeys(directory.resolve("keys.p12"), name)
+        tlsContext <- ZIO.attemptBlocking(sslContext(keyStore))
+        encoded     =
+          java.util.Base64.getMimeEncoder
+            .encodeToString(keyStore.getCertificate("server").getEncoded)
+        pem = s"-----BEGIN CERTIFICATE-----\n$encoded\n-----END CERTIFICATE-----\n"
+      } yield CachedCertificate(tlsContext, pem)
+    }
 
   private def handle(
       exchange: com.sun.net.httpserver.HttpExchange,
@@ -125,7 +154,7 @@ object TestHttpsServer {
           response.status,
           if (responseBytes.isEmpty) -1L else responseBytes.length.toLong
         )
-        exchange.getResponseBody.write(responseBytes)
+        if (responseBytes.nonEmpty) exchange.getResponseBody.write(responseBytes)
       }
     } finally exchange.close()
   }

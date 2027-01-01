@@ -19,6 +19,7 @@ object MetricsServer {
 
   // How old the numbers in an answer can be
   private val PublishInterval: Duration = 1.second
+  private val IdleTimeout: Duration     = 30.seconds
 
   private val ContentType = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -51,6 +52,7 @@ object MetricsServer {
     (ZLayer.succeed(
       Server.Config.default
         .binding(metricsConfig.host, metricsConfig.port)
+        .idleTimeout(IdleTimeout)
         .gracefulShutdownTimeout(1.second)
     ) ++ ZLayer.succeed(NettyConfig.defaultWithFastShutdown.maxThreads(1))) >>> Server.customized
 

@@ -14,14 +14,16 @@ import resourceserver.testkit.TestHttpsServer.{Answer, Received}
 
 object HttpClientSpec extends ZIOSpecDefault {
 
-  private def client(trust: ClientSSLConfig) =
+  private val DefaultTimeout = NonNegativeDuration(10, SECONDS)
+
+  private def client(trust: ClientSSLConfig, timeout: NonNegativeDuration = DefaultTimeout) =
     HttpClient
       .verifying(trust)
       .build
       .map(clientEnvironment =>
         HttpClient(
           clientEnvironment.get[Client],
-          NonNegativeDuration(2, SECONDS),
+          timeout,
           ByteLimit(1000)
         )
       )
@@ -29,10 +31,13 @@ object HttpClientSpec extends ZIOSpecDefault {
   /**
     * A client that trusts a server with this answer.
     */
-  private def connected(answer: Received => Option[Answer]) =
+  private def connected(
+      answer: Received => Option[Answer],
+      timeout: NonNegativeDuration = DefaultTimeout
+  ) =
     for {
       testHttpsServer <- TestHttpsServer.start()(answer)
-      httpClient      <- client(testHttpsServer.trust)
+      httpClient      <- client(testHttpsServer.trust, timeout)
     } yield (httpClient, HttpsUrl.assume(testHttpsServer.url("/a")))
 
   private def isTransportError(requestResult: Either[Failure, Any]): Boolean = requestResult match {
@@ -163,10 +168,13 @@ object HttpClientSpec extends ZIOSpecDefault {
     },
     test("gives up a slow server in time") {
       for {
-        (httpClient, url) <- connected { _ =>
-                               Thread.sleep(6000)
-                               None
-                             }
+        (httpClient, url) <- connected(
+                               _ => {
+                                 Thread.sleep(6000)
+                                 None
+                               },
+                               timeout = NonNegativeDuration(2, SECONDS)
+                             )
         (time, requestResult) <- httpClient.get(url).either.timed
       } yield assertTrue(requestResult == Left(Failure.TimedOut), time.toMillis < 5000L)
     },

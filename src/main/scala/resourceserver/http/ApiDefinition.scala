@@ -9,7 +9,7 @@ import resourceserver.model.ScopeToken
   *
   * @param scopes
   *   optional extra or explicitly ordered scopes for RFC 9728 metadata. Any scopes declared via
-  *   [[AuthMiddleware.protect]] are included automatically so metadata cannot drift from routes
+  *   `AuthMiddleware.protect` are included automatically so metadata cannot drift from routes
   * @param routes
   *   the routes, protected with the given middleware
   * @param largeBodies
@@ -35,7 +35,7 @@ object ApiDefinition {
 
   /**
     * Builds an [[ApiDefinition]] whose `scopes_supported` metadata is derived automatically from
-    * every [[AuthMiddleware.protect]] call in `routes`.
+    * every `AuthMiddleware.protect` call in `routes`.
     */
   def apply(routes: AuthMiddleware => ApiRoutes): ApiDefinition =
     ApiDefinition(Nil, routes)

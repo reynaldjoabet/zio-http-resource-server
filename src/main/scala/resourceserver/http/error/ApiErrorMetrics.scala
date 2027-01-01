@@ -16,8 +16,8 @@ object ApiErrorMetrics {
     Metric.counter("requests_refused_total", "Requests that were not answered, by the reason")
 
   def count(apiError: ApiError): UIO[Unit] = {
-    val refusal = labels(apiError)
-    refusals.tagged("error", refusal.error).tagged("problem", refusal.problem).increment
+    val (error, problem) = labels(apiError)
+    refusals.tagged("error", error).tagged("problem", problem).increment
   }
 
   /**

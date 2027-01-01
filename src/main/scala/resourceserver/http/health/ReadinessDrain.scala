@@ -15,7 +15,7 @@ object ReadinessDrain {
 
   /**
     * Serves until it is interrupted, and fails when it cannot listen. From then on `draining` is
-    * true, and everything is still answered for `delay`. Provide the [[Server]] outside of this
+    * true, and everything is still answered for `delay`. Provide the `Server` outside of this
     * effect, so that it closes after it.
     *
     * @param onListening

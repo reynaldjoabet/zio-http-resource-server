@@ -1,0 +1,99 @@
+# Pre-upgrade Flyway migration Job using a separate ServiceAccount and database owner Secret.
+# Never mount database schema-owner credentials into the runtime resource-server Deployment.
+#
+# Extracts `/opt/docker/migrations` directly from the application image so SQL migrations and
+# application code are always deployed from the exact same pinned digest.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: resource-server-migrator
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: resource-server-migrate
+  labels:
+    app: resource-server-migrate
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: resource-server-migrate
+    spec:
+      serviceAccountName: resource-server-migrator
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: copy-migrations
+          image: registry.example.com/zio-http-resource-server:0.1.0@sha256:REPLACE_WITH_DIGEST
+          command: ["cp", "-r", "/opt/docker/migrations/.", "/migrations/"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+      containers:
+        - name: flyway
+          image: flyway/flyway:13.15.0-alpine
+          args:
+            - -locations=filesystem:/migrations
+            - -placeholders.api_user=resource_server
+            - migrate
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          env:
+            - name: FLYWAY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: resource-server-db-owner
+                  key: FLYWAY_URL # e.g. jdbc:postgresql://db.internal:5432/api?sslmode=verify-full
+            - name: FLYWAY_USER
+              valueFrom:
+                secretKeyRef:
+                  name: resource-server-db-owner
+                  key: FLYWAY_USER
+            - name: FLYWAY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: resource-server-db-owner
+                  key: FLYWAY_PASSWORD
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: migrations
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi

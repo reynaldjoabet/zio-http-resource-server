@@ -30,8 +30,8 @@ import resourceserver.model.error.StartupFailure
   * }}}
   *
   * @param config
-  *   the settings of the application together with [[ServerConfig.config]], so that every mistake
-  *   is reported at once
+  *   the settings of the application together with `ServerConfig.config`, so that every mistake is
+  *   reported at once
   * @param serverConfig
   *   the part for the server
   */

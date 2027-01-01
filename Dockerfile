@@ -15,7 +15,11 @@ RUN jlink \
     --generate-cds-archive \
     --no-header-files \
     --no-man-pages \
-    --output /java
+    --output /java \
+    && awk '/^jdk\.tls\.disabledAlgorithms=/ { in_prop=1 } in_prop && !/\\$/ { print $0 ", CBC"; in_prop=0; next } { print }' \
+      /java/conf/security/java.security > /java/conf/security/java.security.tmp \
+    && mv /java/conf/security/java.security.tmp /java/conf/security/java.security \
+    && grep -q ', CBC$' /java/conf/security/java.security
 
 # Not Alpine, where the native crypto library cannot run. The digest can be some weeks old, so add the security updates
 # since then: build.sbt makes Docker repeat this stage each time. No program may take the rights of another user (setuid)
@@ -61,6 +65,7 @@ USER 1001:1001
 ENTRYPOINT ["java", \
     "-XX:MaxRAMPercentage=60", \
     "-XX:+ExitOnOutOfMemoryError", \
+    "-Djdk.tls.client.protocols=TLSv1.2,TLSv1.3", \
     "--enable-native-access=ALL-UNNAMED", \
     "--sun-misc-unsafe-memory-access=allow", \
     "-cp", "/opt/docker/lib/*", \

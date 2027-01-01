@@ -354,10 +354,13 @@ This project is not deployed itself: an application that uses it is. This is wha
   old. Synchronous replication prevents that.
 - Keep the clocks of the servers in sync: 10 seconds of difference are allowed.
 - With the default drain, a shutdown takes at most 28 seconds. Kubernetes waits 30.
-- Adapt the examples in `deploy/` before deployment. Match the namespace and pod labels to the proxy
-  and Prometheus workloads. Include `nginx.conf` in the HTTP context, supply the certificate and key
-  and adjust the upstream and rate limit. The example assumes a root public URL.
-  Tune alert thresholds against observed traffic.
+- Adapt the examples in `deploy/` (`deployment.yml`, `migration-job.yml`, `network-policy.yml`,
+  `nginx.conf`, `prometheus-rules.yml`) before deployment. Match the namespace and pod labels to
+  the proxy, database, authorization server, and Prometheus workloads, enforce in-cluster mTLS or
+  CNI encryption between the ingress proxy and pods, supply secrets via an external secret manager,
+  and run `migration-job.yml` with the schema-owner role before rolling out a new image. Include
+  `nginx.conf` in the HTTP context, supply the certificate and key and adjust the upstream and rate
+  limit. The example assumes a root public URL. Tune alert thresholds against observed traffic.
 
 ### Exposure windows (incident time limits)
 

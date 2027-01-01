@@ -118,7 +118,7 @@ object RequestVerifier {
             bypassCache = requirement.requireFreshIntrospection
           )
         _ <- ZIO.fromEither(
-               checkIntrospectionConsistency(
+               checkIntrospectionMatchesToken(
                  accessTokenClaims,
                  dpopKeyThumbprint,
                  introspectionResponse
@@ -160,7 +160,7 @@ object RequestVerifier {
       * Cross-checks optional claims returned by RFC 7662 token introspection against the verified
       * JWT claims to catch Bearer downgrades, sender-constraint mismatches, or token substitution.
       */
-    private def checkIntrospectionConsistency(
+    private def checkIntrospectionMatchesToken(
         claims: AccessTokenClaims,
         dpopKeyThumbprint: JwkThumbprint,
         introspection: IntrospectionResponse
