@@ -27,6 +27,9 @@ from the time it was loaded.
 
 A request gets 503 if the server cannot establish which keys to use, check revocation or record the proof.
 
+See [Message authentication](docs/message-authentication.md) for what DPoP covers and how an
+application could also protect the contents of a payment request.
+
 ## Using it as a library
 
 Publish it on your computer:
