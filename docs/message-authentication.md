@@ -180,15 +180,41 @@ exact content sent by a client across intermediaries, an application could adopt
 4. Check authorization and enforce payment idempotency separately. A valid signature can be
    replayed, and a client can submit the same payment twice with two fresh proofs.
 
+## Which signature algorithm to use
+
+**Use PS256, and stop using ES256 and Ed25519.** This is the state of 1 January 2027:
+
+| Algorithm | Allowed by FAPI 2.0 | [NIST](https://csrc.nist.gov/projects/crypto-transitions) |
+| --- | --- | --- |
+| PS256 (RSA) | Yes | Deprecated after 2028, planned to end after 2032 |
+| ES256 (P-256) | Yes | Deprecated now, and not for new signatures after 2027 |
+| Ed25519 | Yes | Deprecated now, and not for new signatures after 2027 |
+| ML-DSA | No | Recommended |
+
+In December 2026, AI companies told the US government about new weaknesses in some cryptography that is in use.
+How the attacks work is not public. The government
+[did not see an immediate and widespread threat](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities),
+but NIST then moved its dates forward. They bind only US federal agencies, and are good advice for others.
+
+It matters most for the key of the authorization server. Its public key is there for everybody, and is often used
+for months. Who can compute the private key from it can make an access token for any user, however short the tokens
+live. To move to PS256, with RSA keys of 3072 bits:
+
+1. Let the authorization server sign access tokens with PS256. Once the last other token has expired, set
+   `ACCESS_TOKEN_ALGORITHMS=PS256`.
+2. Change `CLIENT_PRIVATE_KEY` to an RSA key, and register its public key at the authorization server.
+3. Let the clients sign their DPoP proofs with PS256. Then set `DPOP_ALGORITHMS=PS256`. Clients read in the
+   metadata and in the `WWW-Authenticate` header which algorithms are accepted.
+
 ## Signatures that quantum computers cannot forge
 
 A large enough quantum computer could compute the private key of an ES256, PS256 or Ed25519 key pair from
-its public key, and then sign anything. ML-DSA is a signature algorithm for which no such attack is known.
-It is defined in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), and
+its public key, and then sign anything. ML-DSA is made to withstand that, and NIST is still confident in it after
+the findings of December 2026. It is defined in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), and
 [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html) says how to use it in JWTs.
 
-**This server does not accept it.** The FAPI 2.0 Security Profile does not allow it, and the authorization
-server and the clients would have to support it as well.
+**This server does not accept it yet.** The FAPI 2.0 Security Profile does not allow it, and the authorization
+server, the clients and the library that reads the tokens have to support it as well.
 
 There are three versions. The digits are the size of the grid of numbers that the algorithm works with.
 A stronger one is also larger:

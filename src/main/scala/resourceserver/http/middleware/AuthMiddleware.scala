@@ -17,6 +17,7 @@ import resourceserver.model.{
 }
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.AuthError
+import resourceserver.model.jose.SignatureAlgorithms
 import resourceserver.model.token.{AccessTokenClaims, AuthenticationRequirements}
 import resourceserver.service.RequestVerifier
 
@@ -30,6 +31,8 @@ import resourceserver.service.RequestVerifier
   *   where clients can read which authorization server gives out the tokens
   * @param authFailureLog
   *   gets the requests that are refused
+  * @param dpopAlgorithms
+  *   what clients are told that a proof can be signed with
   */
 final class AuthMiddleware(
     requestVerifier: RequestVerifier,
@@ -37,7 +40,8 @@ final class AuthMiddleware(
     metadataUrl: HttpsUrl,
     authFailureLog: AuthFailureLog,
     logResponsesAtInfo: Boolean = true,
-    perClientLimiter: Option[KeyedConcurrencyLimiter[ClientId]] = None
+    perClientLimiter: Option[KeyedConcurrencyLimiter[ClientId]] = None,
+    dpopAlgorithms: SignatureAlgorithms = SignatureAlgorithms.Fapi2
 ) {
 
   /**
@@ -249,7 +253,9 @@ final class AuthMiddleware(
       .fold(response)(challenge =>
         response.addHeader(
           "WWW-Authenticate",
-          challenge.copy(resourceMetadata = Some(metadataUrl)).render
+          challenge
+            .copy(resourceMetadata = Some(metadataUrl), algorithms = dpopAlgorithms)
+            .render
         )
       )
     authFailureLog.write(request.method.name, route, refusedRequest) *> ApiErrorMetrics.count(

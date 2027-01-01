@@ -12,6 +12,7 @@ import resourceserver.config.*
 import resourceserver.config.dpop.*
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
+import resourceserver.config.token.AccessTokenConfig
 import resourceserver.http.{ApiDefinition, ApiRoutes, LargeBodyPolicy}
 import resourceserver.http.error.AuthFailureLog
 import resourceserver.http.health.{HealthRoutes, ReadinessDrain}
@@ -109,7 +110,7 @@ object ResourceServer {
         serverConfig.introspection.copy(maxConcurrentWaiters = maxConcurrentWaiters(serverConfig))
       ),
       ZLayer.succeed(serverConfig.dpopNonce),
-      ZLayer.succeed(DpopProofConfig()),
+      ZLayer.succeed(serverConfig.dpopProof),
       HttpClient.verifying(trustedCertificates).mapError(StartupFailure("HTTP client", _)),
       httpClient,
       signingKeyClient,
@@ -173,13 +174,15 @@ object ResourceServer {
             metadataUrl,
             authFailureLog,
             logResponsesAtInfo = serverConfig.logLevel.ordinal <= LogLevel.Info.ordinal,
-            perClientLimiter = perClientLimiter
+            perClientLimiter = perClientLimiter,
+            dpopAlgorithms = serverConfig.dpopProof.algorithms
           )
         )
       metadataRoutes = MetadataRoutes(
                          serverConfig.publicUrl,
                          serverConfig.accessToken.issuer,
-                         definition.resolvedScopes(protectedRoutes.scopes)
+                         definition.resolvedScopes(protectedRoutes.scopes),
+                         serverConfig.dpopProof.algorithms
                        )
       withBodyLimit = definition.largeBodies.fold(identity[ApiRoutes])(
                         BodyLimitMiddleware.withBodyLimit
@@ -225,9 +228,13 @@ object ResourceServer {
   private val httpClient: URLayer[Client, HttpClient] =
     ZLayer.fromFunction(HttpClient(_: Client, HttpCallTimeout, MaxResponseBytes))
 
-  private val signingKeyClient: URLayer[HttpClient & SigningKeyConfig, SigningKeyClient] =
-    ZLayer.fromFunction((client: HttpClient, config: SigningKeyConfig) =>
-      SigningKeyClient(client, config.uri)
+  private val signingKeyClient: URLayer[
+    HttpClient & SigningKeyConfig & AccessTokenConfig,
+    SigningKeyClient
+  ] =
+    ZLayer.fromFunction(
+      (client: HttpClient, config: SigningKeyConfig, accessTokenConfig: AccessTokenConfig) =>
+        SigningKeyClient(client, config.uri, accessTokenConfig.algorithms)
     )
 
   private val introspectionClient: URLayer[

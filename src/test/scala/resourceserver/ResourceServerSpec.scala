@@ -12,6 +12,7 @@ import resourceserver.config.tracing.TracingConfig
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
+import resourceserver.model.jose.SignatureAlgorithms
 import resourceserver.model.token.AuthenticationRequirements
 import resourceserver.model.tracing.{SamplePercent, TracesUrl}
 import resourceserver.model.NonNegativeDuration
@@ -152,6 +153,43 @@ object ResourceServerSpec extends ZIOSpecDefault {
                .unless(replyBeforeRevocation.status == 200)
       } yield replyAfterRevocation
     ),
+    test("with PS256 only, refuses other tokens and proofs, and tells clients") {
+      val ps256     = valueOf(SignatureAlgorithms.parse("PS256"))
+      val tokenInfo = (_: Map[String, String]) ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\"")
+      // The same key as the server, because making another one takes long
+      val clientRSA  = serverRSAKey
+      val boundToRSA = (_: Map[String, String]) +
+        ("cnf" -> s"""{"jkt":"${thumbprint(clientRSA)}"}""")
+      val proofInfo = (_: Map[String, String]) ++
+        Map("alg" -> "\"PS256\"", "jwk" -> clientRSA.toPublicJWK.toJSONString)
+      for {
+        testResourceServer <- start(tokenAlgorithms = ps256, dpopAlgorithms = ps256)
+        oldToken           <- testResourceServer.newToken()
+        oldTokenReply      <-
+          testResourceServer.newProof(oldToken, None).flatMap(testResourceServer.get(oldToken, _))
+        // Only its proof is signed with ES256
+        token         <- testResourceServer.newToken(header = tokenInfo, sign = withPS256(serverRSAKey))
+        oldProofReply <-
+          testResourceServer.newProof(token, None).flatMap(testResourceServer.get(token, _))
+        newToken <- testResourceServer.newToken(boundToRSA, tokenInfo, withPS256(serverRSAKey))
+        send      = (nonce: Option[String]) =>
+                 testResourceServer
+                   .newProof(newToken, nonce, header = proofInfo, sign = withPS256(clientRSA))
+                   .flatMap(testResourceServer.get(newToken, _))
+        firstReply <- send(None)
+        reply      <- send(firstReply.headers.get("dpop-nonce"))
+        metadata   <-
+          TestHttpClient.send(testResourceServer.port, "/.well-known/oauth-protected-resource/v1")
+      } yield assertTrue(
+        oldTokenReply.status == 401,
+        challenge(oldTokenReply).contains("error=\"invalid_token\""),
+        challenge(oldTokenReply).contains("algs=\"PS256\""),
+        oldProofReply.status == 401,
+        challenge(oldProofReply).contains("error=\"invalid_dpop_proof\""),
+        reply.status == 200,
+        metadata.body.contains("\"dpop_signing_alg_values_supported\":[\"PS256\"]")
+      )
+    },
     test("asks for a new login when the last one is too long ago, and says how long is allowed") {
       val api = ApiDefinition(
         List(ProfileRoutes.ReadScopeToken),

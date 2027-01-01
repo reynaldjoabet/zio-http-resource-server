@@ -277,8 +277,10 @@ object DpopProofVerifier {
           for {
             signedJwt <- SignedJwt.read(compact).toRight(invalid(DpopProofError.Malformed))
             _         <- checkCondition(signedJwt.hasType(JwtType.DpopProof), DpopProofError.WrongType)
-            alg       <- signedJwt.allowedAlgorithm.toRight(invalid(DpopProofError.AlgorithmNotAllowed))
-            key       <-
+            alg       <- signedJwt.allowedAlgorithm
+                     .filter(config.algorithms.contains)
+                     .toRight(invalid(DpopProofError.AlgorithmNotAllowed))
+            key <-
               signedJwt.embeddedKey
                 .filter(!_.isPrivate)
                 .toRight(invalid(DpopProofError.InvalidOrMissingJwk))

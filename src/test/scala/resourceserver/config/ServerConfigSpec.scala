@@ -8,7 +8,7 @@ import zio.test.*
 import resourceserver.config.dpop.ProofStoreConfig
 import resourceserver.model.{Environment, NonNegativeDuration}
 import resourceserver.model.database.DatabaseTls
-import resourceserver.model.jose.AudienceMember
+import resourceserver.model.jose.{AudienceMember, JwsAlgorithm, SignatureAlgorithms}
 import resourceserver.testkit.TestCredentials.{serverKey, serverRSAKey}
 
 object ServerConfigSpec extends ZIOSpecDefault {
@@ -114,6 +114,22 @@ object ServerConfigSpec extends ZIOSpecDefault {
         )
       )
     },
+    test("accepts what FAPI 2.0 allows, unless told to accept less") {
+      for {
+        usual  <- load(valid)
+        strict <- load(
+                    valid ++ Map(
+                      "ACCESS_TOKEN_ALGORITHMS" -> "PS256",
+                      "DPOP_ALGORITHMS"         -> "PS256, ES256,PS256"
+                    )
+                  )
+      } yield assertTrue(
+        usual.accessToken.algorithms == SignatureAlgorithms.Fapi2,
+        usual.dpopProof.algorithms == SignatureAlgorithms.Fapi2,
+        strict.accessToken.algorithms == List(JwsAlgorithm.PS256),
+        strict.dpopProof.algorithms == List(JwsAlgorithm.PS256, JwsAlgorithm.ES256)
+      )
+    },
     test("names every setting that is missing") {
       problems(Map.empty).map(settingErrors =>
         assertTrue(
@@ -155,6 +171,11 @@ object ServerConfigSpec extends ZIOSpecDefault {
         "PROOF_CLEANUP_BATCHES"              -> "0",
         "PROOF_CLEANUP_BATCHES"              -> "10001",
         "LOG_LEVEL"                          -> "verbose",
+        "ACCESS_TOKEN_ALGORITHMS"            -> "",
+        "ACCESS_TOKEN_ALGORITHMS"            -> "RS256",
+        "ACCESS_TOKEN_ALGORITHMS"            -> "PS256,none",
+        "DPOP_ALGORITHMS"                    -> "PS256,,ES256",
+        "DPOP_ALGORITHMS"                    -> "ps256",
         "PROOF_STORE"                        -> "Memory",
         "ENVIRONMENT"                        -> "dev"
       )

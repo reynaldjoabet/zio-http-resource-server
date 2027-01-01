@@ -2,7 +2,7 @@ package resourceserver.model.dpop
 
 import resourceserver.model.*
 import resourceserver.model.error.*
-import resourceserver.model.jose.JwsAlgorithm
+import resourceserver.model.jose.SignatureAlgorithms
 import resourceserver.model.token.AuthenticationRequirements
 
 /**
@@ -21,12 +21,15 @@ import resourceserver.model.token.AuthenticationRequirements
   * @param authentication
   *   how the user has to log in (RFC 9470 section 3). The client sends both values on to the
   *   authorization server
+  * @param algorithms
+  *   those that a proof can be signed with
   */
 final case class DpopChallenge(
     scope: Option[Scope] = None,
     error: Option[ErrorCode] = None,
     resourceMetadata: Option[HttpsUrl] = None,
-    authentication: Option[AuthenticationRequirements] = None
+    authentication: Option[AuthenticationRequirements] = None,
+    algorithms: SignatureAlgorithms = SignatureAlgorithms.Fapi2
 ) derives CanEqual {
 
   /**
@@ -43,7 +46,7 @@ final case class DpopChallenge(
         .map(values => "acr_values" -> values.mkString(" ")),
       authentication.map(value => "max_age" -> value.maxAge.toSeconds.toString),
       resourceMetadata.map(value => "resource_metadata" -> (value: String)),
-      Some("algs" -> JwsAlgorithm.Fapi2Algorithms.mkString(" "))
+      Some("algs" -> algorithms.mkString(" "))
     ).flatten
       .map((name, value) => s"$name=\"$value\"")
       .mkString(s"${AuthScheme.DPoP} ", ", ", "")

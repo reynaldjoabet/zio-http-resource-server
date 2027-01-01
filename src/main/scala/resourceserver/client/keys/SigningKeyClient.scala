@@ -9,13 +9,20 @@ import zio.{IO, ZIO}
 
 import com.nimbusds.jose.jwk.{Curve, ECKey, JWK, JWKSet, KeyOperation, KeyUse, OctetKeyPair, RSAKey}
 import resourceserver.infra.{DependencyCallMetrics, HttpClient}
-import resourceserver.model.jose.SignedJwt
+import resourceserver.model.jose.{SignatureAlgorithms, SignedJwt}
 import resourceserver.model.HttpsUrl
 
 /**
   * Loads the keys of the authorization server from its `jwks_uri`.
+  *
+  * @param algorithms
+  *   those that access tokens may be signed with. Keys for others are left out
   */
-final class SigningKeyClient(httpClient: HttpClient, uri: HttpsUrl) {
+final class SigningKeyClient(
+    httpClient: HttpClient,
+    uri: HttpsUrl,
+    algorithms: SignatureAlgorithms
+) {
 
   import SigningKeyClient.*
 
@@ -26,7 +33,7 @@ final class SigningKeyClient(httpClient: HttpClient, uri: HttpsUrl) {
     DependencyCallMetrics.timed(DependencyCallMetrics.Dependency.SigningKeys)(
       httpClient.get(uri).mapError(Failure.RequestFailed(_)).flatMap { httpResponse =>
         httpResponse.status match {
-          case 200    => ZIO.fromEither(read(String(httpResponse.body.toArray, UTF_8)))
+          case 200    => ZIO.fromEither(read(String(httpResponse.body.toArray, UTF_8), algorithms))
           case status => ZIO.fail(Failure.UnexpectedStatus(status))
         }
       }
@@ -47,7 +54,7 @@ object SigningKeyClient {
     case Malformed
 
     /**
-      * None of the keys is allowed by the FAPI 2.0 Security Profile, which is more likely a mistake
+      * None of the keys is for an algorithm that is accepted here, which is more likely a mistake
       * than a server without keys.
       */
     case NoUsableKey
@@ -72,7 +79,10 @@ object SigningKeyClient {
 
   }
 
-  private[resourceserver] def read(json: String): Either[Failure, List[JWK]] =
+  private[resourceserver] def read(
+      json: String,
+      algorithms: SignatureAlgorithms = SignatureAlgorithms.Fapi2
+  ): Either[Failure, List[JWK]] =
     try {
       val usableKeys = JWKSet
         .parse(json)
@@ -81,7 +91,7 @@ object SigningKeyClient {
         .toList
         // null for a symmetric key, which has no public part
         .flatMap(key => Option(key.toPublicJWK))
-        .filter(isUsable)
+        .filter(key => algorithms.canUse(key) && isUsable(key))
       Either.cond(usableKeys.nonEmpty, usableKeys, Failure.NoUsableKey)
     } catch { case _: ParseException => Left(Failure.Malformed) }
 

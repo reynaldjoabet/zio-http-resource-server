@@ -7,7 +7,7 @@ import resourceserver.infra.CacheMetrics
 import resourceserver.model.{Scope, ScopeToken}
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.error.AuthDependency
-import resourceserver.model.jose.Subject
+import resourceserver.model.jose.{SignatureAlgorithms, Subject}
 import resourceserver.model.token.AccessTokenClaims
 import resourceserver.repository.keys.SigningKeyRepository
 import resourceserver.testkit.TestCredentials.*
@@ -54,6 +54,21 @@ object AccessTokenVerifierSpec extends ZIOSpecDefault {
     accepts("PS256")(
       token(_ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""), sign = withPS256(serverRSAKey))
     ),
+    test("accepts only the algorithms of the setting") {
+      val onlyPS256 = config.copy(algorithms = valueOf(SignatureAlgorithms.parse("PS256")))
+      val ps256     = token(
+        _ ++ Map("alg" -> "\"PS256\"", "kid" -> "\"rsa\""),
+        sign = withPS256(serverRSAKey)
+      )
+      for {
+        _        <- TestClock.setTime(now)
+        verifier <- AccessTokenVerifier.make(onlyPS256, signingKeys)
+        _        <- verifier.verify(accessToken(ps256))
+        es256    <- verifier.verify(accessToken(token())).either
+      } yield assertTrue(
+        es256 == Left(AuthError.InvalidToken(AccessTokenError.AlgorithmNotAllowed))
+      )
+    },
     test("accepts Ed25519 under both names, and refuses a wrong signature of it") {
       val (sign, key)    = ed25519("server")
       val (wrongSign, _) = ed25519("server")

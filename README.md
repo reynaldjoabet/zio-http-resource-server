@@ -299,11 +299,13 @@ mistake by name, and stops with status 1.
 | `PUBLIC_URL` | | The https address that clients use, without a slash at the end |
 | `ISSUER` | | The authorization server, exactly as in the `iss` of its tokens |
 | `AUDIENCE` | | The name of this API in the `aud` of the tokens |
+| `ACCESS_TOKEN_ALGORITHMS` | `ES256,PS256,Ed25519,EdDSA` | What tokens may be signed with. `PS256` is [the best choice](docs/message-authentication.md#which-signature-algorithm-to-use). The server does not start when `JWKS_URI` has no key for it |
+| `DPOP_ALGORITHMS` | `ES256,PS256,Ed25519,EdDSA` | The same for DPoP proofs. Clients are told which ones |
 | `JWKS_URI` | | Its public keys |
 | `INTROSPECTION_URI` | | Its introspection endpoint |
 | `INTROSPECTION_CACHE_SECONDS` | `10` | How late a revocation can take effect, 0 to 60 |
 | `CLIENT_ID` | | The name of this API at the authorization server |
-| `CLIENT_PRIVATE_KEY` | | A private JWK: EC on P-256, Ed25519, or RSA of 2048 to 8192 bits. Register the public key there, for `private_key_jwt` |
+| `CLIENT_PRIVATE_KEY` | | A private JWK: EC on P-256, Ed25519, or RSA of 2048 to 8192 bits (the best choice, with 3072). Register the public key there, for `private_key_jwt` |
 | `CLIENT_ASSERTION_AUDIENCE` | `ISSUER` | Optional `aud` override for `private_key_jwt` assertions (e.g., the introspection endpoint URI for providers that expect it) |
 | `DPOP_NONCE_KEY` | | `openssl rand -base64 32`. The same on every server |
 | `DPOP_NONCE_PREVIOUS_KEY` | none | A second key that is accepted, for changing the first |

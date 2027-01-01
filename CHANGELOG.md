@@ -16,6 +16,13 @@
 - With `TRACES_URL`, requests are traced with OpenTelemetry, and sent as OTLP over HTTP. It is off by
   default. An image that is not built with our `Dockerfile` needs the Java module `java.net.http`.
 
+### Signature algorithms
+
+- `ACCESS_TOKEN_ALGORITHMS` and `DPOP_ALGORITHMS` limit what tokens and proofs may be signed with. NIST has
+  deprecated ES256 and Ed25519, so set both to `PS256` once the authorization server and the clients use it.
+  Without them, everything that FAPI 2.0 allows is still accepted.
+- `MetadataRoutes` and `SigningKeyClient` have a new parameter for the algorithms.
+
 ### Breaking Scala API changes
 
 Recompile clients and update imports, named arguments and pattern matches. In particular,

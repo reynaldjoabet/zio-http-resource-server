@@ -8,7 +8,7 @@ import zio.*
 
 import com.nimbusds.jose.jwk.{Curve, JWKSet}
 import com.nimbusds.jose.jwk.gen.ECKeyGenerator
-import resourceserver.config.dpop.{DpopNonceConfig, ProofStoreConfig}
+import resourceserver.config.dpop.{DpopNonceConfig, DpopProofConfig, ProofStoreConfig}
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.*
 import resourceserver.config.metrics.MetricsConfig
@@ -30,7 +30,7 @@ import resourceserver.model.{
   PublicUrl
 }
 import resourceserver.model.introspection.ClientSigningKey
-import resourceserver.model.jose.AudienceMember
+import resourceserver.model.jose.{AudienceMember, SignatureAlgorithms}
 import resourceserver.testkit.TestCredentials.*
 import resourceserver.testkit.TestHttpClient.Reply
 import resourceserver.ResourceServer
@@ -177,7 +177,9 @@ object TestResourceServer {
       api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
         ZIO.succeed(ProfileRoutes.api),
       inMemoryProofStore: Boolean = false,
-      tracing: Option[TracingConfig] = None
+      tracing: Option[TracingConfig] = None,
+      tokenAlgorithms: SignatureAlgorithms = SignatureAlgorithms.Fapi2,
+      dpopAlgorithms: SignatureAlgorithms = SignatureAlgorithms.Fapi2
   ): RIO[Scope, TestResourceServer] =
     for {
       authorization <- TestAuthorizationServer.start(
@@ -202,7 +204,8 @@ object TestResourceServer {
                        MetricsConfig(BindHost("127.0.0.1"), Port(0)),
                        AccessTokenConfig(
                          Issuer("https://as.example"),
-                         AudienceMember("https://api.example")
+                         AudienceMember("https://api.example"),
+                         algorithms = tokenAlgorithms
                        ),
                        SigningKeyConfig(authorization.jwksUri),
                        IntrospectionConfig(
@@ -214,7 +217,8 @@ object TestResourceServer {
                        nonceConfig,
                        proofStore,
                        environment,
-                       tracing = tracing
+                       tracing = tracing,
+                       dpopProof = DpopProofConfig(algorithms = dpopAlgorithms)
                      )
       apiPortReady     <- Promise.make[Nothing, Port]
       metricsPortReady <- Promise.make[Nothing, Port]

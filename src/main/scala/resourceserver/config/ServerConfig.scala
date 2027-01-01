@@ -3,7 +3,7 @@ package resourceserver.config
 import zio.{Config, ConfigProvider, IO, LogLevel}
 
 import resourceserver.config.database.DatabaseConfig
-import resourceserver.config.dpop.{DpopNonceConfig, ProofStoreConfig}
+import resourceserver.config.dpop.{DpopNonceConfig, DpopProofConfig, ProofStoreConfig}
 import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
 import resourceserver.config.metrics.MetricsConfig
@@ -49,7 +49,8 @@ final case class ServerConfig(
     maxProofCleanupBatches: Int = 200,
     nettyThreads: Option[Int] = None,
     maxConcurrentRequestsPerClient: Option[ConcurrentRequestLimit] = None,
-    tracing: Option[TracingConfig] = None
+    tracing: Option[TracingConfig] = None,
+    dpopProof: DpopProofConfig = DpopProofConfig()
 )
 
 object ServerConfig {
@@ -133,6 +134,7 @@ object ServerConfig {
         )
         .optional ++
       TracingConfig.config ++
+      DpopProofConfig.config ++
       environment.switch(
         Environment.Production -> proofStore(Environment.Production)
           .map(_ -> Environment.Production),
@@ -157,6 +159,7 @@ object ServerConfig {
               cleanupBatches,
               nettyThreads,
               tracingConfig,
+              dpopProofConfig,
               (proofStoreConfig, environment)
             ) =>
           ServerConfig(
@@ -177,7 +180,8 @@ object ServerConfig {
             cleanupBatches,
             nettyThreads,
             perClientLimit,
-            tracingConfig
+            tracingConfig,
+            dpopProofConfig
           )
       }
       .mapOrFail(serverConfig =>

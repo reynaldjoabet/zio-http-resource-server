@@ -123,7 +123,7 @@ object AccessTokenVerifier {
         signedToken <- SignedJwt.read(accessToken.value).toRight(AccessTokenError.Malformed)
         _           <- checkCondition(signedToken.hasType(JwtType.AccessToken), AccessTokenError.WrongType)
         _           <- checkCondition(
-               signedToken.allowedAlgorithm.isDefined,
+               signedToken.allowedAlgorithm.exists(config.algorithms.contains),
                AccessTokenError.AlgorithmNotAllowed
              )
       } yield signedToken

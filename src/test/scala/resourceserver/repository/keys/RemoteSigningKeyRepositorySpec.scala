@@ -9,6 +9,7 @@ import resourceserver.config.keys.SigningKeyConfig
 import resourceserver.infra.HttpClient
 import resourceserver.model.{HttpsUrl, NonNegativeDuration}
 import resourceserver.model.error.AuthDependency
+import resourceserver.model.jose.SignatureAlgorithms
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.{JWK, JWKSet}
 
@@ -258,6 +259,15 @@ object RemoteSigningKeyRepositorySpec extends ZIOSpecDefault {
         ),
         r1.sizeIs == 1,
         r2.sizeIs == 1
+      )
+    },
+    test("leaves out the keys of algorithms that the setting does not have") {
+      val onlyPS256                              = valueOf(SignatureAlgorithms.parse("PS256"))
+      def read(keys: com.nimbusds.jose.jwk.JWK*) =
+        SigningKeyClient.read(JWKSet(java.util.List.of(keys*)).toString(false), onlyPS256)
+      assertTrue(
+        read(serverKey, serverRSAKey).is(_.right).map(_.getKeyID) == List("rsa"),
+        read(serverKey).is(_.left) == Failure.NoUsableKey
       )
     },
     test("reads only public keys that FAPI 2.0 allows") {

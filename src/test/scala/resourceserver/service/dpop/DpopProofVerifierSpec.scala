@@ -10,7 +10,7 @@ import resourceserver.config.dpop.DpopProofConfig
 import resourceserver.model.dpop.{DpopNonce, HttpMethod, HttpTargetUri, ReceivedRequest}
 import resourceserver.model.error.{AccessTokenError, AuthError, DpopProofError}
 import resourceserver.model.error.AuthDependency
-import resourceserver.model.jose.{JwkThumbprint, SignedJwt}
+import resourceserver.model.jose.{JwkThumbprint, SignatureAlgorithms, SignedJwt}
 import resourceserver.repository.dpop.{InMemoryUsedProofRepository, UsedProofRepository}
 import resourceserver.testkit.TestCredentials.*
 import com.nimbusds.jose.jwk.RSAKey
@@ -103,6 +103,18 @@ object DpopProofVerifierSpec extends ZIOSpecDefault {
           )
         )
       (check("Ed25519", key, sign) *> check("PS256", rsa, withPS256(rsa))).as(assertCompletes)
+    },
+    test("accepts only the algorithms of the setting") {
+      val onlyPS256 = DpopProofConfig(algorithms = valueOf(SignatureAlgorithms.parse("PS256")))
+      for {
+        _          <- TestClock.setTime(now)
+        usedProofs <- InMemoryUsedProofRepository.make
+        es256      <- DpopProofVerifier(onlyPS256, nonceService, usedProofs)
+                   .verify(List(proof(valid)), request, accessToken(valid), bound)
+                   .either
+      } yield assertTrue(
+        es256 == Left(AuthError.InvalidDpopProof(DpopProofError.AlgorithmNotAllowed))
+      )
     },
     refuses("a request without a proof", DpopProofError.Missing)(Nil),
     refuses("two proofs", DpopProofError.MultipleProofs)(List(proof(valid), proof(valid))),
