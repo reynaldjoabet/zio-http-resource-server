@@ -16,12 +16,12 @@ import resourceserver.http.ApiRoutes
   */
 object RequestMetricsMiddleware {
 
-  // The longest request is given up after 10 seconds
   private val duration = Metric.histogram(
     "http_request_duration_seconds",
     "Requests to the API. Those to /health are not in it",
     Boundaries.fromChunk(
-      Chunk(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
+      Chunk(0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120,
+        150)
     )
   )
 

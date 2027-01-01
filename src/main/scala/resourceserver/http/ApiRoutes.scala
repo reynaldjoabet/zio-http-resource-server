@@ -1,6 +1,7 @@
 package resourceserver.http
 
-import zio.http.{Response, Routes}
+import zio.http.{Response, RoutePattern, Routes}
+import zio.Duration
 
 import resourceserver.model.ScopeToken
 
@@ -17,16 +18,39 @@ import resourceserver.model.ScopeToken
   * @param scopes
   *   all scopes declared by protected routes in this collection
   */
-final class ApiRoutes private (val routes: Routes[Any, Response], val scopes: Set[ScopeToken]) {
+final class ApiRoutes private (
+    val routes: Routes[Any, Response],
+    val scopes: Set[ScopeToken],
+    private[resourceserver] val timeouts: Map[RoutePattern[?], Duration] = Map.empty
+) {
 
   def ++(otherApiRoutes: ApiRoutes): ApiRoutes =
-    ApiRoutes(routes ++ otherApiRoutes.routes, scopes ++ otherApiRoutes.scopes)
+    ApiRoutes(
+      routes ++ otherApiRoutes.routes,
+      scopes ++ otherApiRoutes.scopes,
+      timeouts ++ otherApiRoutes.timeouts
+    )
+
+  /**
+    * Override the handler deadline for this group before combining it with other routes.
+    */
+  def withRequestTimeout(timeout: Duration): ApiRoutes = {
+    require(
+      !timeout.isNegative && !timeout.isZero && timeout.compareTo(Duration.Infinity) < 0,
+      "Expected a finite positive request timeout"
+    )
+    ApiRoutes(
+      routes,
+      scopes,
+      routes.routes.iterator.map(route => (route.routePattern: RoutePattern[?]) -> timeout).toMap
+    )
+  }
 
   /**
     * For what holds for every route, such as a time limit. It must not add routes of a feature.
     */
   private[http] def transform(change: Routes[Any, Response] => Routes[Any, Response]): ApiRoutes =
-    ApiRoutes(change(routes), scopes)
+    ApiRoutes(change(routes), scopes, timeouts)
 
 }
 

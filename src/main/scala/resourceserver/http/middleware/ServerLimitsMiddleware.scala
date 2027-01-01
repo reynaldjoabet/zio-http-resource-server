@@ -37,29 +37,32 @@ object ServerLimitsMiddleware {
         Method.ANY / trailing -> handler((_: Request) => respondWithError(ApiError.RouteNotFound))
       )
     )
-    allRoutes.transform(
-      _.transform(handler =>
-        Handler.scoped(
-          Handler.fromFunctionZIO[Request](request =>
-            if (headersTooLarge(request)) respondWithError(ApiError.HeadersTooLarge)
-            else
-              handler(request)
-                // Return on timeout while the handler holds its permit through cleanup.
-                .disconnect
-                .timeout(timeout)
-                .someOrElseZIO(respondWithError(ApiError.TimedOut))
-                .catchAllCause(cause =>
-                  cause.failureOrCause match {
-                    case Left(response) => ZIO.succeed(response)
-                    case Right(defect)  =>
-                      ZIO.logErrorCause("Request failed", defect) *> respondWithError(
-                        ApiError.Internal
-                      )
-                  }
-                )
+    allRoutes.transform(routes =>
+      Routes.fromIterable(routes.routes.map { route =>
+        val deadline = allRoutes.timeouts.getOrElse(route.routePattern, timeout)
+        route.transform(handler =>
+          Handler.scoped(
+            Handler.fromFunctionZIO[Request](request =>
+              if (headersTooLarge(request)) respondWithError(ApiError.HeadersTooLarge)
+              else
+                handler(request)
+                  // Return on timeout while the handler holds its permit through cleanup.
+                  .disconnect
+                  .timeout(deadline)
+                  .someOrElseZIO(respondWithError(ApiError.TimedOut))
+                  .catchAllCause(cause =>
+                    cause.failureOrCause match {
+                      case Left(response) => ZIO.succeed(response)
+                      case Right(defect)  =>
+                        ZIO.logErrorCause("Request failed", defect) *> respondWithError(
+                          ApiError.Internal
+                        )
+                    }
+                  )
+            )
           )
         )
-      )
+      })
     )
   }
 

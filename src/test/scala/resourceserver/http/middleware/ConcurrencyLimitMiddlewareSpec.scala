@@ -44,6 +44,21 @@ object ConcurrencyLimitMiddlewareSpec extends ZIOSpecDefault {
     }
 
   def spec = suite("ConcurrencyLimitMiddleware")(
+    test("only the selected method gets a longer deadline after composition") {
+      val work = ZIO.sleep(12.seconds).as(Response.ok)
+      val slow =
+        ApiRoutes.public(Routes(Method.GET / "" -> handler(work))).withRequestTimeout(15.seconds)
+      val ordinary = ApiRoutes.public(Routes(Method.DELETE / "" -> handler(work)))
+      for {
+        limiter  <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(2))
+        routes    = ServerLimitsMiddleware.withLimits(slow ++ ordinary, limiter).routes
+        first    <- ZIO.scoped(routes.runZIO(request)).fork
+        second   <- ZIO.scoped(routes.runZIO(request.copy(method = Method.DELETE))).fork
+        _        <- TestClock.adjust(12.seconds)
+        extended <- first.join
+        normal   <- second.join
+      } yield assertTrue(extended.status.code == 200, normal.status.code == 503)
+    },
     test("refuses one request too many at once, and says when to come back") {
       for {
         concurrencyLimitMiddleware <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(2))

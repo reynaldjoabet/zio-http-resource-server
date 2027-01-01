@@ -213,7 +213,9 @@ object ResourceServer {
                  )
                  .provideLayer {
                    val config =
-                     ZLayer.succeed(httpServerConfig(serverConfig, definition.largeBodies))
+                     ZLayer.succeed(
+                       httpServerConfig(serverConfig, definition.largeBodies, protectedRoutes)
+                     )
                    serverConfig.nettyThreads match {
                      case None    => config >>> Server.live
                      case Some(n) =>
@@ -289,8 +291,14 @@ object ResourceServer {
 
   private def httpServerConfig(
       serverConfig: ServerConfig,
-      largeBodies: Option[LargeBodyPolicy]
-  ): Server.Config =
+      largeBodies: Option[LargeBodyPolicy],
+      routes: ApiRoutes
+  ): Server.Config = {
+    // Netty can see no reads while a handler waits for an upstream response.
+    val idle = routes.timeouts.valuesIterator.foldLeft(IdleTimeout) { (current, timeout) =>
+      val minimum = timeout.plusSeconds(5)
+      if (minimum.compareTo(current) > 0) minimum else current
+    }
     Server.Config.default
       .binding(serverConfig.host, serverConfig.port)
       .requestStreaming(
@@ -300,7 +308,8 @@ object ResourceServer {
         )
       )
       .maxHeaderSize(NettyMaxHeaderBytes)
-      .idleTimeout(IdleTimeout)
+      .idleTimeout(idle)
       .gracefulShutdownTimeout(ShutdownConfig.InFlightRequestTimeout)
+  }
 
 }
