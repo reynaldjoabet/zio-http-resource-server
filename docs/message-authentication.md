@@ -244,6 +244,28 @@ What this means for this server:
   TLS 1.2, and [RFC 9852](https://www.rfc-editor.org/rfc/rfc9852.html) requires 1.3 only for new protocols. A
   client, authorization server or database without TLS 1.3 cannot connect.
 
+### Layer 1 has three parts of its own
+
+[RFC 9846](https://www.rfc-editor.org/rfc/rfc9846.html) replaced RFC 8446 as the definition of TLS 1.3 in July
+2026. It is a small update with the same version number, and the two work together. TLS 1.3 chooses three things
+separately, and each gets its post-quantum version at its own time:
+
+| Part of TLS 1.3 | Used now | Post-quantum version | What an attacker with a quantum computer could do |
+| --- | --- | --- | --- |
+| Key exchange: agrees on a secret for this connection | X25519, P-256 | **Ready.** `X25519MLKEM768` is a standard ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), and on by default here | Read traffic that was recorded earlier. So this part comes first |
+| Certificate: proves who the server is | RSA, ECDSA | **Not ready.** ML-DSA certificates have a standard ([RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html)). Their [use in TLS](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/) is approved and not published yet, and [public certificate authorities](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) may use only RSA and ECDSA keys | Pretend to be the server, from then on. Not read earlier traffic |
+| Encryption of the data, with the keys from the first part | AES-GCM, ChaCha20-Poly1305 | **Not needed.** NIST expects [AES-128 to stay secure for decades](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs) | Nothing practical |
+
+For a FAPI 2.0 deployment, this means:
+
+- **Key exchange** is work for whoever runs the proxy, not for the API. Both sides have to support it, and each
+  connection on the way has its own.
+- **Certificates** cannot change until the certificate authorities and the clients do. They also get larger: a
+  simple test certificate takes about 350 bytes with P-256, 750 with RSA and 3,900 with ML-DSA-44, and a server
+  sends more than one. Until then, renew them automatically, so that changing them later is easy.
+- **Someone who can pretend to be the server** sees access tokens. DPoP stops them from making new requests with a
+  token, but not from reading or changing the requests and answers that pass through them.
+
 ## Which signature algorithm to use
 
 **Use PS256, and stop using ES256 and Ed25519.** This is the state of 1 January 2027:
