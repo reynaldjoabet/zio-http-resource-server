@@ -12,7 +12,7 @@ import zio.metrics.Metric
 import zio.metrics.MetricKeyType.Histogram.Boundaries
 
 import com.augustnagro.magnum.*
-import resourceserver.infra.{LogContext, LogRateLimiter, MicroBatcher, PostgresDatabase}
+import resourceserver.infra.{LogContext, LogRateLimiter, MicroBatcher, PostgresDatabase, Tracing}
 import resourceserver.model.dpop.DpopReplayKey
 import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
@@ -33,10 +33,11 @@ final class PostgresUsedProofRepository private (
     * The database adds the remaining time to its own clock, so it does not matter how far that
     * clock is from ours.
     */
+  // A span of its own: the call to the database belongs to a whole batch, and so to no single request
   def recordIfUnused(
       replayKey: DpopReplayKey,
       expiresAt: Instant
-  ): IO[AuthError.DependencyUnavailable, Boolean] =
+  ): IO[AuthError.DependencyUnavailable, Boolean] = Tracing.span("used_proofs") {
     Clock.instant.flatMap { now =>
       val retentionSeconds =
         JavaDuration.between(now, expiresAt).toMillis.max(0L) / 1000.0 + MarginSeconds
@@ -53,6 +54,7 @@ final class PostgresUsedProofRepository private (
         }
         .mapError(_ => Unavailable)
     }
+  }
 
   /**
     * Deletes the expired rows, in batches, and says how many.

@@ -8,6 +8,7 @@ import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.SigningKeyConfig
 import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.AccessTokenConfig
+import resourceserver.config.tracing.TracingConfig
 import resourceserver.model.{
   BindHost,
   ByteLimit,
@@ -27,6 +28,8 @@ import resourceserver.model.database.DatabaseTls
   *   is never sent
   * @param shutdownDrainDuration
   *   how long the server still answers after it says that it is not ready
+  * @param tracing
+  *   None traces nothing
   */
 final case class ServerConfig(
     host: BindHost,
@@ -45,7 +48,8 @@ final case class ServerConfig(
     logLevel: LogLevel = LogLevel.Info,
     maxProofCleanupBatches: Int = 200,
     nettyThreads: Option[Int] = None,
-    maxConcurrentRequestsPerClient: Option[ConcurrentRequestLimit] = None
+    maxConcurrentRequestsPerClient: Option[ConcurrentRequestLimit] = None,
+    tracing: Option[TracingConfig] = None
 )
 
 object ServerConfig {
@@ -128,6 +132,7 @@ object ServerConfig {
           Either.cond(count >= 1 && count <= 256, count, "Should be between 1 and 256")
         )
         .optional ++
+      TracingConfig.config ++
       environment.switch(
         Environment.Production -> proofStore(Environment.Production)
           .map(_ -> Environment.Production),
@@ -151,6 +156,7 @@ object ServerConfig {
               logLevel,
               cleanupBatches,
               nettyThreads,
+              tracingConfig,
               (proofStoreConfig, environment)
             ) =>
           ServerConfig(
@@ -170,7 +176,8 @@ object ServerConfig {
             logLevel,
             cleanupBatches,
             nettyThreads,
-            perClientLimit
+            perClientLimit,
+            tracingConfig
           )
       }
       .mapOrFail(serverConfig =>

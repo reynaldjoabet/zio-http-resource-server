@@ -125,6 +125,9 @@ spec:
               value: "5"
             - name: LOG_LEVEL
               value: "info"
+            # Traces, if there is an OpenTelemetry collector:
+            # - name: TRACES_URL
+            #   value: "http://opentelemetry-collector.monitoring:4318/v1/traces"
           envFrom:
             - configMapRef:
                 name: resource-server-config

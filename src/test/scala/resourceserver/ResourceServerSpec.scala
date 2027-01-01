@@ -8,12 +8,14 @@ import zio.http.{handler, Method, Response, Routes}
 import zio.test.*
 
 import resourceserver.config.dpop.DpopNonceConfig
+import resourceserver.config.tracing.TracingConfig
 import resourceserver.http.middleware.AuthMiddleware
 import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
 import resourceserver.model.token.AuthenticationRequirements
+import resourceserver.model.tracing.{SamplePercent, TracesUrl}
 import resourceserver.model.NonNegativeDuration
-import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer}
+import resourceserver.testkit.{TestDatabase, TestHttpClient, TestResourceServer, TestTraceCollector}
 import resourceserver.testkit.TestCredentials.*
 import resourceserver.testkit.TestHttpClient.Reply
 import resourceserver.testkit.TestResourceServer.start
@@ -347,6 +349,38 @@ object ResourceServerSpec extends ZIOSpecDefault {
         !metricsReply.body.contains("client-1"),
         !metricsReply.body.contains(token)
       )
+    },
+    test("sends the trace of a request with its parts, also just before it stops, and no secrets") {
+      for {
+        collector <- TestTraceCollector.start
+        token     <- ZIO.scoped(
+                   for {
+                     testResourceServer <-
+                       start(tracing = Some(TracingConfig(collector.url, SamplePercent(100))))
+                     token <- testResourceServer.newToken()
+                     reply <- testResourceServer.getWithNonce(token)
+                     _     <- ZIO.fail(IllegalStateException(reply.body)).when(reply.status != 200)
+                   } yield token
+                 )
+        received <- collector.received
+      } yield assertTrue(
+        List("GET /me", "introspection_wait", "introspection", "used_proofs", "resource-server")
+          .forall(received.contains),
+        !received.contains(token),
+        !received.contains(token.split('.').last),
+        !received.contains("user-1"),
+        !received.contains("client-1")
+      )
+    },
+    test("answers as usual when the traces cannot be sent") {
+      for {
+        testResourceServer <-
+          start(tracing =
+            Some(TracingConfig(TracesUrl("http://127.0.0.1:1/v1/traces"), SamplePercent(100)))
+          )
+        token <- testResourceServer.newToken()
+        reply <- testResourceServer.getWithNonce(token)
+      } yield assertTrue(reply.status == 200)
     },
     test("refuses bodies and headers that are too large, and answers other paths with 404") {
       for {

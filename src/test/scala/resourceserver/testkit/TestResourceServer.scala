@@ -13,6 +13,7 @@ import resourceserver.config.introspection.IntrospectionConfig
 import resourceserver.config.keys.*
 import resourceserver.config.metrics.MetricsConfig
 import resourceserver.config.token.*
+import resourceserver.config.tracing.TracingConfig
 import resourceserver.config.ServerConfig
 import resourceserver.http.profile.ProfileRoutes
 import resourceserver.http.ApiDefinition
@@ -175,7 +176,8 @@ object TestResourceServer {
       cacheTtl: NonNegativeDuration = NonNegativeDuration(0, SECONDS),
       api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition] = _ =>
         ZIO.succeed(ProfileRoutes.api),
-      inMemoryProofStore: Boolean = false
+      inMemoryProofStore: Boolean = false,
+      tracing: Option[TracingConfig] = None
   ): RIO[Scope, TestResourceServer] =
     for {
       authorization <- TestAuthorizationServer.start(
@@ -211,7 +213,8 @@ object TestResourceServer {
                        ),
                        nonceConfig,
                        proofStore,
-                       environment
+                       environment,
+                       tracing = tracing
                      )
       apiPortReady     <- Promise.make[Nothing, Port]
       metricsPortReady <- Promise.make[Nothing, Port]

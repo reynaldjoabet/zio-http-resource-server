@@ -11,7 +11,9 @@ object Dependencies {
     val magnum         = "2.0.0"
     val munit          = "1.3.7"
     val nimbus         = "10.11.1"
+    val opentelemetry  = "1.69.1"
     val postgresql     = "42.7.15"
+    val slf4j          = "2.0.20"
     val testcontainers = "2.0.5"
     val zio            = "2.2.0"
     val zioHttp        = "3.12.1"
@@ -44,6 +46,19 @@ object Dependencies {
   // The metrics of ZIO in the text format of Prometheus
   lazy val zioMetricsPrometheus =
     "dev.zio" %% "zio-metrics-connectors-prometheus" % Version.zioMetrics
+
+  // Traces, sent as OTLP over HTTP with Java's own HTTP client, and not with OkHttp, which brings Kotlin
+  lazy val opentelemetrySdk = "io.opentelemetry" % "opentelemetry-sdk" % Version.opentelemetry
+
+  lazy val opentelemetryOtlp =
+    ("io.opentelemetry" % "opentelemetry-exporter-otlp" % Version.opentelemetry)
+      .exclude("io.opentelemetry" % "opentelemetry-exporter-sender-okhttp")
+
+  lazy val opentelemetrySender =
+    "io.opentelemetry" % "opentelemetry-exporter-sender-jdk" % Version.opentelemetry
+
+  // The OpenTelemetry SDK logs with java.util.logging. This sends it to our logs
+  lazy val julToSlf4j = "org.slf4j" % "jul-to-slf4j" % Version.slf4j
 
   // The used proofs, shared by all servers
   lazy val postgresql = "org.postgresql" % "postgresql" % Version.postgresql
@@ -79,6 +94,10 @@ object Dependencies {
   // For what runs in ZIO; the types in `model` are tested with munit
   lazy val zioTest    = "dev.zio" %% "zio-test"     % Version.zio
   lazy val zioTestSbt = "dev.zio" %% "zio-test-sbt" % Version.zio
+
+  // Keeps the spans in memory
+  lazy val opentelemetryTesting =
+    "io.opentelemetry" % "opentelemetry-sdk-testing" % Version.opentelemetry
 
   // PostgreSQL in Docker
   lazy val testcontainersPostgresql =

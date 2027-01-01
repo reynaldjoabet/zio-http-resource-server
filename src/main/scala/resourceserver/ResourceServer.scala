@@ -24,6 +24,7 @@ import resourceserver.http.middleware.{
   LargeResponseMiddleware,
   RequestIdMiddleware,
   RequestMetricsMiddleware,
+  RequestTracingMiddleware,
   SecurityHeadersMiddleware,
   ServerLimitsMiddleware
 }
@@ -82,7 +83,11 @@ object ResourceServer {
           .start(serverConfig.metrics)
           .mapError(StartupFailure("Metrics server", _))
           .flatMap(onMetricsListening) *>
-        serveApi(serverConfig, api, trustedCertificates, onListening)
+        // Ends after the server, so that the last requests are sent too
+        ZIO
+          .foreach(serverConfig.tracing)(Tracing.scoped)
+          .mapError(StartupFailure("Tracing", _))
+          .flatMap(serveApi(serverConfig, api, trustedCertificates, onListening, _))
     )
 
   private def maxConcurrentWaiters(serverConfig: ServerConfig): Int =
@@ -92,9 +97,10 @@ object ResourceServer {
       serverConfig: ServerConfig,
       api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition],
       trustedCertificates: ClientSSLConfig,
-      onListening: Port => UIO[Unit]
+      onListening: Port => UIO[Unit],
+      tracing: Option[Tracing]
   ): IO[StartupFailure, Nothing] =
-    serve(serverConfig, api, onListening).provide(
+    serve(serverConfig, api, onListening, tracing).provide(
       ZLayer.succeed(serverConfig.accessToken),
       ZLayer.succeed(
         serverConfig.signingKey.copy(maxConcurrentWaiters = maxConcurrentWaiters(serverConfig))
@@ -120,7 +126,8 @@ object ResourceServer {
   private def serve(
       serverConfig: ServerConfig,
       api: Option[PostgresDatabase] => ZIO[Scope, Throwable, ApiDefinition],
-      onListening: Port => UIO[Unit]
+      onListening: Port => UIO[Unit],
+      tracing: Option[Tracing]
   ): ZIO[
     AccessTokenVerifier & DpopProofVerifier & IntrospectionClient & IntrospectionConfig &
       Option[PostgresDatabase],
@@ -130,7 +137,7 @@ object ResourceServer {
     for {
       database   <- ZIO.service[Option[PostgresDatabase]]
       definition <- api(database).mapError(StartupFailure("API", _))
-      never      <- serveDefinition(serverConfig, definition, onListening)
+      never      <- serveDefinition(serverConfig, definition, onListening, tracing)
                  .provideSome[
                    AccessTokenVerifier & DpopProofVerifier & IntrospectionClient &
                      IntrospectionConfig
@@ -145,7 +152,8 @@ object ResourceServer {
   private def serveDefinition(
       serverConfig: ServerConfig,
       definition: ApiDefinition,
-      onListening: Port => UIO[Unit]
+      onListening: Port => UIO[Unit],
+      tracing: Option[Tracing]
   ): ZIO[RequestVerifier, StartupFailure, Nothing] =
     for {
       requestVerifier            <- ZIO.service[RequestVerifier]
@@ -176,20 +184,23 @@ object ResourceServer {
       withBodyLimit = definition.largeBodies.fold(identity[ApiRoutes])(
                         BodyLimitMiddleware.withBodyLimit
                       )
-      never <- ReadinessDrain
+      withTraces = tracing.fold(identity[ApiRoutes])(RequestTracingMiddleware.withTraces(_))
+      never     <- ReadinessDrain
                  .serve(Duration.fromScala(serverConfig.shutdownDrainDuration), onListening)(
                    draining =>
                      withBodyLimit(HealthRoutes.routes(draining)) ++
                        SecurityHeadersMiddleware.withSecurityHeaders(
                          RequestIdMiddleware.withRequestId(
-                           withBodyLimit(
-                             // Around the limits, so that what they refuse is measured too
-                             RequestMetricsMiddleware.withMetrics(
-                               largeResponseMiddleware.withResponseBufferLimit(
-                                 ServerLimitsMiddleware.withLimits(
-                                   protectedRoutes,
-                                   concurrencyLimitMiddleware,
-                                   concurrencyExemptRoutes = metadataRoutes.routes
+                           withTraces(
+                             withBodyLimit(
+                               // Around the limits, so that what they refuse is measured too
+                               RequestMetricsMiddleware.withMetrics(
+                                 largeResponseMiddleware.withResponseBufferLimit(
+                                   ServerLimitsMiddleware.withLimits(
+                                     protectedRoutes,
+                                     concurrencyLimitMiddleware,
+                                     concurrencyExemptRoutes = metadataRoutes.routes
+                                   )
                                  )
                                )
                              )

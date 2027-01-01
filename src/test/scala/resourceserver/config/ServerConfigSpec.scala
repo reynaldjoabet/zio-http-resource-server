@@ -170,6 +170,34 @@ object ServerConfigSpec extends ZIOSpecDefault {
         )
         .map(_.reduce(_ && _))
     },
+    test("traces nothing unless TRACES_URL is set, and then 5% of the requests") {
+      val tracesUrl                            = "TRACES_URL" -> "http://otel-collector:4318/v1/traces"
+      def tracing(settings: (String, String)*) =
+        ServerConfig.load(ConfigProvider.fromMap(valid ++ settings)).map(_.tracing)
+      for {
+        off     <- tracing("TRACES_SAMPLE_PERCENT" -> "50")
+        on      <- tracing(tracesUrl)
+        changed <-
+          tracing(tracesUrl, "TRACES_SAMPLE_PERCENT" -> "50", "TRACES_SERVICE_NAME" -> "pay")
+        mistakes <- ZIO.foreach(
+                      List(
+                        "TRACES_URL"            -> "otel-collector:4318",
+                        "TRACES_URL"            -> "http://user:secret@collector/v1/traces",
+                        "TRACES_URL"            -> "http://collector/v1/traces?key=secret",
+                        "TRACES_SAMPLE_PERCENT" -> "0",
+                        "TRACES_SAMPLE_PERCENT" -> "101",
+                        "TRACES_SERVICE_NAME"   -> "my api"
+                      )
+                    )((name, value) => problems(valid + tracesUrl + (name -> value)).map(name -> _))
+      } yield assertTrue(
+        off.isEmpty,
+        on.exists(config => config.samplePercent.ratio == 0.05),
+        on.exists(config => config.serviceName == "resource-server"),
+        changed.exists(config => config.samplePercent.ratio == 0.5 && config.serviceName == "pay"),
+        mistakes.forall((name, found) => found.map((setting, _) => setting) == List(name)),
+        !mistakes.toString.contains("secret")
+      )
+    },
     test("finds all mistakes at once") {
       problems(valid - "ISSUER" + ("PORT" -> "x") + ("DATABASE_PORT" -> "x")).map(settingErrors =>
         assertTrue(

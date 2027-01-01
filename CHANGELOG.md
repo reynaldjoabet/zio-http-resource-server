@@ -11,6 +11,11 @@
   coinciding with cancellation are not misreported as cancelled, and moved HTTP 431 header-size
   rejections ahead of request timeout/disconnect handling.
 
+### Traces
+
+- With `TRACES_URL`, requests are traced with OpenTelemetry, and sent as OTLP over HTTP. It is off by
+  default. An image that is not built with our `Dockerfile` needs the Java module `java.net.http`.
+
 ### Breaking Scala API changes
 
 Recompile clients and update imports, named arguments and pattern matches. In particular,

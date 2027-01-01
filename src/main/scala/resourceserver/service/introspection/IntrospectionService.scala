@@ -8,7 +8,13 @@ import zio.metrics.Metric
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
-import resourceserver.infra.{BoundedCache, CacheMetrics, ConcurrencyLimiter, LogRateLimiter}
+import resourceserver.infra.{
+  BoundedCache,
+  CacheMetrics,
+  ConcurrencyLimiter,
+  LogRateLimiter,
+  Tracing
+}
 import resourceserver.model.dpop.AccessTokenHash
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.error.AuthDependency
@@ -82,11 +88,14 @@ object IntrospectionService {
         responseCache.get(hash).filter(c => now - c.startedAtNanos < ttl.toNanos).map(_.response)
       )
 
+    // A span of its own, because a request can also wait for a call that another one began
     private def withWaitLimit[A](
         work: IO[IntrospectionClient.Failure, A]
     ): IO[AuthError, A] =
-      waitLimiter.limit(AuthError.DependencyUnavailable(AuthDependency.Introspection))(
-        work.mapError(_ => AuthError.DependencyUnavailable(AuthDependency.Introspection))
+      Tracing.span("introspection_wait")(
+        waitLimiter.limit(AuthError.DependencyUnavailable(AuthDependency.Introspection))(
+          work.mapError(_ => AuthError.DependencyUnavailable(AuthDependency.Introspection))
+        )
       )
 
     def introspect(

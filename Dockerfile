@@ -10,7 +10,7 @@
 # server, for its threads and memory. The PostgreSQL driver also names java.desktop, but only for its type PGpoint
 FROM eclipse-temurin:25-jdk-noble@sha256:4b8048a40721206a8880e8cd3a6a699fb3d94be4afb5c8ff587bbd8b303149a1 AS java
 RUN jlink \
-    --add-modules java.logging,java.management,java.naming,java.security.jgss,java.sql,java.xml \
+    --add-modules java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.sql,java.xml \
     --add-modules jdk.jcmd,jdk.jfr,jdk.management,jdk.unsupported \
     --generate-cds-archive \
     --no-header-files \

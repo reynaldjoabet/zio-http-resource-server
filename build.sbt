@@ -89,6 +89,10 @@ lazy val root = (project in file("."))
       zioLogging,
       zioLoggingSlf4jBridge,
       zioMetricsPrometheus,
+      opentelemetrySdk,
+      opentelemetryOtlp,
+      opentelemetrySender,
+      julToSlf4j,
       nimbusJoseJwt,
       magnumZio,
       postgresql,
@@ -97,6 +101,7 @@ lazy val root = (project in file("."))
       nativeCrypto             % Optional,
       zioTest                  % Test,
       zioTestSbt               % Test,
+      opentelemetryTesting     % Test,
       testcontainersPostgresql % Test
     ),
     Compile / mainClass := Some("resourceserver.Main"),

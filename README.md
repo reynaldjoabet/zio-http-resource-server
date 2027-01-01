@@ -319,6 +319,9 @@ mistake by name, and stops with status 1.
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error` (case insensitive) |
+| `TRACES_URL` | none | Where [traces](#traces) are sent, such as `http://otel-collector:4318/v1/traces`. Nothing is traced without it |
+| `TRACES_SAMPLE_PERCENT` | `5` | How many of 100 requests are traced, 1 to 100. Not measured |
+| `TRACES_SERVICE_NAME` | `resource-server` | The name of this API in the traces |
 | `ENVIRONMENT` | `production` | `development` allows `PROOF_STORE=memory` |
 | `PROOF_CLEANUP_BATCHES` | 200 | Maximum PostgreSQL batches per cleanup pass (1–10,000), each deleting up to 5,000 expired proofs |
 | `PROOF_STORE` | `postgres` | `memory` needs no database, but is only safe with a single server that never restarts |
@@ -495,6 +498,25 @@ The share of lookups that each cache could answer:
 A new token is always a miss, and so is one whose answer has expired. Reloading the signing keys also
 causes the next use of each token to miss the signature cache. So a low share means a cache that is too small only
 when clients use their tokens for many requests.
+
+## Traces
+
+A trace shows where the time of one request went. Set `TRACES_URL` to an OpenTelemetry collector that takes OTLP over
+HTTP, with protobuf. These are the parts of a request:
+
+| Span | What it says |
+|---|---|
+| `GET /accounts/{id}` | The whole request, with `http.route` and `http.response.status_code` |
+| `introspection_wait` | Waiting for what the authorization server says about the token. Missing when the answer was known |
+| `introspection` | The call itself. Only in the trace of the request that began it, when several wait for one call |
+| `used_proofs` | Recording the DPoP proof, with the time in which it waited for its batch |
+| `database` | Each call that the application makes with `PostgresDatabase` |
+
+- The log lines of a traced request have its `traceId`.
+- An application adds a part with `Tracing.span("name")(work)`. Use a fixed name, and never one with data in it.
+- Traces hold no tokens, subjects, client ids, paths or messages of failures.
+- A `traceparent` that is sent here is only linked to. Otherwise a client could have all of its requests traced.
+- When the collector cannot be reached, an error is logged and the traces are lost. Requests never wait for it.
 
 ## Development
 

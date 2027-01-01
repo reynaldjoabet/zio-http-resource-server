@@ -1,7 +1,8 @@
 # Restricts both inbound and outbound traffic for resource-server pods.
 # - Ingress: only the ingress proxy reaches the API port (8080), and only Prometheus reaches metrics (9464).
 #   (Most CNIs allow kubelet health probes from the host IP automatically; verify on your cluster.)
-# - Egress: only cluster DNS (53), PostgreSQL (5432), and the HTTPS Authorization Server (443).
+# - Egress: only cluster DNS (53), PostgreSQL (5432), the OpenTelemetry collector (4318), and the HTTPS
+#   Authorization Server (443).
 #   Blocks cloud metadata (169.254.169.254), the Kubernetes API server, and arbitrary internet exfiltration.
 #
 # Set METRICS_HOST=0.0.0.0 in container deployments when Prometheus scrapes from another pod.
@@ -63,6 +64,17 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    # OpenTelemetry collector, only used with TRACES_URL. Remove this without it
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opentelemetry-collector
+      ports:
+        - protocol: TCP
+          port: 4318
     # Authorization Server (HTTPS only; restrict further to your IdP's namespace/pods or static IP CIDR)
     - to:
         - ipBlock:

@@ -5,7 +5,8 @@ import zio.metrics.*
 import zio.metrics.MetricKeyType.Histogram.Boundaries
 
 /**
-  * Measures the calls to what this server depends on: how long they take, and how many fail.
+  * Measures the calls to what this server depends on: how long they take, and how many fail. Each
+  * is also a part of the trace of its request, if there is one.
   */
 object DependencyCallMetrics {
 
@@ -42,10 +43,12 @@ object DependencyCallMetrics {
   )
 
   def timed[R, E, A](dependency: Dependency)(call: ZIO[R, E, A]): ZIO[R, E, A] =
-    Clock.nanoTime.flatMap(startNanos =>
-      call.onExit(exit =>
-        Clock.nanoTime.flatMap(endNanos =>
-          dependency.histogram(exit).update((endNanos - startNanos) / 1e9)
+    Tracing.span(dependency.label)(
+      Clock.nanoTime.flatMap(startNanos =>
+        call.onExit(exit =>
+          Clock.nanoTime.flatMap(endNanos =>
+            dependency.histogram(exit).update((endNanos - startNanos) / 1e9)
+          )
         )
       )
     )
