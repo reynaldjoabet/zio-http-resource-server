@@ -7,6 +7,40 @@ and query parameters outside its signature.
 
 Message authentication does not hide the content. That is the job of encryption.
 
+## Four words that are easy to mix up
+
+| Word | The question it answers | Example in this server |
+| --- | --- | --- |
+| Authenticity | Did this really come from who it says? | The authorization server signed the access token, not an attacker |
+| Integrity | Was it changed on the way? | If one character of the token changes, the signature no longer fits |
+| Confidentiality | Can others read it? | TLS hides the request on its way |
+| Authorization | Is the caller allowed to do this? | The route requires the scope `profile:read`, and the token has it |
+
+Authenticity and integrity go together. If someone could change a message unnoticed, nobody could say
+that it still comes from the original sender. That is why a MAC or a signature gives both at once.
+
+## Are we authenticating the message or the sender?
+
+In cryptography, **authenticity** is a property, while **authentication** is the process of verifying
+that property. An access token is authentic if the authorization server really made it. This server
+authenticates the token by checking its signature.
+
+Whether we authenticate the message or the sender is a separate question. The distinction matters
+because the person who delivers a message may be different from the person who created it.
+
+- **Message authentication** checks the message's origin and integrity. Did it come from the
+  claimed source, and are the protected parts intact?
+- **Entity authentication** checks the identity of the party taking part in an exchange.
+  Is the person or service communicating with us now who they claim to be?
+
+Suppose Alice signs a document and Bob forwards it a year later. If you trust the link between
+Alice and her signing key, you can still verify her signature on the document. That signature
+alone cannot tell you who forwarded the document or whether Alice is online now.
+
+The same distinction applies to access tokens. A stolen token can still carry a valid signature
+from the authorization server. To check that the caller holds the private key bound to the token,
+this server also requires a fresh DPoP proof and rejects reuse of the same proof.
+
 ## How it works
 
 With a shared secret key:
@@ -30,6 +64,25 @@ could use that to guess a valid tag piece by piece.
 | Signature (ES256, PS256) | The private key signs, the public key verifies | Yes | The holder of the private key, and others can verify it too |
 
 Authenticated encryption, such as AES-GCM, hides the content and authenticates it in one step.
+It takes a key, a nonce and the message, and gives back the encrypted message and a tag, usually of
+16 bytes. This nonce is a number that must never be used twice with the same key. It is not the DPoP
+nonce described below.
+
+## How a tag travels
+
+A tag is only a few bytes, and a JWT is one of several formats that can carry it. The format is a
+separate choice from the protection:
+
+| Where | How the tag or signature travels |
+| --- | --- |
+| TLS 1.3 | At the end of each encrypted record, as raw bytes |
+| This server's DPoP nonce | 8 bytes of time and a 32-byte HMAC tag, together in base64url. It is not a JWT |
+| Signed requests to Amazon S3 | An HMAC in the `Authorization` header or the query string |
+| Signed JWT (JWS) | The last part of `header.payload.signature` |
+| Encrypted JWT (JWE) | The last part of `header.encryptedKey.iv.ciphertext.tag` |
+
+Access tokens and DPoP proofs are signed JWTs. Nobody can change them unnoticed, but anyone who gets
+one can read it. TLS is what hides them on the way.
 
 ## A payment example
 
@@ -47,6 +100,11 @@ If the amount changes to `10000` between a TLS-terminating proxy and the applica
 target path and access token can all stay the same. Checking the DPoP proof alone cannot detect
 that change. A signature covering a digest of the original body would let the application detect
 it before processing the payment.
+
+This is how DPoP is meant to work, not a gap in this server.
+[RFC 9449, section 11.7](https://www.rfc-editor.org/rfc/rfc9449.html#section-11.7) calls leaving out
+the body and the general headers "an intentional design decision intended to keep DPoP simple to use",
+and says that TLS gives enough protection in many setups.
 
 ## What this server checks
 
