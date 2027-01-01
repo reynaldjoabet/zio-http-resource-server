@@ -98,13 +98,14 @@ spec:
               drop:
                 - ALL
           resources:
-            # Keep memory requests == limits so -XX:MaxRAMPercentage=60 is predictable
+            # Keep memory requests == limits so -XX:MaxRAMPercentage=60 is predictable. At most 1.2 GiB for objects and
+            # 256 MiB for Netty's buffers, and the rest for compiled code, classes and threads
             requests:
               cpu: "500m"
-              memory: "1Gi"
+              memory: "2Gi"
             limits:
               cpu: "2"
-              memory: "1Gi"
+              memory: "2Gi"
           env:
             - name: ENVIRONMENT
               value: "production"

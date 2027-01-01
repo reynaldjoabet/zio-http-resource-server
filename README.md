@@ -416,7 +416,7 @@ sbt --client Docker/publish        # for amd64 and arm64, and sends it to the re
 
 Local builds default to `0.1.0` and the `localhost` registry. For a release, export
 `RELEASE_VERSION` and `DOCKER_REGISTRY` before starting sbt, log in with `docker login`, and look for known
-vulnerabilities before publishing. No workflow does that. The scan fails when a serious one has a fix:
+vulnerabilities before publishing. No workflow publishes it. The scan fails when a serious one has a fix:
 
 ```
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
@@ -431,7 +431,8 @@ docker buildx imagetools inspect <image>   # shows the digest
 - The server runs as user 1001 and cannot change its own files. It also runs with a read-only file system, if `/tmp`
   is writable and may hold programs (`--read-only --tmpfs /tmp:exec`).
 - More Java options go in `JDK_JAVA_OPTIONS`. Java takes 60% of the memory limit for its objects, and `-Xmx` there
-  replaces that.
+  replaces that. To change `-XX:MaxDirectMemorySize=256m` or `-XX:+UseG1GC`, replace the `ENTRYPOINT`: the image's own
+  value wins over `JDK_JAVA_OPTIONS`, and Java does not start with a second garbage collector there.
 - Java has only the modules that the server uses. After adding a library, run the image: the tests use the whole Java
   and do not notice a missing one.
 
@@ -507,8 +508,8 @@ The tests need Docker, for PostgreSQL.
 GitHub runs them on Java 21 and 25 for every push and pull request to `main`, and every night
 (`.github/workflows/ci.yml`). In the branch protection, require the check `CI passed`.
 
-Nothing warns about known vulnerabilities in the libraries: GitHub cannot read an sbt build. The scan of
-the [image](#image) finds them, so run it regularly.
+GitHub cannot read an sbt build, so it does not warn about known vulnerabilities in the libraries. The
+nightly run scans the [image](#image) for them, and fails when a serious one has a fix.
 
 ### Load test
 

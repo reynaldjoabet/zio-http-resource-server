@@ -60,10 +60,14 @@ USER 1001:1001
 
 # Java is the first process, so it gets the signal to stop. More options go in JDK_JAVA_OPTIONS.
 # MaxRAMPercentage: of the memory limit. The rest is for threads, Netty's buffers and the native library
+# MaxDirectMemorySize: for Netty's buffers. Without it they could take as much again as the objects
+# UseG1GC: Java itself takes SerialGC below 1792 MB or 2 processors, which stops the server for longer
 # ExitOnOutOfMemoryError: to be started again, and not go on half working
 # The last two are for the native library and Netty. Without them Java logs warnings, and a later version will refuse
 ENTRYPOINT ["java", \
     "-XX:MaxRAMPercentage=60", \
+    "-XX:MaxDirectMemorySize=256m", \
+    "-XX:+UseG1GC", \
     "-XX:+ExitOnOutOfMemoryError", \
     "-Djdk.tls.client.protocols=TLSv1.2,TLSv1.3", \
     "--enable-native-access=ALL-UNNAMED", \
