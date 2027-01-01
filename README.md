@@ -364,6 +364,8 @@ This project is not deployed itself: an application that uses it is. This is wha
   and run `migration-job.yml` with the schema-owner role before rolling out a new image. Include
   `nginx.conf` in the HTTP context, supply the certificate and key and adjust the upstream and rate
   limit. The example assumes a root public URL. Tune alert thresholds against observed traffic.
+- `deploy/deployment.yml` runs 3 to 6 pods, by their processor use. Each one opens up to `DATABASE_POOL_SIZE`
+  connections, so check what PostgreSQL allows before you raise the maximum.
 
 ### Exposure windows (incident time limits)
 

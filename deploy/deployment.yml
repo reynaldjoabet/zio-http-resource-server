@@ -8,6 +8,7 @@
 # 3. Provision `resource-server-secrets` via an external secret manager (External Secrets Operator,
 #    Vault, or cloud KMS) with etcd encryption at rest enabled. Never commit raw secrets to Git.
 # 4. Run `deploy/migration-job.yml` with the database owner role before rolling out a new version.
+# 5. Install the Kubernetes metrics server, which the HorizontalPodAutoscaler reads the processor use from.
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -40,7 +41,9 @@ metadata:
   labels:
     app: resource-server
 spec:
-  replicas: 3
+  # No `replicas`: the HorizontalPodAutoscaler below sets it, and each `kubectl apply` would undo that. A Deployment
+  # that had it goes to 1 pod for a moment when the line is removed. To prevent that, first run
+  # `kubectl apply edit-last-applied deployment/resource-server` and remove it there
   revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
@@ -161,7 +164,45 @@ kind: PodDisruptionBudget
 metadata:
   name: resource-server
 spec:
-  minAvailable: 2
+  # One at a time, however many pods there are
+  maxUnavailable: 1
   selector:
     matchLabels:
       app: resource-server
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: resource-server
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: resource-server
+  minReplicas: 3
+  # Each pod opens up to DATABASE_POOL_SIZE connections (8), and a rollout adds one pod: (6 + 1) * 8 = 56. Keep that
+  # below `max_connections` of PostgreSQL, and at 2 to 4 for each of its processors. So raise both together
+  maxReplicas: 6
+  metrics:
+    # Of the processor request (500m). Not measured: a starting value. Waiting for PostgreSQL or the authorization
+    # server uses no processor, so a slow one does not add pods, which would only make it slower
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    scaleUp:
+      # A Java program uses much processor time as it starts, so do not react to the first seconds
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
