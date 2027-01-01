@@ -1,6 +1,65 @@
+# `ServerDown` expects the scrape job to be called `resource-server`. Adapt it, and the limits, to your setup.
 groups:
   - name: resource-server
     rules:
+      - alert: ServerDown
+        expr: up{job="resource-server"} == 0 or absent(up{job="resource-server"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Resource server {{ $labels.instance }} cannot be scraped, or there is none"
+
+      # Failures of the server itself. DependencyUnavailable and ServerBusy say why it answers 503
+      - alert: ServerErrors
+        expr: |
+          sum by (job, namespace) (rate(http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum by (job, namespace) (rate(http_request_duration_seconds_count[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the requests are answered with a 5xx status"
+
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(0.99,
+            sum by (job, namespace, le) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The slowest 1% of the requests take more than {{ $value | humanizeDuration }}"
+
+      # Lost lines can be those that say who used the API
+      - alert: LogsLost
+        expr: |
+          sum by (job, namespace) (increase(log_dropped_total[10m])) > 0
+            or sum by (job, namespace) (increase(log_writer_failures_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Log lines were dropped or could not be written in the last 10 minutes"
+
+      # A proof is deleted about two minutes after its use, by any of the servers
+      - alert: UsedProofsNotDeleted
+        expr: |
+          sum by (job, namespace) (increase(used_proof_batch_size_sum[30m])) > 0
+            unless sum by (job, namespace) (increase(used_proof_deleted_total[30m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Used DPoP proofs are stored but not deleted, so their table keeps growing"
+
+      - alert: UsedProofCleanupBehind
+        expr: sum by (job, namespace) (increase(used_proof_cleanup_budget_total[15m])) > 10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The clean-up of used proofs keeps reaching its limit. Raise PROOF_CLEANUP_BATCHES"
+
       - alert: SigningKeysNotRefreshed
         expr: time() - signing_keys_loaded_timestamp_seconds > 900
         for: 5m
