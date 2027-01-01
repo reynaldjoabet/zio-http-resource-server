@@ -50,14 +50,22 @@ object ConcurrencyLimitMiddlewareSpec extends ZIOSpecDefault {
         ApiRoutes.public(Routes(Method.GET / "" -> handler(work))).withRequestTimeout(15.seconds)
       val ordinary = ApiRoutes.public(Routes(Method.DELETE / "" -> handler(work)))
       for {
-        limiter  <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(2))
-        routes    = ServerLimitsMiddleware.withLimits(slow ++ ordinary, limiter).routes
+        limiter <- ConcurrencyLimitMiddleware.make(ConcurrentRequestLimit(2))
+        // Changing the answers must not lose the deadline
+        changed = (slow ++ ordinary).mapResponses(response =>
+                    ZIO.succeed(response.addHeader("X-Changed", "yes"))
+                  )
+        routes    = ServerLimitsMiddleware.withLimits(changed, limiter).routes
         first    <- ZIO.scoped(routes.runZIO(request)).fork
         second   <- ZIO.scoped(routes.runZIO(request.copy(method = Method.DELETE))).fork
         _        <- TestClock.adjust(12.seconds)
         extended <- first.join
         normal   <- second.join
-      } yield assertTrue(extended.status.code == 200, normal.status.code == 503)
+      } yield assertTrue(
+        extended.status.code == 200,
+        extended.headers.get("X-Changed").contains("yes"),
+        normal.status.code == 503
+      )
     },
     test("refuses one request too many at once, and says when to come back") {
       for {

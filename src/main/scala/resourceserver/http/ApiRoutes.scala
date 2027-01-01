@@ -1,7 +1,7 @@
 package resourceserver.http
 
+import zio.{Duration, UIO}
 import zio.http.{Response, RoutePattern, Routes}
-import zio.Duration
 
 import resourceserver.model.ScopeToken
 
@@ -45,6 +45,12 @@ final class ApiRoutes private (
       routes.routes.iterator.map(route => (route.routePattern: RoutePattern[?]) -> timeout).toMap
     )
   }
+
+  /**
+    * Changes the answers, and keeps the protection, the scopes and the time limits.
+    */
+  def mapResponses(change: Response => UIO[Response]): ApiRoutes =
+    transform(_.transform[Any](_.mapZIO(change)))
 
   /**
     * For what holds for every route, such as a time limit. It must not add routes of a feature.
