@@ -5,7 +5,7 @@ import zio.test.*
 
 import resourceserver.client.introspection.IntrospectionClient
 import resourceserver.config.introspection.IntrospectionConfig
-import resourceserver.infra.{CacheMetrics, HttpClient}
+import resourceserver.infra.CacheMetrics
 import resourceserver.model.{ClientId, HttpsUrl}
 import resourceserver.model.error.{AccessTokenError, AuthError}
 import resourceserver.model.error.AuthDependency
@@ -108,52 +108,6 @@ object IntrospectionServiceSpec extends ZIOSpecDefault {
           misses  <- CacheMetrics.Introspection.misses.value
         } yield assertTrue(hits.count == 199.0, misses.count == 2.0)
       }
-    },
-    test("repeated 503s pause fresh checks without discarding unrelated cached answers") {
-      for {
-        calls   <- Ref.make(0)
-        service <- IntrospectionService.scoped(
-                     _ =>
-                       calls
-                         .updateAndGet(_ + 1)
-                         .flatMap(n =>
-                           if (n == 1 || n > 4) ZIO.succeed(active)
-                           else ZIO.fail(IntrospectionClient.Failure.UnexpectedStatus(503))
-                         ),
-                     config
-                   )
-        _        <- service.introspect(token)
-        other     = accessToken("other")
-        failures <- ZIO.foreach(1 to 4)(_ => service.introspect(other, bypassCache = true).either)
-        _        <- service.introspect(token)
-        before   <- calls.get
-        _        <- TestClock.adjust(1.second)
-        _        <- service.introspect(other, bypassCache = true)
-        after    <- calls.get
-      } yield assertTrue(
-        failures.forall(_ == Left(AuthError.DependencyUnavailable(AuthDependency.Introspection))),
-        before == 4,
-        after == 5
-      )
-    },
-    test("a token that always fails does not stop the calls for other tokens") {
-      val tokenFailures = List(
-        IntrospectionClient.Failure.UnexpectedStatus(500),
-        IntrospectionClient.Failure.Malformed("Should be an object"),
-        IntrospectionClient.Failure.RequestFailed(HttpClient.Failure.TooLarge)
-      )
-      ZIO
-        .foreach(tokenFailures)(failure =>
-          for {
-            service <- IntrospectionService.scoped(
-                         sent => if (sent.value == "a") ZIO.fail(failure) else ZIO.succeed(active),
-                         config
-                       )
-            _     <- service.introspect(token).either.repeatN(20)
-            other <- service.introspect(accessToken("b")).either
-          } yield other.isRight
-        )
-        .map(allowed => assertTrue(allowed.forall(identity)))
     },
     test("a failure is not kept") {
       for {

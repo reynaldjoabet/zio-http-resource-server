@@ -12,7 +12,6 @@ import resourceserver.infra.{
   BoundedCache,
   CacheMetrics,
   ConcurrencyLimiter,
-  DependencyBreaker,
   LogRateLimiter,
   Tracing
 }
@@ -79,7 +78,6 @@ object IntrospectionService {
       waitLimiter: ConcurrencyLimiter,
       logLimiter: LogRateLimiter,
       policy: TokenClaimsPolicy,
-      breaker: DependencyBreaker,
       scope: Scope
   ) extends IntrospectionService {
 
@@ -188,13 +186,8 @@ object IntrospectionService {
               _              <- checkRetryAfter
               _              <- CacheMetrics.Introspection.recordMiss
               startedAtNanos <- Clock.nanoTime
-              response       <- breaker.protect[IntrospectionClient.Failure, IntrospectionResponse](
-                            IntrospectionClient.Failure.TooManyRequests(),
-                            _.isOutage
-                          )(
-                            ZIO.acquireReleaseWith(activeCalls.increment)(_ =>
-                              activeCalls.decrement
-                            )(_ =>
+              response       <- ZIO.acquireReleaseWith(activeCalls.increment)(_ => activeCalls.decrement)(
+                            _ =>
                               ZIO
                                 .suspendSucceed(fetchResponse(accessToken))
                                 .interruptible
@@ -206,7 +199,6 @@ object IntrospectionService {
                                     )
                                   )
                                 )
-                            )
                           )
               now <- Clock.nanoTime
               _   <- ZIO
@@ -272,7 +264,6 @@ object IntrospectionService {
       policy: TokenClaimsPolicy = TokenClaimsPolicy.Strict
   ): URIO[Scope, IntrospectionService] =
     for {
-      breaker         <- DependencyBreaker.make("introspection", 3)
       scope           <- ZIO.scope
       retryAfterUntil <- Ref.make(Option.empty[Instant])
       waitLimiter     <- ConcurrencyLimiter.make(introspectionConfig.maxConcurrentWaiters)
@@ -295,7 +286,6 @@ object IntrospectionService {
       waitLimiter,
       logLimiter,
       policy,
-      breaker,
       scope
     )
 

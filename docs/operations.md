@@ -36,7 +36,7 @@ Track authenticated throughput and p99 separately for cached and fresh introspec
 | --- | --- |
 | Replay queue p99 rises | Compare successful batch latency and batch sizes. Check database lock waits, WAL and disk latency before adding writers. |
 | Pool utilization rises | Compare active connections, the configured maximum and dependency latency. Check the fleet-wide connection budget. |
-| Circuit rejections rise | Identify the dependency. Check failures and the next recovery probe. Replay rejections count batches, not requests. |
+| Dependency calls fail | Identify the dependency and check its own health and the logs. Requests that need it get 503 until it answers. |
 | Cleanup keeps exhausting its budget | Compare dead tuples, vacuum history and table and index size over time. Verify the cleanup role and query plan. |
 | Response buffer fills | Check slow readers and large payloads before raising the memory limit. |
 

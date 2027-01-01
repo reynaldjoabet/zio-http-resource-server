@@ -29,13 +29,6 @@ A request gets 503 if the server cannot establish which keys to use, check revoc
 
 A timeout does not prove that a database write was rolled back.
 
-Each server pauses remote introspection after three calls in a row that time out, cannot connect
-or get 502, 503 or 504. Other errors, such as a 500, can come from one token and do not count.
-It pauses replay writes after two failed batches in a row. These limits are starting values, not
-measured. The next attempt after one second tests recovery. Other attempts during the pause or
-probe get 503. Any answer that is not such a failure resumes calls. Cached answers retain their original lifetime and fresh checks still
-require a remote answer. The issuer's Retry-After delay also applies.
-
 See [Message authentication](docs/message-authentication.md) for what DPoP covers and how an
 application could also protect the contents of a payment request.
 
@@ -493,7 +486,6 @@ For example, `Replayed` in logs maps to `AlreadyUsed` in metrics. Both `Inactive
 | `http_unsent_response_bytes`, `_max` | | Bytes of large responses waiting in memory for slow clients, and the configured limit (`MAX_UNSENT_BYTES`) |
 | `requests_refused_total` | `error`, `problem` | Why requests were refused, such as `InvalidToken`/`Expired` or `Busy`/`concurrency` vs `Busy`/`unsent_bytes`. `UseDpopNonce` is normal: every client starts with it |
 | `dependency_call_duration_seconds` | `dependency`, `result` | Calls to `database`, `introspection` and `signing_keys`: `ok`, `failed` or `cancelled` |
-| `dependency_circuit_rejections_total` | `dependency` | Introspection calls or replay batches refused during a pause or probe |
 | `used_proof_queue_delay_seconds` | | Delay before execution for the first item in each replay batch |
 | `used_proof_batch_size`, `used_proof_waiting` | | Batch sizes written to PostgreSQL and proof checks currently waiting for or running a batch |
 | `cache_entries`, `cache_evictions_total` | `cache` | Estimated cache size and cumulative evictions, sampled every five seconds |

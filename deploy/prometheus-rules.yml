@@ -100,14 +100,6 @@ groups:
         annotations:
           summary: "PostgreSQL connection pool above 90% utilization"
 
-      - alert: DependencyCircuitOpen
-        expr: sum by (job, namespace, dependency) (increase(dependency_circuit_rejections_total[2m])) > 0
-        for: 2m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Repeated pauses for {{ $labels.dependency }} on {{ $labels.job }}"
-
       - alert: ReplayWriterDelayed
         expr: |
           histogram_quantile(0.99,

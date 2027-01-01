@@ -2,9 +2,7 @@
 
 ## Unreleased
 
-- Pause introspection and replay writes briefly during outages. Clients may see 503 during
-  recovery. Errors that can come from one token do not pause introspection.
-- Track replay queue delay and circuit rejections. Add a Grafana dashboard, alerts, PostgreSQL
+- Track replay queue delay. Add a Grafana dashboard, alerts, PostgreSQL
   health snapshots and a local synchronous failover drill.
 - Restrict sample HTTPS egress to the configured authorization server and isolate the migration
   job. Adapt the network selectors before applying. Reuse connections from nginx to the

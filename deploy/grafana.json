@@ -94,7 +94,7 @@
     },
     {
       "id": 3,
-      "title": "Dependency calls rejected by circuit per second",
+      "title": "Failed dependency calls per second",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -116,7 +116,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (dependency) (rate(dependency_circuit_rejections_total{job=\"$job\"}[5m]))",
+          "expr": "sum by (dependency) (rate(dependency_call_duration_seconds_count{job=\"$job\",result=\"failed\"}[5m]))",
           "legendFormat": "{{dependency}}",
           "datasource": {
             "type": "prometheus",

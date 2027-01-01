@@ -12,14 +12,7 @@ import zio.metrics.Metric
 import zio.metrics.MetricKeyType.Histogram.Boundaries
 
 import com.augustnagro.magnum.*
-import resourceserver.infra.{
-  DependencyBreaker,
-  LogContext,
-  LogRateLimiter,
-  MicroBatcher,
-  PostgresDatabase,
-  Tracing
-}
+import resourceserver.infra.{LogContext, LogRateLimiter, MicroBatcher, PostgresDatabase, Tracing}
 import resourceserver.model.dpop.DpopReplayKey
 import resourceserver.model.error.AuthDependency
 import resourceserver.model.error.AuthError
@@ -284,14 +277,10 @@ object PostgresUsedProofRepository {
                )
              )
              .unless(hasRequiredPrivileges)
-      breaker <- DependencyBreaker.make("used_proofs", 2)
       batcher <-
         MicroBatcher.scoped[PendingProof, Boolean](MaxInsertBatchSize, MaxWaitingProofs) { batch =>
           Clock.nanoTime.flatMap(now => queueDelay.update((now - batch.head.enqueued) / 1e9)) *>
-            breaker.protect[Throwable, Chunk[Boolean]](
-              RejectedExecutionException("Replay writes paused"),
-              _ => true
-            )(markAll(database)(batch))
+            markAll(database)(batch)
         }
       rejectionLogLimiter <- LogRateLimiter.make(10)
       repository           = PostgresUsedProofRepository(database, batcher, rejectionLogLimiter)
