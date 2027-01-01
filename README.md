@@ -368,8 +368,7 @@ This project is not deployed itself: an application that uses it is. This is wha
   `nginx.conf` in the HTTP context, supply the certificate and key and adjust the upstream and rate
   limit. The example assumes a root public URL. Tune alert thresholds against observed traffic.
 - `haproxy.cfg` is a whole configuration with the same rules as `nginx.conf`: use one of the two. `network-policy.yml`
-  lets in pods with the label `ingress-nginx`, so change that for HAProxy. HAProxy leaves a body that is sent without
-  its length to the server, which refuses it when it gets too large. nginx refuses it itself.
+  lets in pods with the label `ingress-nginx`, so change that for HAProxy.
 - `deploy/deployment.yml` runs 3 to 6 pods, by their processor use. Each one opens up to `DATABASE_POOL_SIZE`
   connections, so check what PostgreSQL allows before you raise the maximum.
 
