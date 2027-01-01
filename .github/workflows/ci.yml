@@ -82,7 +82,7 @@ jobs:
       fail-fast: false
       matrix:
         java-version: ['21', '25']
-        java-distribution: [temurin, zulu]
+        java-distribution: [temurin, corretto]
 
     steps:
       - name: Checkout repository
@@ -162,6 +162,18 @@ jobs:
         with:
           path: ~/.cache/sbt
           key: ${{ steps.restore-task-cache.outputs.cache-primary-key }}
+
+      # Known vulnerabilities of Ubuntu, Java and the libraries. Every night and not for each change, because a new one
+      # has nothing to do with the change. Last, so that a finding does not stop the caches from being saved.
+      # Nothing updates this version by itself: change it here and in the README.
+      - name: Scan the image for known vulnerabilities
+        if: >-
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          matrix.java-version == '25' && matrix.java-distribution == 'temurin'
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 resource-server-smoke
 
   # The one check to require in branch protection. A failed lint job skips the build
   # jobs, and GitHub counts skipped checks as passed, so anything but success fails here.
