@@ -180,16 +180,47 @@ exact content sent by a client across intermediaries, an application could adopt
 4. Check authorization and enforce payment idempotency separately. A valid signature can be
    replayed, and a client can submit the same payment twice with two fresh proofs.
 
+## ID tokens are for the client, not for this server
+
+An ID token tells a client who logged in. It comes from OpenID Connect, and is not for calling an API:
+
+| | ID token | Access token |
+| --- | --- | --- |
+| Who reads it | The client, such as the backend of a web application | The API, such as this server |
+| What it says | Who the user is, and when and how they logged in | What the caller may do |
+| Audience (`aud`) | The client's ID | The API |
+
+**This server refuses an ID token**, because it accepts only tokens of the type `at+jwt`. Otherwise a token that
+shows who logged in could be used to call the API. The server reads the user from `sub` in the access token.
+
+With FAPI 2.0, a client gets an ID token like this:
+
+1. It asks for the scope `openid` in its pushed authorization request, and can add a `nonce`.
+2. The user logs in, and the browser brings back only a code.
+3. The client sends the code to the token endpoint. The answer has the access token and the ID token.
+4. The client [checks the ID token](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation):
+   the issuer, the audience, the expiry, and the `nonce` if it sent one. It knows the user by `iss` and `sub`
+   together, because another issuer can use the same `sub`.
+
+A client needs one only to know who the user is, or how they logged in. FAPI 2.0
+[requires OpenID Connect](https://openid.net/specs/fapi-security-profile-2_0-final.html#section-5.3.2.3) only for
+that. Leave it out when a client only calls an API, or when two services talk to each other.
+
+In FAPI 1.0, an ID token could go through the browser, where it can end up in the history or in a log. So it
+sometimes had to be encrypted (JWE). In FAPI 2.0 it goes straight to the client inside TLS, and that reason is
+gone. Encrypting it is still useful to hide it from a proxy that ends TLS. Against traffic that is recorded now
+and read later, it is as safe as that TLS connection: see layer 1 in the next section.
+
 ## What FAPI 2.0 relies on, and what could break it
 
 The steps of FAPI 2.0 (signed requests, tokens bound to a key, PKCE) have no known break. What ages is the
-cryptography under them. This is the state of 1 January 2027:
+cryptography under them. It has three layers, and each ages differently. This is the state of 1 January 2027:
 
-| Part | What FAPI 2.0 requires | Against a quantum computer | Risk today |
+| Layer | What FAPI 2.0 requires | Against a quantum computer | Risk today |
 | --- | --- | --- | --- |
-| Connections (TLS) | TLS 1.2 or later, set up as in [BCP 195](https://www.rfc-editor.org/info/bcp195) | The key exchange is safe with `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), in TLS 1.3 only. Certificates are still signed with RSA or ECDSA | Traffic recorded now could be read later. This matters for data that stays secret for years, and less for tokens that soon expire |
-| Signed JWTs: access tokens, DPoP proofs, client assertions | PS256, ES256 or EdDSA with Ed25519 | Not safe. ML-DSA would be, and FAPI 2.0 does not allow it yet | Who computes a private key can sign as its owner. ES256 and Ed25519 come first: see the next section |
-| Random values and hashes: authorization codes, refresh tokens, PKCE, key thumbprints | At least 128 bits of randomness, and S256 for PKCE | No known practical attack | Low. A broken curve does not help to guess a random value or to reverse SHA-256 |
+| 1. Connections (TLS) | TLS 1.2 or later, set up as in [BCP 195](https://www.rfc-editor.org/info/bcp195) | The key exchange is safe with `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), in TLS 1.3 only. Certificates are still signed with RSA or ECDSA | Traffic recorded now could be read later. This matters for data that stays secret for years, and less for tokens that soon expire |
+| 2. Signed JWTs: access tokens, DPoP proofs, client assertions | PS256, ES256 or EdDSA with Ed25519 | Not safe. ML-DSA would be, and FAPI 2.0 does not allow it yet | Who computes a private key can sign as its owner. ES256 and Ed25519 come first: see the next section |
+| 3. Random values and hashes: authorization codes, refresh tokens, PKCE, key thumbprints | At least 128 bits of randomness, and S256 for PKCE | No known practical attack | Low. A broken curve does not help to guess a random value or to reverse SHA-256 |
 
 What this means for this server:
 
@@ -197,10 +228,19 @@ What this means for this server:
   curves, so with OpenSSL 3.5 or later they use `X25519MLKEM768` with every client that offers it. A client that
   uses TLS 1.2 never gets it: [RFC 9851](https://www.rfc-editor.org/rfc/rfc9851.html) says that TLS 1.2 will not
   get post-quantum cryptography.
+- **To see how many clients use it**, add the key exchange to the proxy's access log:
+  `"tls_group":"$ssl_curve"` in the `log_format` of nginx, or `%(tls_group)[ssl_fc_curve]` in the `log-format`
+  of HAProxy. It says `X25519MLKEM768`, or for example `X25519` for a client that does not offer it.
+- **The connection from the proxy to the server** is plain HTTP, so none of this protects it. Who can record
+  traffic inside that network can read access tokens and answers today, without a quantum computer. Encrypt it, for
+  example with a service mesh or with WireGuard between the nodes, as `deploy/deployment.yml` says. Then
+  check its key exchange too: [WireGuard](https://www.wireguard.com/protocol/) uses Curve25519, which a quantum
+  computer could break, unless you also give it a pre-shared key. `deploy/network-policy.yml` limits who can
+  connect, and encrypts nothing. A CDN in front of the proxy adds one more connection to check.
 - **Connections to the authorization server** use Java's TLS. The Java version in our `Dockerfile` offers
   `X25519MLKEM768` first, and it is used if the other side supports it.
-- **Access tokens** are signed JWTs here, also when introspection is on. So the second row applies to them, not
-  the third.
+- **Access tokens** are signed JWTs here, also when introspection is on. So they belong to layer 2, not to
+  layer 3.
 - **TLS 1.2** is still allowed by FAPI 2.0.
   [RFC 9852](https://www.rfc-editor.org/rfc/rfc9852.html) requires TLS 1.3 for new protocols, not for existing
   ones. If all your clients support TLS 1.3, turn 1.2 off in the proxy.
