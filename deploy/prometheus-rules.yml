@@ -99,3 +99,29 @@ groups:
           severity: warning
         annotations:
           summary: "PostgreSQL connection pool above 90% utilization"
+
+      - alert: DependencyCircuitOpen
+        expr: sum by (job, namespace, dependency) (increase(dependency_circuit_rejections_total[2m])) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated pauses for {{ $labels.dependency }} on {{ $labels.job }}"
+
+      - alert: ReplayWriterDelayed
+        expr: |
+          histogram_quantile(0.99,
+            sum by (job, namespace, instance, le) (rate(used_proof_queue_delay_seconds_bucket[5m]))) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Replay batches wait over 100 ms at p99 on {{ $labels.instance }}"
+
+      - alert: ResponseBufferPressure
+        expr: http_unsent_response_bytes / http_unsent_response_bytes_max > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Over 90% of the response buffer is reserved on {{ $labels.instance }}"

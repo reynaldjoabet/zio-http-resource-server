@@ -171,10 +171,16 @@ measure() { # round, name of the build, scenario
       jcmd "$pid" JFR.start name=load settings=profile >/dev/null
     done
   fi
+  local i stats="$WORK/$2-$3-$1-postgres.txt"
+  sql -P tuples_only=off -f "$ROOT/deploy/replay-health.sql" >"$stats"
   before_load
   load "$3" "$DURATION" >"$WORK/wrk.txt"
   local server database
   server=$(server_time) database=$(database_time)
+  sql -P tuples_only=off -f "$ROOT/deploy/replay-health.sql" >>"$stats"
+  for ((i=0; i<INSTANCES; i++)); do
+    curl -fsS --max-time 5 "http://127.0.0.1:$((19464 + i))/metrics" >"$WORK/$2-$3-$1-$i.prom"
+  done
   if [[ -n "$PROFILE" ]]; then
     mkdir -p "$PROFILE"
     for pid in "${SERVER_PIDS[@]}"; do
