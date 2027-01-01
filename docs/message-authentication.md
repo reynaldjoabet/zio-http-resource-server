@@ -256,6 +256,17 @@ separately, and each gets its post-quantum version at its own time:
 | Certificate: proves who the server is | RSA, ECDSA | **Not ready.** ML-DSA certificates have a standard ([RFC 9881](https://www.rfc-editor.org/rfc/rfc9881.html)). Their [use in TLS](https://datatracker.ietf.org/doc/draft-ietf-tls-mldsa/) is approved and not published yet, and [public certificate authorities](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) may use only RSA and ECDSA keys | Pretend to be the server, from then on. Not read earlier traffic |
 | Encryption of the data, with the keys from the first part | AES-GCM, ChaCha20-Poly1305 | **Not needed.** NIST expects [AES-128 to stay secure for decades](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs) | Nothing practical |
 
+Each part has its own messages when a connection starts
+([RFC 9846, section 2](https://www.rfc-editor.org/rfc/rfc9846.html#section-2)):
+
+1. **Key exchange:** `ClientHello` and `ServerHello` agree on the shared secret, with the extensions
+   `supported_groups` and `key_share`. Anyone on the way can read these two, and so see which key exchange is used.
+2. **Certificate:** `Certificate` is public, so sending it proves nothing. `CertificateVerify` is the proof: a
+   signature over the handshake with the private key. With mutual TLS, the server first sends
+   `CertificateRequest`, and the client then sends the same two messages.
+3. **Encryption:** everything after `ServerHello` is encrypted, the certificate included. `Finished` is a MAC over
+   the whole handshake. Application data has keys of its own.
+
 For a FAPI 2.0 deployment, this means:
 
 - **Key exchange** is work for whoever runs the proxy, not for the API. Both sides have to support it, and each
@@ -263,6 +274,11 @@ For a FAPI 2.0 deployment, this means:
 - **Certificates** cannot change until the certificate authorities and the clients do. They also get larger: a
   simple test certificate takes about 350 bytes with P-256, 750 with RSA and 3,900 with ML-DSA-44, and a server
   sends more than one. Until then, renew them automatically, so that changing them later is easy.
+- **Early data (0-RTT)** stays off. With it, a client that connected before sends data in its first message, before
+  the new key exchange. That data
+  [can be replayed, and read later if the older key leaks](https://www.rfc-editor.org/rfc/rfc9846.html#section-2.3).
+  It is off by default: do not set `ssl_early_data` in nginx or `allow-0rtt` in HAProxy, and check your CDN. This
+  server would refuse a replayed DPoP proof, but that should not be the only defense.
 - **Someone who can pretend to be the server** sees access tokens. DPoP stops them from making new requests with a
   token, but not from reading or changing the requests and answers that pass through them.
 
