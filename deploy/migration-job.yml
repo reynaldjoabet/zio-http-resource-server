@@ -3,6 +3,9 @@
 #
 # Extracts `/opt/docker/migrations` directly from the application image so SQL migrations and
 # application code are always deployed from the exact same pinned digest.
+#
+# Kubernetes does not allow changing the image of a Job that exists. So the name has the version: change it
+# together with the image, or make this a Helm (`helm.sh/hook: pre-upgrade`) or Argo CD (`PreSync`) hook.
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -13,7 +16,7 @@ automountServiceAccountToken: false
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: resource-server-migrate
+  name: resource-server-migrate-0-1-0
   labels:
     app: resource-server-migrate
 spec:
