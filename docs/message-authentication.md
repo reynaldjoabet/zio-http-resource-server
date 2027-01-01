@@ -179,3 +179,40 @@ exact content sent by a client across intermediaries, an application could adopt
    acting on the body. A digest alone can be replaced along with the content.
 4. Check authorization and enforce payment idempotency separately. A valid signature can be
    replayed, and a client can submit the same payment twice with two fresh proofs.
+
+## Signatures that quantum computers cannot forge
+
+A large enough quantum computer could compute the private key of an ES256, PS256 or Ed25519 key pair from
+its public key, and then sign anything. ML-DSA is a signature algorithm for which no such attack is known.
+It is defined in [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), and
+[RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html) says how to use it in JWTs.
+
+**This server does not accept it.** The FAPI 2.0 Security Profile does not allow it, and the authorization
+server and the clients would have to support it as well.
+
+There are three versions. The digits are the size of the grid of numbers that the algorithm works with.
+A stronger one is also larger:
+
+| Algorithm | Grid | At least as hard to break as | Signature | Public key |
+| --- | --- | --- | --- | --- |
+| ES256, for comparison | | Not safe from quantum computers | 64 bytes | 64 bytes |
+| ML-DSA-44 | 4 × 4 | Finding two inputs with the same SHA-256 hash (category 2) | 2,420 bytes | 1,312 bytes |
+| ML-DSA-65 | 6 × 5 | Finding an AES-192 key (category 3) | 3,309 bytes | 1,952 bytes |
+| ML-DSA-87 | 8 × 7 | Finding an AES-256 key (category 5) | 4,627 bytes | 2,592 bytes |
+
+A DPoP proof holds a signature and a public key, both in base64url. So with ML-DSA-44 it would take about
+5 KB. This server accepts 16 KB for all headers together, the access token included.
+
+`kty` in a JSON Web Key is the type of the key. This server uses `EC`, `RSA` and `OKP`. ML-DSA has the type
+`AKP`, for "Algorithm Key Pair":
+
+```json
+{ "kty": "AKP", "alg": "ML-DSA-44", "pub": "unH59k4Ru..." }
+```
+
+- `alg` is optional for the other types, and required for `AKP`. So the key itself says which algorithm it
+  is for.
+- `alg` is also part of the key's thumbprint, which the other types do not have. An access token that is
+  bound to such a key (`cnf.jkt`) is therefore bound to the algorithm too.
+- The private key has one more field, `priv`. It must never be in a public key, such as the one in a DPoP
+  proof.
