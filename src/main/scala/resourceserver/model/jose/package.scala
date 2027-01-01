@@ -16,8 +16,10 @@ object JwsAlgorithm extends RefinedSubtype[String, MinLength[1]] {
 
   given CanEqual[T, T] = CanEqual.derived
 
-  // RFC 7518 section 3.1
+  // RFC 7518 section 3.1. The one to use: NIST has deprecated the others, which use 256-bit curves.
+  // None of them withstands a quantum computer. See docs/message-authentication.md.
   val PS256: JwsAlgorithm = JwsAlgorithm("PS256")
+  // RFC 7518 section 3.1
   val ES256: JwsAlgorithm = JwsAlgorithm("ES256")
   // RFC 9864
   val Ed25519: JwsAlgorithm = JwsAlgorithm("Ed25519")
@@ -25,7 +27,8 @@ object JwsAlgorithm extends RefinedSubtype[String, MinLength[1]] {
   val EdDSA: JwsAlgorithm = JwsAlgorithm("EdDSA")
 
   /**
-    * Those that the FAPI 2.0 Security Profile allows: see [[isAllowedByFapi2]].
+    * Those that the FAPI 2.0 Security Profile allows: see [[isAllowedByFapi2]]. Allowed does not
+    * mean recommended: prefer PS256. ML-DSA (RFC 9964) is not allowed yet.
     */
   val Fapi2Algorithms: List[JwsAlgorithm] = List(ES256, PS256, Ed25519, EdDSA)
 

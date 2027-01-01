@@ -10,6 +10,10 @@ import io.github.iltotore.iron.*
 type SignatureAlgorithms = SignatureAlgorithms.T
 object SignatureAlgorithms extends RefinedSubtype[List[JwsAlgorithm], AllowedByFapi2] {
 
+  /**
+    * All that the profile allows, for a server without a setting of its own. Once the authorization
+    * server and the clients use PS256, accept only that.
+    */
   val Fapi2: SignatureAlgorithms = assume(JwsAlgorithm.Fapi2Algorithms)
 
   /**

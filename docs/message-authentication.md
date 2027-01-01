@@ -180,6 +180,31 @@ exact content sent by a client across intermediaries, an application could adopt
 4. Check authorization and enforce payment idempotency separately. A valid signature can be
    replayed, and a client can submit the same payment twice with two fresh proofs.
 
+## What FAPI 2.0 relies on, and what could break it
+
+The steps of FAPI 2.0 (signed requests, tokens bound to a key, PKCE) have no known break. What ages is the
+cryptography under them. This is the state of 1 January 2027:
+
+| Part | What FAPI 2.0 requires | Against a quantum computer | Risk today |
+| --- | --- | --- | --- |
+| Connections (TLS) | TLS 1.2 or later, set up as in [BCP 195](https://www.rfc-editor.org/info/bcp195) | The key exchange is safe with `X25519MLKEM768` ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html)), in TLS 1.3 only. Certificates are still signed with RSA or ECDSA | Traffic recorded now could be read later. This matters for data that stays secret for years, and less for tokens that soon expire |
+| Signed JWTs: access tokens, DPoP proofs, client assertions | PS256, ES256 or EdDSA with Ed25519 | Not safe. ML-DSA would be, and FAPI 2.0 does not allow it yet | Who computes a private key can sign as its owner. ES256 and Ed25519 come first: see the next section |
+| Random values and hashes: authorization codes, refresh tokens, PKCE, key thumbprints | At least 128 bits of randomness, and S256 for PKCE | No known practical attack | Low. A broken curve does not help to guess a random value or to reverse SHA-256 |
+
+What this means for this server:
+
+- **Connections from clients** end at the reverse proxy. `deploy/nginx.conf` and `deploy/haproxy.cfg` set no
+  curves, so with OpenSSL 3.5 or later they use `X25519MLKEM768` with every client that offers it. A client that
+  uses TLS 1.2 never gets it: [RFC 9851](https://www.rfc-editor.org/rfc/rfc9851.html) says that TLS 1.2 will not
+  get post-quantum cryptography.
+- **Connections to the authorization server** use Java's TLS. The Java version in our `Dockerfile` offers
+  `X25519MLKEM768` first, and it is used if the other side supports it.
+- **Access tokens** are signed JWTs here, also when introspection is on. So the second row applies to them, not
+  the third.
+- **TLS 1.2** is still allowed by FAPI 2.0.
+  [RFC 9852](https://www.rfc-editor.org/rfc/rfc9852.html) requires TLS 1.3 for new protocols, not for existing
+  ones. If all your clients support TLS 1.3, turn 1.2 off in the proxy.
+
 ## Which signature algorithm to use
 
 **Use PS256, and stop using ES256 and Ed25519.** This is the state of 1 January 2027:
