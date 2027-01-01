@@ -178,7 +178,7 @@ object HttpClientSpec extends ZIOSpecDefault {
         (time, requestResult) <- httpClient.get(url).either.timed
       } yield assertTrue(requestResult == Left(Failure.TimedOut), time.toMillis < 5000L)
     },
-    test("refuses a server that only offers TLS 1.1 and accepts TLS 1.2 and TLS 1.3") {
+    test("accepts TLS 1.3 and refuses a server that only offers an older version") {
       for {
         tls11Server <-
           TestHttpsServer.start(protocols = List("TLSv1.1"))(_ => Some(Answer(200, "{}")))
@@ -187,14 +187,14 @@ object HttpClientSpec extends ZIOSpecDefault {
         tls12Server <-
           TestHttpsServer.start(protocols = List("TLSv1.2"))(_ => Some(Answer(200, "{}")))
         tls12Client <- client(tls12Server.trust)
-        tls12Result <- tls12Client.get(HttpsUrl.assume(tls12Server.url("/")))
+        tls12Result <- tls12Client.get(HttpsUrl.assume(tls12Server.url("/"))).either
         tls13Server <-
           TestHttpsServer.start(protocols = List("TLSv1.3"))(_ => Some(Answer(200, "{}")))
         tls13Client <- client(tls13Server.trust)
         tls13Result <- tls13Client.get(HttpsUrl.assume(tls13Server.url("/")))
       } yield assertTrue(
         isTransportError(tls11Result),
-        tls12Result.status == 200,
+        isTransportError(tls12Result),
         tls13Result.status == 200
       )
     }

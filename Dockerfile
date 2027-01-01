@@ -63,13 +63,14 @@ USER 1001:1001
 # MaxDirectMemorySize: for Netty's buffers. Without it they could take as much again as the objects
 # UseG1GC: Java itself takes SerialGC below 1792 MB or 2 processors, which stops the server for longer
 # ExitOnOutOfMemoryError: to be started again, and not go on half working
+# tls.client.protocols: for calls to the authorization server, the database and the collector. They must support 1.3
 # The last two are for the native library and Netty. Without them Java logs warnings, and a later version will refuse
 ENTRYPOINT ["java", \
     "-XX:MaxRAMPercentage=60", \
     "-XX:MaxDirectMemorySize=256m", \
     "-XX:+UseG1GC", \
     "-XX:+ExitOnOutOfMemoryError", \
-    "-Djdk.tls.client.protocols=TLSv1.2,TLSv1.3", \
+    "-Djdk.tls.client.protocols=TLSv1.3", \
     "--enable-native-access=ALL-UNNAMED", \
     "--sun-misc-unsafe-memory-access=allow", \
     "-cp", "/opt/docker/lib/*", \

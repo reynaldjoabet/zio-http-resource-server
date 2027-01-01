@@ -225,9 +225,8 @@ cryptography under them. It has three layers, and each ages differently. This is
 What this means for this server:
 
 - **Connections from clients** end at the reverse proxy. `deploy/nginx.conf` and `deploy/haproxy.cfg` set no
-  curves, so with OpenSSL 3.5 or later they use `X25519MLKEM768` with every client that offers it. A client that
-  uses TLS 1.2 never gets it: [RFC 9851](https://www.rfc-editor.org/rfc/rfc9851.html) says that TLS 1.2 will not
-  get post-quantum cryptography.
+  curves, so with OpenSSL 3.5 or later they use `X25519MLKEM768` with every client that offers it. They refuse
+  TLS 1.2, which will [never get post-quantum cryptography](https://www.rfc-editor.org/rfc/rfc9851.html).
 - **To see how many clients use it**, add the key exchange to the proxy's access log:
   `"tls_group":"$ssl_curve"` in the `log_format` of nginx, or `%(tls_group)[ssl_fc_curve]` in the `log-format`
   of HAProxy. It says `X25519MLKEM768`, or for example `X25519` for a client that does not offer it.
@@ -241,9 +240,9 @@ What this means for this server:
   `X25519MLKEM768` first, and it is used if the other side supports it.
 - **Access tokens** are signed JWTs here, also when introspection is on. So they belong to layer 2, not to
   layer 3.
-- **TLS 1.2** is still allowed by FAPI 2.0.
-  [RFC 9852](https://www.rfc-editor.org/rfc/rfc9852.html) requires TLS 1.3 for new protocols, not for existing
-  ones. If all your clients support TLS 1.3, turn 1.2 off in the proxy.
+- **Only TLS 1.3 is used**, by the image and by both proxy examples. This is our own rule: FAPI 2.0 also allows
+  TLS 1.2, and [RFC 9852](https://www.rfc-editor.org/rfc/rfc9852.html) requires 1.3 only for new protocols. A
+  client, authorization server or database without TLS 1.3 cannot connect.
 
 ## Which signature algorithm to use
 

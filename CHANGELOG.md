@@ -77,6 +77,8 @@ Recompile clients and update imports, named arguments and pattern matches. In pa
   Programmatic database calls require a timeout of at least one millisecond.
 - Local builds use `0.1.0` and the `localhost` registry. Set `RELEASE_VERSION` and
   `DOCKER_REGISTRY` explicitly for releases.
+- Only TLS 1.3 is used: the image no longer calls an authorization server, database or collector over TLS 1.2,
+  and both proxy examples refuse clients that use it. Without our image, set `-Djdk.tls.client.protocols=TLSv1.3`.
 - `deploy/haproxy.cfg` is an alternative to `deploy/nginx.conf`, with the same rules.
 
 ### Authentication and availability

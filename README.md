@@ -346,6 +346,8 @@ This project is not deployed itself: an application that uses it is. This is wha
   `used_proof`, as in `src/main/resources/db/migration/afterMigrate.sql`, and the server does not start without them.
 - The certificates of the authorization server and the database must be trusted by the JVM. For a
   private authority, use `-Djavax.net.ssl.trustStore`.
+- Both must support TLS 1.3. The image refuses older versions with `-Djdk.tls.client.protocols=TLSv1.3`; set
+  this option yourself if you do not use the image.
 - ES256 and PS256 signatures are checked by Amazon's native crypto library. Its jar holds the library
   of one platform: that of the computer that builds, or in the image that of the image's processor. The
   library is unpacked into the temporary folder, which must be writable.

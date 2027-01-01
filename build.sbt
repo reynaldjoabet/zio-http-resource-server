@@ -112,7 +112,9 @@ lazy val root = (project in file("."))
     // A JVM of their own, so that Testcontainers removes its container when the tests end
     Test / fork := true,
     // The native crypto library. Without this, Java warns about it, and a later version will refuse it
-    Test / javaOptions += "--enable-native-access=ALL-UNNAMED"
+    Test / javaOptions += "--enable-native-access=ALL-UNNAMED",
+    // As in the Dockerfile, so that HttpClientSpec tests that our client follows it
+    Test / javaOptions += "-Djdk.tls.client.protocols=TLSv1.3"
   )
 
 // Measures single steps of a request with JMH (`sbt --client "bench/Jmh/run"`) and the whole server with
