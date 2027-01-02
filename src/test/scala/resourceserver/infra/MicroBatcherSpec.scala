@@ -78,6 +78,57 @@ object MicroBatcherSpec extends ZIOSpecDefault {
         otherResult <- other.join
       } yield assertTrue(otherResult == 1)
     },
+    test("queued and late callers are rejected before the active call finishes cleaning up") {
+      def rejected(exit: Option[Exit[Throwable, Int]]): Boolean =
+        exit
+          .flatMap(_.causeOption)
+          .flatMap(_.failureOption)
+          .exists(_.isInstanceOf[RejectedExecutionException])
+
+      for {
+        scope    <- ZIO.scopeWith(_.fork)
+        started  <- Promise.make[Nothing, Unit]
+        cleaning <- Promise.make[Nothing, Unit]
+        finish   <- Promise.make[Nothing, Unit]
+        batcher  <-
+          scope.extend(
+            MicroBatcher.scoped[Int, Int](2, 2)(_ =>
+              (started.succeed(()) *> ZIO.never).onInterrupt(cleaning.succeed(()) *> finish.await)
+            )
+          )
+        active     <- batcher.submit(1).fork
+        _          <- started.await
+        queued     <- batcher.submit(2).fork
+        _          <- waitUntilSuspended
+        closing    <- scope.close(Exit.unit).fork
+        _          <- cleaning.await
+        late       <- batcher.submit(3).fork
+        _          <- waitUntilSuspended
+        queuedExit <- queued.poll
+        lateExit   <- late.poll
+        _          <- finish.succeed(())
+        _          <- closing.join
+        activeExit <- active.await
+      } yield assertTrue(rejected(queuedExit), rejected(lateExit), activeExit.isFailure)
+    },
+    test("a wrong result count fails the whole batch before any caller gets an answer") {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        finish  <- Promise.make[Nothing, Unit]
+        batcher <- MicroBatcher.scoped[Int, Int](2, 2) {
+                     case Chunk(0)    => started.succeed(()) *> finish.await.as(Chunk(0))
+                     case Chunk(1, 2) => ZIO.succeed(Chunk(1))
+                     case items       => ZIO.succeed(items)
+                   }
+        first   <- batcher.submit(0).fork
+        _       <- started.await
+        pending <- ZIO.foreach(List(1, 2))(n => batcher.submit(n).fork <* waitUntilSuspended)
+        _       <- finish.succeed(())
+        _       <- first.join
+        results <- ZIO.foreach(pending)(_.await)
+        next    <- batcher.submit(3)
+      } yield assertTrue(results.forall(_.isFailure), next == 3)
+    },
     test("callers that still wait when the scope closes get a failure") {
       for {
         scope         <- ZIO.scopeWith(_.fork)

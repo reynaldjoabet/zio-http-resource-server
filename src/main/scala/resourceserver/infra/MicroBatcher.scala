@@ -17,12 +17,15 @@ final class MicroBatcher[A, B] private (
     closed: Ref[Boolean]
 ) {
 
+  private def closedFailure = RejectedExecutionException("Batcher closed")
+
   private val rejectPending: UIO[Unit] =
     queue.takeAll.flatMap { pending =>
-      val failure = RejectedExecutionException("Batcher closed")
+      val failure = closedFailure
       ZIO.foreachDiscard(pending)(_.resultPromise.fail(failure))
     }.uninterruptible
 
+  private val close          = closed.set(true) *> rejectPending
   private val rejectIfClosed = rejectPending.whenZIO(closed.get)
 
   /**
@@ -63,9 +66,8 @@ object MicroBatcher {
     def completeBatch(batch: Chunk[Waiting[A, B]], exit: Exit[Throwable, Chunk[B]]): UIO[Unit] =
       exit match {
         case Exit.Success(results) if results.size == batch.size =>
-          ZIO.foreachDiscard(batch.zip(results))((waiting, result) =>
-            waiting.resultPromise.succeed(result)
-          )
+          // Check the count first, then match by position without allocating a pair per caller.
+          ZIO.loopDiscard(0)(_ < batch.size, _ + 1)(i => batch(i).resultPromise.succeed(results(i)))
         case Exit.Success(results) =>
           failAll(
             batch,
@@ -81,16 +83,22 @@ object MicroBatcher {
       queue  <- Queue.dropping[Waiting[A, B]](capacity)
       closed <- Ref.make(false)
       batcher = MicroBatcher(queue, closed)
-      // Finalizers run in reverse order. Stop the worker before rejecting the remaining calls.
-      _ <- ZIO.addFinalizer(closed.set(true) *> batcher.rejectPending)
       // What was taken is always answered, also when the call dies or the scope closes
       worker =
         ZIO.uninterruptibleMask(restore =>
           restore(queue.takeBetween(1, maxBatch)).flatMap(batch =>
-            restore(ZIO.suspend(callAll(batch.map(_.item)))).exit.flatMap(completeBatch(batch, _))
+            // The worker can take a batch just as close starts draining the queue.
+            closed.get.flatMap {
+              case true  => failAll(batch, batcher.closedFailure)
+              case false =>
+                restore(ZIO.suspend(callAll(batch.map(_.item)))).exit
+                  .flatMap(completeBatch(batch, _))
+            }
           )
         )
       _ <- worker.forever.forkScoped
+      // Finalizers run in reverse order. Reject waiting callers before worker cleanup can block.
+      _ <- ZIO.addFinalizer(batcher.close)
     } yield batcher
   }
 
