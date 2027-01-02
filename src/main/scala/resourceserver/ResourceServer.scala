@@ -194,6 +194,7 @@ object ResourceServer {
                      withBodyLimit(HealthRoutes.routes(draining)) ++
                        SecurityHeadersMiddleware.withSecurityHeaders(
                          RequestIdMiddleware.withRequestId(
+                           serverConfig.requestIdSource,
                            withTraces(
                              withBodyLimit(
                                // Around the limits, so that what they refuse is measured too

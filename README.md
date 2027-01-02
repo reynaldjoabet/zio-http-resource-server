@@ -318,6 +318,7 @@ mistake by name, and stops with status 1.
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where the server listens |
 | `METRICS_HOST`, `METRICS_PORT` | `127.0.0.1`, `9464` | Where Prometheus reads the metrics. Set `METRICS_HOST=0.0.0.0` in containers with a `NetworkPolicy`. The port must differ from `PORT` |
 | `NETTY_THREADS` | zio-http default | Optional API event-loop thread count, 1 to 256. The metrics server has its own thread. |
+| `REQUEST_ID_SOURCE` | `request-id` | Choose `request-id`, `request-id-or-correlation-id` or `generate`. See [Request IDs](#request-ids). |
 | `MAX_CONCURRENT_REQUESTS` | `200` | 1 to 10,000. One more gets 503. Half of this limit caps requests waiting on the authorization server. It also limits how many used proofs are written together, at most 2,000, with 5,000 more waiting |
 | `MAX_CONCURRENT_REQUESTS_PER_CLIENT` | none | Optional cap on concurrent protected handlers per verified `client_id` on each server |
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
@@ -467,6 +468,29 @@ Each line is a JSON object. These two say who used the API and how:
 - In each second at most 100 refusals without a valid token are logged, and 100 with one. The next line says in
   `skipped` how many were left out. The metrics count all of them.
 - `subject` is about a person, so decide who can read the logs and how long they are kept.
+
+### Request IDs
+
+By default the server accepts one `X-Request-Id`. Set `REQUEST_ID_SOURCE=request-id-or-correlation-id`
+to accept `X-Correlation-Id` only when `X-Request-Id` is absent. Have the proxy replace both headers
+if clients should not choose the ID. Set `REQUEST_ID_SOURCE=generate` to ignore both and issue a fresh UUID.
+
+The selected header must occur once and contain 1 to 64 ASCII letters, digits, periods, underscores
+or hyphens. A missing, repeated or invalid value gets a fresh UUID. The server logs `requestId`
+and returns a single `X-Request-Id` even on errors. OpenTelemetry handles `traceparent` separately.
+
+Use `resourceserver.http.RequestIds.current` to read the validated ID from the current fiber's log
+annotations. Child fibers inherit the annotation. Forward it only when calling a trusted service.
+
+```scala
+import resourceserver.http.RequestIds
+
+RequestIds.forDownstream().flatMap(headers => client.get(internalUrl, headers))
+```
+
+Pass existing outbound headers to `forDownstream(headers)` to replace their `X-Request-Id` and
+preserve other headers. Without a valid annotation the supplied headers pass through unchanged.
+The HTTP client never forwards IDs automatically.
 
 ## Metrics
 

@@ -50,7 +50,8 @@ final case class ServerConfig(
     nettyThreads: Option[Int] = None,
     maxConcurrentRequestsPerClient: Option[ConcurrentRequestLimit] = None,
     tracing: Option[TracingConfig] = None,
-    dpopProof: DpopProofConfig = DpopProofConfig()
+    dpopProof: DpopProofConfig = DpopProofConfig(),
+    requestIdSource: RequestIdSource = RequestIdSource.RequestId
 )
 
 object ServerConfig {
@@ -135,6 +136,7 @@ object ServerConfig {
         .optional ++
       TracingConfig.config ++
       DpopProofConfig.config ++
+      RequestIdSource.config ++
       environment.switch(
         Environment.Production -> proofStore(Environment.Production)
           .map(_ -> Environment.Production),
@@ -160,6 +162,7 @@ object ServerConfig {
               nettyThreads,
               tracingConfig,
               dpopProofConfig,
+              requestIdSource,
               (proofStoreConfig, environment)
             ) =>
           ServerConfig(
@@ -181,7 +184,8 @@ object ServerConfig {
             nettyThreads,
             perClientLimit,
             tracingConfig,
-            dpopProofConfig
+            dpopProofConfig,
+            requestIdSource
           )
       }
       .mapOrFail(serverConfig =>

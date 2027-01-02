@@ -43,6 +43,21 @@ object ServerConfigSpec extends ZIOSpecDefault {
     ServerConfig.load(ConfigProvider.fromMap(settings)).flip.map(SettingReader.describeErrors)
 
   def spec = suite("ServerConfig")(
+    test("request id source defaults to the request header and rejects unknown modes") {
+      def source(values: Map[String, String]) =
+        ServerConfig.load(ConfigProvider.fromMap(values)).map(_.requestIdSource)
+      for {
+        default   <- source(valid)
+        fallback  <- source(valid.updated("REQUEST_ID_SOURCE", "request-id-or-correlation-id"))
+        generated <- source(valid.updated("REQUEST_ID_SOURCE", "generate"))
+        errors    <- problems(valid.updated("REQUEST_ID_SOURCE", "unknown"))
+      } yield assertTrue(
+        default == RequestIdSource.RequestId,
+        fallback == RequestIdSource.RequestIdOrCorrelationId,
+        generated == RequestIdSource.Generate,
+        errors.exists(_._1 == "REQUEST_ID_SOURCE")
+      )
+    },
     test("database timeouts must survive conversion to whole milliseconds") {
       ConfigProvider.fromMap(valid).load(database.DatabaseConfig.config).map { db =>
         def accepts(timeout: NonNegativeDuration): Boolean =

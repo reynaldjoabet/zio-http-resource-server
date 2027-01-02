@@ -6,7 +6,8 @@ import java.util.UUID
 import zio.*
 import zio.http.{Handler, Request}
 
-import resourceserver.http.ApiRoutes
+import resourceserver.config.RequestIdSource
+import resourceserver.http.{ApiRoutes, RequestIds}
 import resourceserver.model.RequestId
 
 /**
@@ -19,18 +20,19 @@ import resourceserver.model.RequestId
   */
 object RequestIdMiddleware {
 
-  private val HeaderName = "X-Request-Id"
-
   def withRequestId(routes: ApiRoutes): ApiRoutes =
+    withRequestId(RequestIdSource.RequestId, routes)
+
+  def withRequestId(source: RequestIdSource, routes: ApiRoutes): ApiRoutes =
     routes.transform(
       _.transform(handler =>
         Handler.scoped(
           Handler.fromFunctionZIO[Request](request =>
-            requestIdOf(request).flatMap(id =>
-              ZIO.logAnnotate("requestId", id)(
+            requestIdOf(source, request).flatMap(id =>
+              ZIO.logAnnotate(RequestIds.Annotation, id)(
                 handler(request).mapBoth(
-                  _.addHeader(HeaderName, id: String),
-                  _.addHeader(HeaderName, id: String)
+                  _.updateHeaders(RequestIds.withId(_, id)),
+                  _.updateHeaders(RequestIds.withId(_, id))
                 )
               )
             )
@@ -39,15 +41,18 @@ object RequestIdMiddleware {
       )
     )
 
-  private def requestIdOf(request: Request): UIO[RequestId] = {
-    val values = request.headers.rawHeaders(HeaderName).iterator
-    if (!values.hasNext) newRequestId
+  private def requestIdOf(source: RequestIdSource, request: Request): UIO[RequestId] =
+    if (source == RequestIdSource.Generate) newRequestId
     else {
-      val value = values.next()
-      if (values.hasNext) newRequestId
-      else RequestId.either(value).fold(_ => newRequestId, ZIO.succeed(_))
+      val primary = request.headers.rawHeaders(RequestIds.HeaderName)
+      // A malformed or repeated primary header must not let a second header choose the id.
+      val values =
+        if (primary.isEmpty && source == RequestIdSource.RequestIdOrCorrelationId)
+          request.headers.rawHeaders("X-Correlation-Id")
+        else primary
+      if (values.length != 1) newRequestId
+      else RequestId.either(values.head).fold(_ => newRequestId, ZIO.succeed(_))
     }
-  }
 
   private val newRequestId: UIO[RequestId] = ZIO.succeed {
     val rng = ThreadLocalRandom.current()

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `REQUEST_ID_SOURCE` for optional correlation ID fallback or server-generated IDs. Keep
+  `X-Request-Id` as the default. Use `RequestIds` to read and explicitly forward the current ID.
+  Recompile consumers after the new trailing field on `ServerConfig`.
+
 - Track replay queue delay. Add a Grafana dashboard, alerts, PostgreSQL
   health snapshots and a local synchronous failover drill.
 - Restrict sample HTTPS egress to the configured authorization server and isolate the migration
