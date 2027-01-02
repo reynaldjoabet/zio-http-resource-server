@@ -69,6 +69,20 @@ object PostgresUsedProofRepositorySpec extends ZIOSpecDefault {
           )
       } yield assertTrue(rounds.forall(_.count(identity) == 1))
     },
+    test("records thousands of proofs that arrive at the same moment, each of them once") {
+      for {
+        testDatabase        <- TestDatabase.scoped()
+        usedProofRepository <- connect(testDatabase)
+        expiresAt           <- inAMinute
+        // As many as can wait. Each fails when the queue is too short or a batch is too large for the database
+        recordAll = ZIO.foreachPar(Chunk.fromIterable(1 to 5000))(n =>
+                      usedProofRepository
+                        .recordIfUnused(proof.copy(jti = JwtId.assume(s"many-$n")), expiresAt)
+                    )
+        first <- recordAll
+        again <- recordAll
+      } yield assertTrue(first.forall(identity), !again.exists(identity))
+    },
     test("of servers that get the same proofs together with others, one is the first for each") {
       for {
         testDatabase <- TestDatabase.scoped()

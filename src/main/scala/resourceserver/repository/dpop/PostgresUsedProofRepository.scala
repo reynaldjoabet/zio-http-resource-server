@@ -105,11 +105,13 @@ object PostgresUsedProofRepository {
 
   private val DeleteBatchSize = 5000
 
-  // One batch is sent after the other. Two at the same moment were not faster in the load test (`bench/loadtest`), and
-  // slower with a slow disk, because one waited for the other
-  private val MaxInsertBatchSize = 500
-  // Far more than the requests that the server works on. An answer takes at most as long as three calls
-  private val MaxWaitingProofs = 1000
+  // One batch is sent after the other. The store alone is faster with two to four at the same moment, but the whole
+  // server isn't (`bench/loadtest`), and the database then works more for each request. See `docs/operations.md`
+  private val MaxInsertBatchSize = 2_000
+  // The queue can hold two full batches and half of a third, in addition to the batch in progress. So an answer takes at
+  // most as long as four calls: 8 seconds, less than the 10 of a request. A server only gets this many with a higher
+  // `MAX_CONCURRENT_REQUESTS`
+  private val MaxWaitingProofs = 5_000
 
   private val Unavailable: AuthError.DependencyUnavailable =
     new AuthError.DependencyUnavailable(AuthDependency.ProofStore)
@@ -130,7 +132,7 @@ object PostgresUsedProofRepository {
   private val batchSize = Metric.histogram(
     "used_proof_batch_size",
     "Number of DPoP proofs written together in one database statement",
-    Boundaries.fromChunk(Chunk(1, 2, 5, 10, 25, 50, 100, 250, 500))
+    Boundaries.fromChunk(Chunk(1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2000))
   )
 
   private val waitingProofs = Metric.gauge(

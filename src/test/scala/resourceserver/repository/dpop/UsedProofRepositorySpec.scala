@@ -44,6 +44,23 @@ object UsedProofRepositorySpec extends ZIOSpecDefault {
           firstUseFlags       <-
             ZIO.foreachPar(1 to 100)(_ => usedProofRepository.recordIfUnused(proof, expiresAt))
         } yield assertTrue(firstUseFlags.count(identity) == 1)
+      },
+      test("of many proofs that are each sent several times at the same moment, one is the first") {
+        // Enough for several batches, each with the same proofs
+        val sentProofs =
+          Chunk.fromIterable(1 to 3000).map(n => proof.copy(jti = JwtId.assume(s"${n % 300}")))
+        for {
+          usedProofRepository <- make
+          expiresAt           <- Clock.instant.map(_.plusSeconds(60))
+          firstUses           <-
+            ZIO.foreachPar(sentProofs)(sentProof =>
+              usedProofRepository.recordIfUnused(sentProof, expiresAt).map(sentProof.jti -> _)
+            )
+        } yield assertTrue(
+          firstUses
+            .collect { case (jti, true) => jti }
+            .sorted[String] == sentProofs.map(_.jti).distinct.sorted[String]
+        )
       }
     )
 

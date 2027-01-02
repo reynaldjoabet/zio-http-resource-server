@@ -30,6 +30,9 @@ because the person who delivers a message may be different from the person who c
 
 - **Message authentication** checks the message's origin and integrity. Did it come from the
   claimed source, and are the protected parts intact?
+  It is also called **data origin authentication**: checking that a piece of data was really made by
+  the holder of a certain key. "Origin" means who made the data, not who delivered it or which
+  network address it came from.
 - **Entity authentication** checks the identity of the party taking part in an exchange.
   Is the person or service communicating with us now who they claim to be?
 

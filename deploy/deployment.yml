@@ -116,8 +116,10 @@ spec:
               value: "verified"
             - name: METRICS_HOST
               value: "0.0.0.0"
+            # For bursts of thousands of requests, so that their used proofs are written in large batches. Not measured with
+            # real traffic. Lower it when answers get slow: the server's own default is 200
             - name: MAX_CONCURRENT_REQUESTS
-              value: "200"
+              value: "5000"
             # Recommended for multi-client APIs; omit for single-client BFF deployments
             - name: MAX_CONCURRENT_REQUESTS_PER_CLIENT
               value: "50"

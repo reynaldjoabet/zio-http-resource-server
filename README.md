@@ -318,7 +318,7 @@ mistake by name, and stops with status 1.
 | `HOST`, `PORT` | `0.0.0.0`, `8080` | Where the server listens |
 | `METRICS_HOST`, `METRICS_PORT` | `127.0.0.1`, `9464` | Where Prometheus reads the metrics. Set `METRICS_HOST=0.0.0.0` in containers with a `NetworkPolicy`. The port must differ from `PORT` |
 | `NETTY_THREADS` | zio-http default | Optional API event-loop thread count, 1 to 256. The metrics server has its own thread. |
-| `MAX_CONCURRENT_REQUESTS` | `200` | One more gets 503. Half of this limit caps requests waiting on the authorization server |
+| `MAX_CONCURRENT_REQUESTS` | `200` | 1 to 10,000. One more gets 503. Half of this limit caps requests waiting on the authorization server. It also limits how many used proofs are written together, at most 2,000, with 5,000 more waiting |
 | `MAX_CONCURRENT_REQUESTS_PER_CLIENT` | none | Optional cap on concurrent protected handlers per verified `client_id` on each server |
 | `MAX_UNSENT_BYTES` | `67108864` | How much of large answers (over 64 KB) can wait in memory for slow clients, all together. One more gets 503, and an answer that is larger by itself is never sent. An answer that takes longer than 30 seconds to send is cut off |
 | `SHUTDOWN_DRAIN_SECONDS` | `5` | How long it still answers after `/health/ready` turns 503 |

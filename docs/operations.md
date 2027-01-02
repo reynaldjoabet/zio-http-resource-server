@@ -44,6 +44,24 @@ Run [replay-health.sql](../deploy/replay-health.sql) in the application database
 monitoring role. PostgreSQL statistics can lag. WAL totals cover the whole cluster and can
 reset. An empty replication result does not establish failover safety.
 
+## Tuning for the most requests per second
+
+Used proofs are written together, up to 2,000 in one statement, and a batch can't be larger than the requests being
+worked on. So `deploy/deployment.yml` sets `MAX_CONCURRENT_REQUESTS` to 5000 for bursts. Lower it when answers get
+slow or memory runs short.
+
+Each server writes one batch after the other. More at the same moment make this part faster, but not the whole server.
+Measured on one Mac (8 processors) that also ran the clients, other programs and PostgreSQL 19, so compare the rows
+with each other. The whole server had 64 connections and two runs of each, taking turns:
+
+| Batches at the same moment | Proofs per second, only writing them, 1,000 callers | Requests per second, whole server |
+| --- | --- | --- |
+| 1 | 64,000 | 7,900 and 7,500 |
+| 2 | 106,000 | 7,200 and 8,600 |
+| 4 | 150,000 | 8,300 and 7,100 |
+
+So writing used proofs is not what limits one server here. To answer more requests, add processors or pods first.
+
 ## Local verification
 
 Run from the repository root with PostgreSQL 19 in `PG_BIN`. The load test also needs wrk,

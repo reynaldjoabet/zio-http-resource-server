@@ -7,6 +7,9 @@
 - Restrict sample HTTPS egress to the configured authorization server and isolate the migration
   job. Adapt the network selectors before applying. Reuse connections from nginx to the
   server, and close unused ones before the server does.
+- Write up to 2,000 used proofs in one statement (was 500), with 5,000 more waiting (was 1,000). The sample
+  deployment sets `MAX_CONCURRENT_REQUESTS` to 5000, because larger batches need more requests at once. The
+  server's default stays 200.
 
 ### Dependencies and concurrency
 
